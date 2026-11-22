@@ -1080,7 +1080,16 @@ class SPULifter:
     def emit_source(self,header_name: str) -> str:
         lines = [SOURCE_PREAMBLE.format(header_name=header_name), ""]
         weak = "__attribute__((weak)) " if getattr(self, "weak_emit", False) else ""
+        # --regcache: registers in C locals within each function, the plain lift
+        # kept beside it for A/B and a differential check (spu_regcache.py).
+        rc_funcs = []
+        if getattr(self, "regcache", False):
+            from spu_regcache import emit_functions
+            lines.extend(emit_functions(self))
+            rc_funcs = self.functions
         for f in self.functions:
+            if f in rc_funcs:
+                continue
             lines.append(f"void {weak}{f.name}(spu_context* ctx) {{")
             for b in f.body_lines:
                 lines.append(b if b.endswith(":") else f"    {b}")
@@ -1186,6 +1195,14 @@ def main() -> None:
                         "by trampolines. Every chunk is still emitted and "
                         "registered on its own for indirect entry, so this only "
                         "changes speed, not which code can be reached.")
+    p.add_argument("--regcache", action="store_true",
+                   help="Keep SPU registers in C locals within each lifted "
+                        "function (stored back to ctx->gpr only around calls, "
+                        "branches out, channel ops), with the LS base and "
+                        "diagnostic gates read once. The plain lift is emitted "
+                        "beside it (NAME_ref) and g_spu_rc_mode picks one at run "
+                        "time or runs both and compares (runtime/spu/"
+                        "spu_regcache.c). See spu_regcache.py.")
     p.add_argument("--max-group-insns", type=int, default=4000,
                    help="Cap on instructions per merged group (keeps clang fast).")
     p.add_argument("--force-indirect", default="",
@@ -1311,6 +1328,7 @@ def main() -> None:
     insns = disassemble_spu(data, base)
 
     lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
+    lifter.regcache = args.regcache
     lifter.bi_r0_jump = compute_bi_r0_jumps(insns, bounds)
     if lifter.bi_r0_jump:
         print(f"  {len(lifter.bi_r0_jump)} `bi $r0` computed-jump site(s) "
