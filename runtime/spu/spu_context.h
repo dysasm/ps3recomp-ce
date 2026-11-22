@@ -770,6 +770,56 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
         spu_ls_write_diag(ctx, lsa, val);
 }
 
+/* The same two accesses with the LS base and the diagnostic gate passed in, for
+ * register-cached lifted code (spu_lifter.py --regcache, tools/spu_regcache.py):
+ * it reads ctx->ls and the gates once per function, so a local-store write (a
+ * byte store, which may alias anything) no longer forces them to be reloaded at
+ * the next access. Same bytes as spu_ls_read128 / spu_ls_write128. */
+static inline u128 spu_ls_read128_h(const uint8_t* ls, int rdiag, const spu_context* ctx, uint32_t lsa)
+{
+    u128 v;
+    if (__builtin_expect(rdiag != 0, 0))
+        spu_ls_read_diag(ctx, lsa);
+    lsa &= SPU_LS_MASK & ~0xFu;
+    const uint8_t* p = &ls[lsa];
+#if defined(__ARM_NEON)
+    vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));
+#elif SPU_LS_FAST
+    uint32_t w0, w1, w2, w3;
+    memcpy(&w0, p,      4); memcpy(&w1, p + 4,  4);
+    memcpy(&w2, p + 8,  4); memcpy(&w3, p + 12, 4);
+    v._u32[0] = SPU_BSWAP32(w0); v._u32[1] = SPU_BSWAP32(w1);
+    v._u32[2] = SPU_BSWAP32(w2); v._u32[3] = SPU_BSWAP32(w3);
+#else
+    for (int i = 0; i < 4; i++)
+        v._u32[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4 + 1] << 16) |
+                    ((uint32_t)p[i*4 + 2] << 8) | (uint32_t)p[i*4 + 3];
+#endif
+    return v;
+}
+
+static inline void spu_ls_write128_h(uint8_t* ls, int wdiag, spu_context* ctx, uint32_t lsa, u128 val)
+{
+    lsa &= SPU_LS_MASK & ~0xFu;
+    uint8_t* p = &ls[lsa];
+#if defined(__ARM_NEON)
+    vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));
+#elif SPU_LS_FAST
+    uint32_t w0 = SPU_BSWAP32(val._u32[0]), w1 = SPU_BSWAP32(val._u32[1]);
+    uint32_t w2 = SPU_BSWAP32(val._u32[2]), w3 = SPU_BSWAP32(val._u32[3]);
+    memcpy(p,      &w0, 4); memcpy(p + 4,  &w1, 4);
+    memcpy(p + 8,  &w2, 4); memcpy(p + 12, &w3, 4);
+#else
+    for (int i = 0; i < 4; i++) {
+        uint32_t w = val._u32[i];
+        p[i*4] = (uint8_t)(w >> 24); p[i*4 + 1] = (uint8_t)(w >> 16);
+        p[i*4 + 2] = (uint8_t)(w >> 8); p[i*4 + 3] = (uint8_t)w;
+    }
+#endif
+    if (__builtin_expect(wdiag != 0, 0))
+        spu_ls_write_diag(ctx, lsa, val);
+}
+
 /* ---------------------------------------------------------------------------
  * Preferred slot extraction
  *

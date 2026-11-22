@@ -80,6 +80,32 @@ list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_shader_spirv
 file(GLOB AT3_SOURCES "third_party/at3_standalone/*.cpp")
 set_source_files_properties(${AT3_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")  # upstream code
 list(APPEND HLE_SOURCES ${AT3_SOURCES})
+# cellSail's host movie decoder (Media Foundation on Windows; a stub elsewhere).
+list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/codec/sail_movie_mf.cpp")
+# Temporal anti-aliasing / upscaling and frame generation for the D3D12 draw engine (libs/video/rsx_dlss.cpp):
+# NVIDIA DLSS / DLAA when the DLSS SDK is found (dlss-sdk/include + lib/Windows_x86_64/x64/nvsdk_ngx_d.lib), AMD
+# FSR 3.1 / 4 and FSR frame generation when the AMD FidelityFX SDK is (fsr-sdk/Kits/FidelityFX: headers; its
+# signed DLLs are loaded at run time). Neither is part of this repository: put dlss-sdk/ and fsr-sdk/ next to the
+# port's checkout (or pass -DPS3RECOMP_DLSS_SDK= / -DPS3RECOMP_FSR_SDK=). Without them the file builds, and DLSS /
+# FSR say they are unavailable.
+if(WIN32)
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_dlss.cpp")
+endif()
+set(_ps3recomp_sdk_guess "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+if(NOT EXISTS "${_ps3recomp_sdk_guess}/dlss-sdk" AND NOT EXISTS "${_ps3recomp_sdk_guess}/fsr-sdk")
+    set(_ps3recomp_sdk_guess "${CMAKE_CURRENT_SOURCE_DIR}/..")
+endif()
+set(PS3RECOMP_DLSS_SDK "${_ps3recomp_sdk_guess}/dlss-sdk" CACHE PATH "NVIDIA DLSS SDK folder (optional)")
+set(PS3RECOMP_FSR_SDK "${_ps3recomp_sdk_guess}/fsr-sdk" CACHE PATH "AMD FidelityFX SDK folder (optional)")
+set(_ps3recomp_ngx OFF)
+set(_ps3recomp_ffx OFF)
+if(WIN32 AND EXISTS "${PS3RECOMP_DLSS_SDK}/include/nvsdk_ngx.h"
+         AND EXISTS "${PS3RECOMP_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    set(_ps3recomp_ngx ON)
+endif()
+if(WIN32 AND EXISTS "${PS3RECOMP_FSR_SDK}/Kits/FidelityFX/upscalers/include/ffx_upscale.h")
+    set(_ps3recomp_ffx ON)
+endif()
 
 # Runtime core (syscalls, PPU, SPU, memory)
 file(GLOB_RECURSE RUNTIME_SOURCES
@@ -135,7 +161,24 @@ if(WIN32)
         ws2_32      # Winsock for network modules
         ole32       # COM for WASAPI audio
         bcrypt      # BCryptGenRandom for SSL RNG
+        mfplat mfreadwrite mfuuid   # Media Foundation: cellSail movies (sail_movie_mf.cpp)
+        d3dcompiler                 # rsx_dlss.cpp's compute passes
     )
+endif()
+if(_ps3recomp_ngx)
+    target_include_directories(ps3recomp_runtime PRIVATE "${PS3RECOMP_DLSS_SDK}/include")
+    target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_NGX=1)
+    target_link_libraries(ps3recomp_runtime PUBLIC "${PS3RECOMP_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    message(STATUS "  DLSS:         ON (${PS3RECOMP_DLSS_SDK})")
+else()
+    message(STATUS "  DLSS:         off (no DLSS SDK in ${PS3RECOMP_DLSS_SDK})")
+endif()
+if(_ps3recomp_ffx)
+    target_include_directories(ps3recomp_runtime PRIVATE "${PS3RECOMP_FSR_SDK}/Kits/FidelityFX")
+    target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_FFX=1)
+    message(STATUS "  FSR:          ON (${PS3RECOMP_FSR_SDK})")
+else()
+    message(STATUS "  FSR:          off (no AMD FidelityFX SDK in ${PS3RECOMP_FSR_SDK})")
 endif()
 
 # cellPad and cellAudio select their SDL2 backends unconditionally off Windows
@@ -169,7 +212,14 @@ if(NOT WIN32 OR PS3RECOMP_PAD_SDL2)
             target_link_libraries(ps3recomp_runtime PRIVATE ${SDL2_LIBRARIES})
         endif()
         if(WIN32)
-            message(STATUS "  SDL2:         found (input backend)")
+            # Delay-loaded: cellPad.c loads SDL2.dll itself at cellPadInit and
+            # reads XInput when it is not there, so a missing DLL costs the
+            # pads SDL2 adds, not the start of the exe.
+            if(MSVC)
+                target_link_options(ps3recomp_runtime INTERFACE "/DELAYLOAD:SDL2.dll")
+                target_link_libraries(ps3recomp_runtime INTERFACE delayimp)
+            endif()
+            message(STATUS "  SDL2:         found (input backend; XInput when SDL2.dll is missing)")
         else()
             message(STATUS "  SDL2:         found (input + audio backends enabled)")
         endif()

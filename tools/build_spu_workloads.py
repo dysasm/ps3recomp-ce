@@ -149,6 +149,9 @@ def main():
                     metavar="IMAGE=ADDR:FN",
                     help="Call FN(ctx) first thing in the lifted function at ADDR of "
                          "IMAGE (see apply_native_hooks). Repeatable.")
+    ap.add_argument("--regcache", action="append", default=[], metavar="IMAGE",
+                    help="Lift IMAGE with spu_lifter --regcache (registers in C "
+                         "locals; the plain lift kept beside it). Repeatable.")
     ap.add_argument("--constructor", action="store_true",
                     help="also emit an __attribute__((constructor)) that calls the register fn at startup")
     ap.add_argument("--relift", action="store_true", help="re-lift even if a prior lift exists")
@@ -211,6 +214,8 @@ def main():
                    "--symbol-prefix", prefix, "-o", outdir]
             if img in extra_funcs:
                 cmd += ["--extra-funcs", extra_funcs[img]]
+            if img in args.regcache:
+                cmd += ["--regcache"]
             if args.merge_chunks:
                 cmd += ["--merge-chunks"]
                 print(f"[build_spu_workloads] {img}: extra entries {extra_funcs[img]}")
