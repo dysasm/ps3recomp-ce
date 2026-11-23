@@ -127,18 +127,18 @@ class LogConvertTest(unittest.TestCase):
         import rpcs3_log2calltrace as l2c
         nid = calltrace.compute_nid("cellSysutilRegisterCallback")
         log = "\n".join([
-            "Â·! 0:00:00.000100 SYS: RPCS3 v0.0.43",
-            "Â·T 0:00:01.000001 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010008, LR:0x00012344]} "
+            "·! 0:00:00.000100 SYS: RPCS3 v0.0.43",
+            "·T 0:00:01.000001 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010008, LR:0x00012344]} "
             "cellSysutil: cellSysutilRegisterCallback(slot=0, func=*0x5000, userdata=*0x0)",
-            "Â·E 0:00:01.000002 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010008, LR:0x00012344]} "
+            "·E 0:00:01.000002 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010008, LR:0x00012344]} "
             "cellSysutil: 'cellSysutilRegisterCallback' failed with 0x8002b101 : CELL_SYSUTIL_ERROR_VALUE [1]",
-            "Â·T 0:00:01.000003 {PPU[0x1000000] Thread (main_thread) [0x00012400]} "
+            "·T 0:00:01.000003 {PPU[0x1000000] Thread (main_thread) [0x00012400]} "
             "sys_mutex: sys_mutex_lock(mutex_id=0x85000100, timeout=0x0)",
-            "Â·T 0:00:01.000004 {PPU[0x1000000] Thread (main_thread) [0x00012400]} "
+            "·T 0:00:01.000004 {PPU[0x1000000] Thread (main_thread) [0x00012400]} "
             "PPU: Syscall 'sys_mutex_lock' (100) finished, r3=0x0",
-            "Â·T 0:00:01.000005 {PPU[0x1000001] Thread (worker) [libsre: 0x30001000]} "
+            "·T 0:00:01.000005 {PPU[0x1000001] Thread (worker) [libsre: 0x30001000]} "
             "PPU: Syscall 'sys_event_flag_wait' (82) finished, r3=0x0",
-            "Â·N 0:00:01.000006 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010010, LR:0x00012500]} "
+            "·N 0:00:01.000006 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010010, LR:0x00012500]} "
             "cellGame: unrelatedHelper(x=1)",
         ]) + "\n"
         d = tempfile.mkdtemp()
