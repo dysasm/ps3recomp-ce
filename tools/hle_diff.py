@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""hle_diff.py - differential firmware call trace: a recompiled title vs RPCS3.
+
+Compares two ps3-calltrace/1 traces (tools/calltrace.py), typically the port's
+(PS3_CALLTRACE=<file>) against RPCS3's (tools/rpcs3_probe/rpcs3_calltrace.py),
+and reports where the two firmwares first behave differently for the same
+title code:
+
+  * threads are paired by name and creation order (thread ids differ);
+  * each pair is aligned by call sequence (NID / syscall number), resyncing
+    over calls one side makes and the other does not;
+  * paired calls compare the return value, the arguments (only as many as
+    the function takes, when known) and the guest memory the call wrote
+    through its pointer arguments;
+  * expected differences are tolerated: handles, ids and guest addresses are
+    mapped on first use (0x85000100 on one side may be 3 on the other, as
+    long as it stays so), time and input reads are volatile, polling loops
+    are collapsed.
+
+The report gives the first divergence per thread (the place to start) and a
+summary per function: calls, mismatched returns, mismatched written memory,
+calls present on only one side. Documentation: docs/HLE_TRACE_DIFF.md.
+
+Usage:
+  python tools/hle_diff.py PORT.jsonl RPCS3.jsonl [--imports EBOOT.imports.json]
+         [--only PATTERNS] [--ignore PATTERNS] [--volatile PATTERNS]
+         [--pair PORT_TID=RPCS3_TID ...] [--json out.json] [--top 40]
+
+PATTERNS: comma list of function names (prefix with a trailing *), library
+names (with --imports), NIDs (0x1234ABCD), "sc" or "sc:N".
+
+Python 3.9+, standard library only.
+"""
+import argparse
+import bisect
+import fnmatch
+import json
+import os
+import sys
+from collections import defaultdict, OrderedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from calltrace import Trace, key_of, u, syscall_names  # noqa: E402
+
+# Results that depend on when or with what input the call ran: their return
+# value and written memory are not compared (the call itself still aligns).
+DEFAULT_VOLATILE = [
+    "sys_time_*", "_sys_time_*", "cellRtcGetCurrent*", "cellRtcGetTick",
+    "cellPadGetData*", "cellPadGetInfo*", "cellPadGetRawData", "cellPadGetCapabilityInfo",
+    "cellKbRead", "cellMouseGetData*", "cellAudioGetPortTimestamp",
+    "cellAudioGetPortBlockTag", "cellGcmGetLastFlipTime", "cellGcmGetVBlankCount",
+    "cellGcmGetFlipStatus", "cellGcmGetCurrentField", "sys_timer_get_information",
+    "sys_process_get_status", "sys_memory_get_user_memory_size",
+    "sys_ppu_thread_get_id", "sys_lwmutex_*", "sys_lwcond_*", "_sys_lwmutex_*",
+    "_sys_lwcond_*", "sys_spinlock_*", "_sys_heap_*", "sys_rsx_*",
+]
+
+SEV = {"ret": 3, "mem": 3, "args": 2, "only": 2, "mem1": 1}
+
+
+def is_error(v):
+    """CELL error codes are 0x80XXyyyy with XX != 0. RPCS3's lv2 ids are
+    0x8X000000 + n and are not errors."""
+    return (v >> 24) & 0xF0 == 0x80 and (v >> 16) & 0xFF != 0
+
+
+class Mapper:
+    """Bijective value map for handles/ids/addresses, bound on first use."""
+
+    def __init__(self):
+        self.ab, self.ba = {}, {}
+
+    def same(self, a, b):
+        if a == b:
+            return "eq"
+        if is_error(a) or is_error(b):
+            return None
+        if a < 0x10000 and b < 0x10000:
+            return None        # small numbers (counts, sizes, flags) must match
+        if self.ab.get(a) == b:
+            return "map"
+        if a in self.ab or b in self.ba:
+            return None
+        self.ab[a], self.ba[b] = b, a
+        return "map"
+
+
+class Matcher:
+    def __init__(self, patterns, libs):
+        self.pats = [p.strip() for p in (patterns or "").split(",") if p.strip()]
+        self.libs = libs
+
+    def __bool__(self):
+        return bool(self.pats)
+
+    def match(self, key, name):
+        for p in self.pats:
+            if p == "sc" and key[0] == "sc":
+                return True
+            if p.startswith("sc:") and key == ("sc", int(p[3:])):
+                return True
+            if p.lower().startswith("0x") and key[0] == "hle" and key[1] == int(p, 16):
+                return True
+            if name and fnmatch.fnmatchcase(name, p):
+                return True
+            lib = self.libs.get(key)
+            if lib and fnmatch.fnmatchcase(lib, p):
+                return True
+        return False
+
+
+def norm_thread_name(n):
+    n = (n or "").strip().lower()
+    return "main" if n in ("main", "main_thread", "_main_thread") else n
+
+
+def pair_threads(ta, tb, forced):
+    pairs = [(int(a), int(b)) for a, b in (f.split("=") for f in forced)]
+    used_a = {a for a, _ in pairs}
+    used_b = {b for _, b in pairs}
+
+    def groups(t, used):
+        g = OrderedDict()
+        for tid in sorted(t.calls, key=lambda x: t.first_seen[x]):
+            if tid in used:
+                continue
+            g.setdefault(norm_thread_name(t.thread_names.get(tid)), []).append(tid)
+        return g
+
+    ga, gb = groups(ta, used_a), groups(tb, used_b)
+    for name, la in ga.items():
+        lb = gb.get(name, [])
+        for a, b in zip(la, lb):
+            pairs.append((a, b))
+    pa = {a for a, _ in pairs}
+    pb = {b for _, b in pairs}
+    return pairs, [t for t in ta.calls if t not in pa], [t for t in tb.calls if t not in pb]
+
+
+def collapse(calls):
+    """Consecutive calls of one function with one result -> one entry with a
+    repeat count. A poll that spins 3 times here and 40 times there aligns."""
+    out = []
+    for c in calls:
+        if out:
+            p = out[-1]
+            if key_of(p) == key_of(c) and p.get("ret") == c.get("ret") and not c.get("wr") and not p.get("wr"):
+                p["_rep"] = p.get("_rep", 1) + 1
+                continue
+        out.append(dict(c))
+    return out
+
+
+def align(a, b, window=256):
+    """Greedy alignment of two call lists by key with bounded resync.
+    Yields ("pair", i, j), ("onlyA", i, None), ("onlyB", None, j)."""
+    ka = [key_of(c) for c in a]
+    kb = [key_of(c) for c in b]
+    pos_b = defaultdict(list)
+    for j, k in enumerate(kb):
+        pos_b[k].append(j)
+    i = j = 0
+    while i < len(a) and j < len(b):
+        if ka[i] == kb[j]:
+            yield ("pair", i, j)
+            i += 1
+            j += 1
+            continue
+        best = None
+        for di in range(0, min(window, len(a) - i)):
+            if best and di >= best[0] + best[1]:
+                break
+            lst = pos_b.get(ka[i + di])
+            if not lst:
+                continue
+            x = bisect.bisect_left(lst, j)
+            if x < len(lst) and lst[x] - j < window:
+                dj = lst[x] - j
+                # prefer a resync that the next call confirms
+                conf = (i + di + 1 < len(a) and lst[x] + 1 < len(b) and ka[i + di + 1] == kb[lst[x] + 1])
+                cost = di + dj + (0 if conf else 2)
+                if best is None or cost < best[0] + best[1] + best[2]:
+                    best = (di, dj, 0 if conf else 2)
+        if best is None:
+            yield ("onlyA", i, None)
+            yield ("onlyB", None, j)
+            i += 1
+            j += 1
+            continue
+        for k in range(best[0]):
+            yield ("onlyA", i + k, None)
+        for k in range(best[1]):
+            yield ("onlyB", None, j + k)
+        i += best[0]
+        j += best[1]
+    for k in range(i, len(a)):
+        yield ("onlyA", k, None)
+    for k in range(j, len(b)):
+        yield ("onlyB", None, k)
+
+
+def wr_map(c, argc):
+    m = {}
+    for arg, off, ln, data in c.get("wr") or []:
+        if argc is not None and arg >= argc:
+            continue        # a register the function does not take: not a pointer arg
+        m[(arg, off)] = (ln, data)
+    return m
+
+
+def cmp_words(da, db, mapper):
+    """Two equal-length hex runs, compared as big-endian words with id mapping."""
+    if len(da) != len(db) or len(da) % 8:
+        return da == db
+    for k in range(0, len(da), 8):
+        wa, wb = int(da[k:k + 8], 16), int(db[k:k + 8], 16)
+        if wa != wb and mapper.same(wa, wb) is None:
+            return False
+    return True
+
+
+def compare(ca, cb, mapper, volatile, arity, win):
+    """Differences between two paired calls: list of (kind, detail)."""
+    out = []
+    key = key_of(ca)
+    argc = ca.get("argc", cb.get("argc", arity.get(key)))
+    if not volatile:
+        ra, rb = u(ca.get("ret")), u(cb.get("ret"))
+        if ra is not None and rb is not None:
+            ra &= 0xFFFFFFFF
+            rb &= 0xFFFFFFFF
+            if mapper.same(ra, rb) is None:
+                out.append(("ret", "ret 0x%08X vs 0x%08X" % (ra, rb)))
+    aa, ab = ca.get("args"), cb.get("args")
+    if aa and ab and argc:
+        bad = []
+        for k in range(min(argc, len(aa), len(ab))):
+            if aa[k] is None or ab[k] is None:
+                continue        # a value the capture could not read as a number
+            x, y = u(aa[k]) & 0xFFFFFFFF, u(ab[k]) & 0xFFFFFFFF
+            if mapper.same(x, y) is None:
+                bad.append("r%d 0x%X vs 0x%X" % (k + 3, x, y))
+        if bad:
+            out.append(("args", ", ".join(bad)))
+    if not volatile and ca.get("wr") is not None and cb.get("wr") is not None:
+        wa, wb = wr_map(ca, argc), wr_map(cb, argc)
+        for k in sorted(set(wa) | set(wb)):
+            if k[1] >= win:
+                continue
+            if k in wa and k in wb:
+                (la, da), (lb, db) = wa[k], wb[k]
+                if da != db and not (la == lb and cmp_words(da, db, mapper)):
+                    out.append(("mem", "arg%d+0x%X: %s vs %s" % (k[0], k[1], da[:24], db[:24])))
+            else:
+                side = "port" if k in wa else "rpcs3"
+                ln, d = (wa.get(k) or wb.get(k))
+                out.append(("mem1", "arg%d+0x%X len %d written only by %s (%s)" % (k[0], k[1], ln, side, d[:24])))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("a", help="first trace (the port)")
+    ap.add_argument("b", help="second trace (the reference, RPCS3)")
+    ap.add_argument("--imports", help="EBOOT.imports.json from the lift: library names per NID")
+    ap.add_argument("--only", help="compare only these functions/libraries")
+    ap.add_argument("--ignore", help="drop these functions/libraries from both sides")
+    ap.add_argument("--volatile", help="extra patterns whose results are not compared")
+    ap.add_argument("--no-default-volatile", action="store_true")
+    ap.add_argument("--pair", action="append", default=[], help="force a thread pair A_TID=B_TID")
+    ap.add_argument("--no-collapse", action="store_true", help="do not collapse repeated identical calls")
+    ap.add_argument("--window", type=int, default=256, help="resync lookahead (calls)")
+    ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--context", type=int, default=3)
+    ap.add_argument("--json", help="write the full result here")
+    args = ap.parse_args()
+
+    ta, tb = Trace(args.a), Trace(args.b)
+    libs = {}
+    if args.imports:
+        with open(args.imports) as f:
+            imports = json.load(f)
+        for e in imports:
+            libs[("hle", int(e["nid"], 16))] = e.get("library", "")
+    names = {}
+    for k, v in syscall_names().items():
+        names[("sc", k)] = v
+    arity = {}
+    for t in (tb, ta):            # the reference's names win
+        for calls in t.calls.values():
+            for c in calls:
+                k = key_of(c)
+                if c.get("name"):
+                    names[k] = c["name"]
+                if c.get("argc") is not None:
+                    arity[k] = c["argc"]
+    only = Matcher(args.only, libs)
+    ignore = Matcher(args.ignore, libs)
+    vol = Matcher(",".join(([] if args.no_default_volatile else DEFAULT_VOLATILE) +
+                           ([args.volatile] if args.volatile else [])), libs)
+    win = min(ta.header.get("win", 256), tb.header.get("win", 256))
+
+    def keep(c):
+        k = key_of(c)
+        n = names.get(k)
+        if only and not only.match(k, n):
+            return False
+        return not (ignore and ignore.match(k, n))
+
+    def nm(k):
+        n = names.get(k)
+        if n:
+            return n
+        return ("syscall %d" % k[1]) if k[0] == "sc" else "0x%08X" % k[1]
+
+    keys_a = {key_of(c) for v in ta.calls.values() for c in v if keep(c)}
+    keys_b = {key_of(c) for v in tb.calls.values() for c in v if keep(c)}
+
+    pairs, lone_a, lone_b = pair_threads(ta, tb, args.pair)
+    mapper = Mapper()
+    fn = defaultdict(lambda: defaultdict(int))     # key -> counters
+    examples = defaultdict(list)
+    firsts = []
+    never_b, never_a = defaultdict(int), defaultdict(int)
+
+    for tid_a, tid_b in pairs:
+        A = [c for c in ta.calls[tid_a] if keep(c)]
+        B = [c for c in tb.calls[tid_b] if keep(c)]
+        for c in A:
+            fn[key_of(c)]["calls_a"] += 1
+            if key_of(c) not in keys_b:
+                never_b[key_of(c)] += 1
+        for c in B:
+            fn[key_of(c)]["calls_b"] += 1
+            if key_of(c) not in keys_a:
+                never_a[key_of(c)] += 1
+        A = [c for c in A if key_of(c) in keys_b]
+        B = [c for c in B if key_of(c) in keys_a]
+        if not args.no_collapse:
+            A, B = collapse(A), collapse(B)
+        first = None
+        first_soft = None
+        hist = []
+        for op, i, j in align(A, B, args.window):
+            if op == "pair":
+                ca, cb = A[i], B[j]
+                k = key_of(ca)
+                fn[k]["paired"] += 1
+                diffs = compare(ca, cb, mapper, vol.match(k, names.get(k)), arity, win)
+                for kind, d in diffs:
+                    fn[k][kind] += 1
+                    if len(examples[(k, kind)]) < 3:
+                        examples[(k, kind)].append(d)
+                hard = [d for d in diffs if SEV[d[0]] >= 2]
+                ev = (ca, cb, diffs)
+                if hard and first is None:
+                    first = (ev, list(hist))
+                elif diffs and first_soft is None and first is None:
+                    first_soft = (ev, list(hist))
+                hist.append(("pair", ca, cb))
+            else:
+                c = A[i] if op == "onlyA" else B[j]
+                k = key_of(c)
+                fn[k]["only_a" if op == "onlyA" else "only_b"] += 1
+                if first is None:
+                    first = (((c, None) if op == "onlyA" else (None, c)) + ([("only", "called only by %s" % ("port" if op == "onlyA" else "rpcs3"))],), list(hist))
+                hist.append((op, c))
+            if len(hist) > args.context:
+                hist.pop(0)
+        firsts.append((tid_a, tid_b, first, first_soft, len(A), len(B)))
+
+    sa, sb = ta.side, tb.side
+    print("hle_diff: %s (%d calls, %d threads) vs %s (%d calls, %d threads)" %
+          (sa, ta.ncalls(), len(ta.calls), sb, tb.ncalls(), len(tb.calls)))
+    print("memory window compared: %d bytes; thread pairs: %d; unpaired: %s only %s, %s only %s\n" %
+          (win, len(pairs), sa, [(t, ta.thread_names.get(t, "")) for t in lone_a],
+           sb, [(t, tb.thread_names.get(t, "")) for t in lone_b]))
+
+    def show(c):
+        if c is None:
+            return "-"
+        k = key_of(c)
+        rep = " x%d" % c["_rep"] if c.get("_rep") else ""
+        return "#%d %s lr=%s ret=%s%s" % (c["seq"], nm(k), c.get("lr"), c.get("ret"), rep)
+
+    print("== First divergence per thread ==")
+    for tid_a, tid_b, first, first_soft, na, nb in firsts:
+        tn = ta.thread_names.get(tid_a) or tb.thread_names.get(tid_b) or ""
+        print("thread %s %d <-> %d (%s): %d vs %d calls aligned" % (sa, tid_a, tid_b, tn, na, nb))
+        if first is None:
+            print("   no divergence%s" % ("" if first_soft is None else
+                  "; first soft: %s %s" % (show(first_soft[0][0]), first_soft[0][2])))
+            continue
+        (ca, cb, diffs), hist = first
+        for h in hist:
+            if h[0] == "pair":
+                print("     ok   %s" % show(h[1]))
+            else:
+                print("     %s %s" % (h[0], show(h[1])))
+        print("  >> %s: %s" % (sa, show(ca)))
+        print("  >> %s: %s" % (sb, show(cb)))
+        for kind, d in diffs:
+            print("       [%s] %s" % (kind, d))
+
+    rows = []
+    for k, cnt in fn.items():
+        score = cnt["ret"] * 3 + cnt["mem"] * 3 + cnt["args"] * 2 + cnt["only_a"] + cnt["only_b"] + cnt["mem1"] * 0.5
+        if k in never_a or k in never_b:
+            score += 5
+        rows.append((score, k, cnt))
+    rows.sort(key=lambda r: (-r[0], nm(r[1])))
+    print("\n== Functions by divergence (top %d) ==" % args.top)
+    print("%-38s %7s %7s %7s %6s %6s %6s %6s %7s %7s" %
+          ("function", "calls_a", "calls_b", "paired", "ret", "mem", "args", "mem1", "only_a", "only_b"))
+    for score, k, cnt in rows[:args.top]:
+        if score == 0:
+            break
+        lib = libs.get(k)
+        label = nm(k) + (" [%s]" % lib if lib else "")
+        print("%-38.38s %7d %7d %7d %6d %6d %6d %6d %7d %7d" %
+              (label, cnt["calls_a"], cnt["calls_b"], cnt["paired"], cnt["ret"], cnt["mem"],
+               cnt["args"], cnt["mem1"], cnt["only_a"], cnt["only_b"]))
+        for kind in ("ret", "mem", "args", "mem1"):
+            for e in examples.get((k, kind), [])[:2]:
+                print("      %-4s %s" % (kind, e))
+    if never_a or never_b:
+        print("\n== Called on one side only (never on the other) ==")
+        for k, n in sorted(never_b.items(), key=lambda x: -x[1]):
+            print("  %-40s %6d calls, only in %s" % (nm(k), n, sa))
+        for k, n in sorted(never_a.items(), key=lambda x: -x[1]):
+            print("  %-40s %6d calls, only in %s" % (nm(k), n, sb))
+
+    if args.json:
+        res = {
+            "a": args.a, "b": args.b, "win": win,
+            "pairs": pairs, "unpaired_a": lone_a, "unpaired_b": lone_b,
+            "first": [{"tid_a": t1, "tid_b": t2, "calls_a": na, "calls_b": nb,
+                       "a": (f[0][0] if f else None), "b": (f[0][1] if f else None),
+                       "diffs": (f[0][2] if f else None)}
+                      for t1, t2, f, _, na, nb in firsts],
+            "functions": [{"key": list(k), "name": nm(k), "library": libs.get(k), "score": s,
+                           **dict(cnt), "examples": {kind: examples.get((k, kind), [])
+                                                     for kind in ("ret", "mem", "args", "mem1")}}
+                          for s, k, cnt in rows],
+            "never_in_b": {nm(k): n for k, n in never_b.items()},
+            "never_in_a": {nm(k): n for k, n in never_a.items()},
+        }
+        with open(args.json, "w") as f:
+            json.dump(res, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()
