@@ -3484,11 +3484,15 @@ extern "C" void ppu_waitprof_add(unsigned tid, unsigned site, unsigned sc,
                                  const char* name, uint64_t ns);
 /* In-flight lv2 syscall per guest thread; 0 = not in a syscall. See the guard
  * in lv2_syscall() below. */
+#include "ppu_calltrace.h"
 #define PS3_SC_INFLIGHT_MAX 64
 extern "C" uint32_t g_sc_inflight[PS3_SC_INFLIGHT_MAX] = { 0 };
 
 extern "C" void lv2_syscall(ppu_context* ctx)
 {
+    /* PS3_CALLTRACE (ppu_calltrace.h): first, so it closes after every other
+     * exit guard and records the final r3. */
+    ps3_ct_scope _ct(PS3_CT_SYSCALL, (uint32_t)ctx->gpr[11], ctx);
     /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
      * waiting for a store watch to fire. Armed here because lv2_syscall runs
      * early and unconditionally; used to measure how far a guest block clear
