@@ -170,15 +170,18 @@ class Tracer:
         else:
             num = regs.get("r11", 0) & 0xFFFFFFFF
             key = ("sc", num)
-            rec = {"type": "call", "kind": "sc", "sc": num}
+            rec = {"type": "call", "kind": "sc", "sc": num, "site": "0x%08X" % pc}
             ret_addr = pc + 4
         argc = self.arity.get(key)
         seq = self.seq.get(tid, 0)
         self.seq[tid] = seq + 1
         d = self.depth.get(tid, 0)
         self.depth[tid] = d + 1
+        # lr: the LR register at the call, as the port records it (for an import
+        # stub that is the caller's return address; for an sc, the return
+        # address of the function that contains it)
         rec.update(tid=tid, seq=seq, depth=d, t_us=int((time.time() - self.t0) * 1e6),
-                   lr="0x%08X" % ret_addr, args=["0x%X" % a for a in args])
+                   lr="0x%08X" % (regs.get("lr", 0) & 0xFFFFFFFF), args=["0x%X" % a for a in args])
         if argc is not None:
             rec["argc"] = argc
         snaps = self.snap(args, argc)

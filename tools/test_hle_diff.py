@@ -96,7 +96,9 @@ class DiffTest(unittest.TestCase):
         fns = {f["name"]: f for f in r["functions"]}
         self.assertEqual(fns["cellB"]["paired"], 1)
         self.assertEqual(fns["cellC"]["paired"], 1)
-        self.assertEqual(fns["cellExtra"].get("only_a", 0) + fns["cellExtra"].get("only_b", 0), 2)
+        # one extra call mid-stream (only), the other past the end of the shorter side (tail)
+        self.assertEqual(fns["cellExtra"].get("only_a", 0), 1)
+        self.assertEqual(fns["cellExtra"].get("tail", 0), 1)
 
     def test_collapse_polls(self):
         a = [call(1, 0, "cellA", 0)] + [call(1, 1 + i, "cellPoll", 1) for i in range(3)] + [call(1, 9, "cellB", 0)]

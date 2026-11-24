@@ -65,7 +65,12 @@ def is_error(v):
 
 
 class Mapper:
-    """Bijective value map for handles/ids/addresses, bound on first use."""
+    """Bijective value map for handles/ids/addresses, bound on first use.
+
+    Kept per type tag (the top byte of the other side's value): RPCS3 tags its
+    lv2 ids by object type (0x85.. mutex, 0x86.. cond) while an HLE may number
+    every type from 1, so mutex 4 and cond 4 here are two different ids
+    there."""
 
     def __init__(self):
         self.ab, self.ba = {}, {}
@@ -77,11 +82,12 @@ class Mapper:
             return None
         if a < 0x10000 and b < 0x10000:
             return None        # small numbers (counts, sizes, flags) must match
-        if self.ab.get(a) == b:
+        ka, kb = (a, b >> 24), (b, a >> 24)
+        if self.ab.get(ka) == b:
             return "map"
-        if a in self.ab or b in self.ba:
+        if ka in self.ab or kb in self.ba:
             return None
-        self.ab[a], self.ba[b] = b, a
+        self.ab[ka], self.ba[kb] = b, a
         return "map"
 
 
@@ -137,14 +143,24 @@ def pair_threads(ta, tb, forced):
     return pairs, [t for t in ta.calls if t not in pa], [t for t in tb.calls if t not in pb]
 
 
-def collapse(calls):
-    """Consecutive calls of one function with one result -> one entry with a
-    repeat count. A poll that spins 3 times here and 40 times there aligns."""
+def lead_args(c, arity):
+    """The arguments the function takes (r3 alone when its arity is unknown),
+    low 32 bits: what makes two consecutive calls the same poll."""
+    n = c.get("argc", arity.get(key_of(c), 1))
+    a = c.get("args") or []
+    return tuple((u(x) & 0xFFFFFFFF) if x is not None else None for x in a[:n])
+
+
+def collapse(calls, arity):
+    """Consecutive calls of one function with the same arguments and result ->
+    one entry with a repeat count. A poll that spins 3 times here and 40 times
+    there aligns; a loop over pads 0..3 does not merge."""
     out = []
     for c in calls:
         if out:
             p = out[-1]
-            if key_of(p) == key_of(c) and p.get("ret") == c.get("ret") and not c.get("wr") and not p.get("wr"):
+            if key_of(p) == key_of(c) and p.get("ret") == c.get("ret") and not c.get("wr") and not p.get("wr") \
+                    and lead_args(p, arity) == lead_args(c, arity):
                 p["_rep"] = p.get("_rep", 1) + 1
                 continue
         out.append(dict(c))
@@ -193,10 +209,12 @@ def align(a, b, window=256):
             yield ("onlyB", None, j + k)
         i += best[0]
         j += best[1]
+    # Past the end of the shorter side the other simply ran longer (more
+    # frames, a later kill): its tail is not a divergence.
     for k in range(i, len(a)):
-        yield ("onlyA", k, None)
+        yield ("tailA", k, None)
     for k in range(j, len(b)):
-        yield ("onlyB", None, k)
+        yield ("tailB", None, k)
 
 
 def wr_map(c, argc):
@@ -219,7 +237,26 @@ def cmp_words(da, db, mapper):
     return True
 
 
-def compare(ca, cb, mapper, volatile, arity, win):
+def arg_kinds(text):
+    """Kinds of a function's arguments from RPCS3's formatting of them:
+    'ptr' (*0x...), 'id' (a name ending in id / handle), else 'val'."""
+    import re
+    out = []
+    for part in re.split(r",\s*(?![^()]*\))", text or ""):
+        if "=" not in part:
+            continue
+        n, v = part.split("=", 1)
+        n, v = n.strip().lower(), v.strip()
+        if v.startswith("*"):
+            out.append("ptr")
+        elif n.endswith("id") or "handle" in n or n.endswith("_id") or n in ("fd", "port", "queue", "eq"):
+            out.append("id")
+        else:
+            out.append("val")
+    return out
+
+
+def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
     """Differences between two paired calls: list of (kind, detail)."""
     out = []
     key = key_of(ca)
@@ -238,7 +275,10 @@ def compare(ca, cb, mapper, volatile, arity, win):
             if aa[k] is None or ab[k] is None:
                 continue        # a value the capture could not read as a number
             x, y = u(aa[k]) & 0xFFFFFFFF, u(ab[k]) & 0xFFFFFFFF
-            if mapper.same(x, y) is None:
+            kind = kinds[k] if kinds and k < len(kinds) else None
+            if kind == "val" and x != y:
+                bad.append("r%d 0x%X vs 0x%X" % (k + 3, x, y))
+            elif kind != "val" and mapper.same(x, y) is None:
                 bad.append("r%d 0x%X vs 0x%X" % (k + 3, x, y))
         if bad:
             out.append(("args", ", ".join(bad)))
@@ -286,6 +326,7 @@ def main():
     for k, v in syscall_names().items():
         names[("sc", k)] = v
     arity = {}
+    kinds = {}
     for t in (tb, ta):            # the reference's names win
         for calls in t.calls.values():
             for c in calls:
@@ -294,6 +335,8 @@ def main():
                     names[k] = c["name"]
                 if c.get("argc") is not None:
                     arity[k] = c["argc"]
+                if c.get("args_text") and k not in kinds:
+                    kinds[k] = arg_kinds(c["args_text"])
     only = Matcher(args.only, libs)
     ignore = Matcher(args.ignore, libs)
     vol = Matcher(",".join(([] if args.no_default_volatile else DEFAULT_VOLATILE) +
@@ -337,7 +380,7 @@ def main():
         A = [c for c in A if key_of(c) in keys_b]
         B = [c for c in B if key_of(c) in keys_a]
         if not args.no_collapse:
-            A, B = collapse(A), collapse(B)
+            A, B = collapse(A, arity), collapse(B, arity)
         first = None
         first_soft = None
         hist = []
@@ -346,7 +389,7 @@ def main():
                 ca, cb = A[i], B[j]
                 k = key_of(ca)
                 fn[k]["paired"] += 1
-                diffs = compare(ca, cb, mapper, vol.match(k, names.get(k)), arity, win)
+                diffs = compare(ca, cb, mapper, vol.match(k, names.get(k)), arity, win, kinds.get(k))
                 for kind, d in diffs:
                     fn[k][kind] += 1
                     if len(examples[(k, kind)]) < 3:
@@ -358,11 +401,16 @@ def main():
                 elif diffs and first_soft is None and first is None:
                     first_soft = (ev, list(hist))
                 hist.append(("pair", ca, cb))
+            elif op in ("tailA", "tailB"):
+                fn[key_of(A[i] if op == "tailA" else B[j])]["tail"] += 1
+                continue
             else:
                 c = A[i] if op == "onlyA" else B[j]
                 k = key_of(c)
                 fn[k]["only_a" if op == "onlyA" else "only_b"] += 1
-                if first is None:
+                if vol.match(k, names.get(k)):
+                    pass        # one poll more or less is timing, not a divergence
+                elif first is None:
                     first = (((c, None) if op == "onlyA" else (None, c)) + ([("only", "called only by %s" % ("port" if op == "onlyA" else "rpcs3"))],), list(hist))
                 hist.append((op, c))
             if len(hist) > args.context:
@@ -425,6 +473,10 @@ def main():
                 print("      %-4s %s" % (kind, e))
     if never_a or never_b:
         print("\n== Called on one side only (never on the other) ==")
+        for t in (ta, tb):
+            if t.header.get("method") == "log":
+                print("  (%s is an RPCS3.log trace: a function it lacks there may be unlogged, or run by\n"
+                      "   an LLE firmware module, rather than not called; check with the GDB-stub trace)" % t.side)
         for k, n in sorted(never_b.items(), key=lambda x: -x[1]):
             print("  %-40s %6d calls, only in %s" % (nm(k), n, sa))
         for k, n in sorted(never_a.items(), key=lambda x: -x[1]):
