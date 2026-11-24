@@ -110,6 +110,7 @@ class Trace:
                 t = r.get("type")
                 if t == "call":
                     tid = r["tid"]
+                    r["_ln"] = i          # the order the side wrote it in, across threads
                     self.calls.setdefault(tid, []).append(r)
                     self.first_seen.setdefault(tid, i)
                 elif t == "thread":

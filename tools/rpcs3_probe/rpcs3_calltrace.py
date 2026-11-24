@@ -91,6 +91,30 @@ def elf_sc_sites(path):
     return sites
 
 
+def make_filter(text, default_exclude=True):
+    """wanted(name, lib, nid=None, sc=None) for a --filter text (names with *,
+    libraries, NIDs, sc, sc:N; '-' excludes; later rules win), plus the
+    default exclusions. Also used by check_capture.py to know what a capture
+    traced from its header."""
+    rules = [p.strip() for p in (text or "").split(",") if p.strip()]
+    if default_exclude:
+        rules += ["-" + p for p in DEFAULT_EXCLUDE]
+    includes = [r for r in rules if not r.startswith("-")]
+
+    def wanted(name, lib, nid=None, sc=None):
+        ok = not includes
+        for r in rules:
+            neg = r.startswith("-")
+            p = r[1:] if neg else r
+            hit = (p == "sc" and sc is not None) or (sc is not None and p == "sc:%d" % sc) or \
+                  (nid is not None and p.lower().startswith("0x") and int(p, 16) == nid) or \
+                  (name and fnmatch.fnmatchcase(name, p)) or (lib and fnmatch.fnmatchcase(lib, p))
+            if hit:
+                ok = not neg
+        return ok
+    return wanted
+
+
 def launch(rpcs3, title):
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     return subprocess.Popen([os.path.abspath(rpcs3), "--no-gui", os.path.abspath(title)], stdout=subprocess.DEVNULL,
@@ -111,13 +135,20 @@ class Tracer:
         self.depth = {}
         self.written = 0
         self.t0 = time.time()
-        self.step_timeout = 2.0
-        self.steps_interrupted = 0
         self.sweeps = 0
         self.parked_found = 0
+        self.stops = 0
+        self.interrupts = 0
+        self.releases = 0
         self.verbose = False
         self.sweep_every = 10.0
-        self.queue = collections.deque()   # parked threads recorded, to release
+        self.release_wait = 0.5         # before a ^C, with parked threads still to release
+        self.stale_release = 30.0       # a thread seen inside an sc is released again after this
+        self.queue = collections.deque()   # parked threads recorded, to release (Hc + vCont;c)
+        self.released = {}              # tid -> time of its last release
+        self.at = {}                    # tid -> (pc, sp) of the breakpoint it was last recorded at
+        self.hc = None                  # the stub's Hc thread, as last set
+        self.safe = None                # a thread whose release runs nothing unrecorded
         self.named = {}
 
     def pc(self, regs):
@@ -138,15 +169,30 @@ class Tracer:
                 out.append(None)
         return out
 
-    def current_thread(self):
+    def current_thread(self, after_interrupt=False):
+        """qC: the thread the stub selected at the last stop (its `pausedBy`).
+        After a ^C that raced a breakpoint stop, the stub also answers the ^C
+        itself, outside vCont, with an empty packet: skip it."""
         self.rsp._send_packet("qC")
         r = self.rsp._recv_packet().decode("latin-1")
-        return int(r[2:], 16) if r.startswith("QC") else 0
+        if not r and after_interrupt:
+            try:
+                r = self.rsp._recv_packet(deadline=time.time() + 0.5).decode("latin-1")
+            except RSPError:
+                pass
+        return int(r[2:], 16) if r.startswith("QC") else None
 
-    def select(self, tid):
-        for op in ("Hg", "Hc"):
-            self.rsp._send_packet("%s%x" % (op, tid))
+    def select_g(self, tid):
+        """Hg: registers are read from this thread (Hc is left alone)."""
+        self.rsp._send_packet("Hg%x" % tid)
+        self.rsp._recv_packet()
+
+    def select_c(self, tid):
+        """Hc: the thread whose debug pause the next vCont;c removes."""
+        if tid != self.hc:
+            self.rsp._send_packet("Hc%x" % tid)
             self.rsp._recv_packet()
+            self.hc = tid
 
     def begin(self, pc, tid, sp, regs):
         args = [regs.get("r%d" % i, 0) for i in range(3, 11)]
@@ -226,35 +272,32 @@ class Tracer:
             self.rsp._send_packet("qsThreadInfo")
         return out
 
-    def step_off(self):
-        """Step the selected thread off the breakpoint it is stopped on (RPCS3
-        would otherwise run the breakpoint again and stop at once)."""
-        self.rsp._send_packet("vCont;s")
-        if not self.rsp.wait_stop(deadline=time.time() + self.step_timeout):
-            # The instruction does not complete: a blocking `sc` (an event wait
-            # whose sender is idle). RPCS3's stub reads nothing but ^C until the
-            # step ends, so interrupt it. The thread keeps its step flag and
-            # stops one instruction after the syscall returns: at the return
-            # breakpoint already set there.
-            self.rsp.interrupt()
-            self.rsp.wait_stop(deadline=time.time() + 10)
-            self.steps_interrupted += 1
+    def on_bp(self, pc):
+        return pc in self.stubs or pc in self.sc_sites or pc in self.ret_bps
 
     def inside_sc(self, tid, pc, sp):
         """A thread blocked in a traced syscall reports the `sc` as its pc."""
         return pc in self.sc_sites and any(t == tid and s == sp for t, s, _r, _n in self.pending.get(pc + 4, ()))
 
     def handle(self, tid, regs=None):
-        """A thread stopped on a breakpoint: record the call or its return.
-        Returns True when the thread sits on one of our breakpoints."""
-        self.select(tid)
+        """A thread seen at a stop: record the call or return at its breakpoint.
+
+        Returns "new" (recorded now), "seen" (on the breakpoint it was last
+        recorded at, same stack: it has not moved since, because a thread
+        cannot come back to a breakpoint without stopping at another one in
+        between, the call's return or the next stub) or None (not on a
+        breakpoint; its last position is forgotten)."""
         if regs is None:
+            self.select_g(tid)
             regs = self.rsp.read_registers()
         pc = self.pc(regs)
         sp = regs.get("r1", 0) & 0xFFFFFFFF
-        on_bp = pc in self.stubs or pc in self.sc_sites or pc in self.ret_bps
-        if not on_bp or self.inside_sc(tid, pc, sp):
-            return False
+        if not self.on_bp(pc):
+            self.at.pop(tid, None)
+            return None
+        if self.at.get(tid) == (pc, sp) or self.inside_sc(tid, pc, sp):
+            return "seen"
+        self.at[tid] = (pc, sp)
         # A return first: a stub can also be a return address (a tail call).
         lst = self.pending.get(pc)
         if lst:
@@ -271,37 +314,57 @@ class Tracer:
                     self.ret_bps.discard(pc)
         if pc in self.stubs or pc in self.sc_sites:
             self.begin(pc, tid, sp, regs)
-        return True
+        return "new"
 
     def sweep(self, keep=None):
-        """With the emulator stopped: find threads parked on a breakpoint that
-        no stop reply reported. RPCS3 debug-pauses every thread that hits a
-        breakpoint but reports one (qC), and vCont;c releases only the Hc
-        thread, so when two threads hit breakpoints together the second waits
-        forever. Each one found is recorded here and queued; the main loop
-        releases one thread per vCont;c (never with a ^C racing a stop: the
-        stub can stop answering after that). `keep` is the thread whose stop
-        was just handled."""
+        """With the emulator stopped: record, and queue for release, every
+        thread on a breakpoint that no stop reply reported. RPCS3 debug-pauses
+        every thread that hits a breakpoint but reports only the first (the
+        stub's `pausedBy`); a vCont;c removes the debug pause from that thread
+        and from the Hc thread only, so the others stay paused until each is
+        the Hc thread of a vCont;c. A thread the emulator pause caught just
+        before it executed a breakpoint instruction is recorded here as well;
+        when it then hits the breakpoint the stop is "seen". `keep` is the
+        thread already handled at this stop."""
         self.sweeps += 1
+        now = time.time()
         for tid in self.threads():
-            if tid == keep or tid in self.queue:
+            if tid == keep:
                 continue
-            self.select(tid)
+            self.select_g(tid)
             regs = self.rsp.read_registers()
             pc = self.pc(regs)
             sp = regs.get("r1", 0) & 0xFFFFFFFF
             if self.verbose:
                 print("[calltrace]   thread 0x%X pc 0x%08X lr 0x%08X r1 0x%08X calls %d" % (
                     tid, pc, regs.get("lr", 0) & 0xFFFFFFFF, sp, self.seq.get(tid, 0)), flush=True)
-            if (pc in self.stubs or pc in self.sc_sites or pc in self.ret_bps) and not self.inside_sc(tid, pc, sp):
-                self.handle(tid, regs)
-                self.queue.append(tid)
+            st = self.handle(tid, regs)
+            if st is None:
+                if self.safe is None:
+                    self.safe = tid
+                continue
+            if tid in self.queue:
+                continue
+            if st == "new":
                 self.parked_found += 1
+            elif self.inside_sc(tid, pc, sp):
+                # most likely blocked in its syscall (nothing to release); now
+                # and then released anyway, in case it is parked on the `sc`
+                # breakpoint itself
+                if now - self.released.get(tid, 0) < self.stale_release:
+                    continue
+            elif now - self.released.get(tid, 0) < 1.0:
+                continue
+            self.queue.append(tid)
 
     def run(self, seconds, quiet=3.0):
-        # the thread(s) present before the title runs: RPCS3 names its first one main_thread
-        for tid in self.threads():
-            self.name_thread(tid, "main_thread")
+        # RPCS3 names the title's first thread main_thread (the lowest id). At
+        # boot it is the only one; from a savestate the others are named by
+        # --log (RPCS3.log) or stay unnamed.
+        present = sorted(self.threads())
+        if present:
+            self.name_thread(present[0], "main_thread")
+            self.safe = present[0]
         for a in list(self.stubs) + list(self.sc_sites):
             if not self.rsp.add_breakpoint(a):
                 print("[calltrace] breakpoint refused at 0x%08X (PPU decoder must be Interpreter)" % a)
@@ -322,53 +385,74 @@ class Tracer:
                 rec["wr"] = None
                 rec["open"] = True
                 self.out.write(json.dumps(rec) + "\n")
-        print("[calltrace] %d sweeps, %d parked threads released, %d steps off a blocking sc interrupted" % (
-            self.sweeps, self.parked_found, self.steps_interrupted))
+        print("[calltrace] %d stops, %d interrupts, %d sweeps, %d parked threads found, %d releases" % (
+            self.stops, self.interrupts, self.sweeps, self.parked_found, self.releases))
 
     def loop(self, deadline, quiet):
-        cur = None            # the thread stopped on a breakpoint, to step off and release
+        """No single-stepping. RPCS3 resumes a thread paused on a breakpoint by
+        executing the original instruction (the breakpoint does not fire
+        again), so a recorded thread needs only a vCont;c. A step would resume
+        every other thread too (the stub resumes the whole emulator for it),
+        and a breakpoint stop of one of them would be taken for the step's
+        end, after the stub had already released that thread: the records the
+        first captures lost.
+
+        Each stop leaves one thread released by the stub, the one qC names; it
+        is recorded before anything runs again. Each vCont;c releases one more,
+        the Hc thread: a thread a sweep found parked, else the thread just
+        handled (already free, so the release lets nothing unrecorded run)."""
         next_report = time.time() + 30
         next_sweep = time.time() + self.sweep_every
         while time.time() < deadline and (not self.max_calls or self.written < self.max_calls):
             if self.queue:
-                # one thread is released per vCont;c: rotate the stopped one
-                # behind the threads a sweep found parked
-                if cur is not None:
-                    self.queue.append(cur)
-                cur = self.queue.popleft()
-            if cur is not None:
-                self.select(cur)
-                self.step_off()
+                target = self.queue.popleft()
+                # It may have run since it was queued (the stub released it
+                # as a stale pausedBy, or a syscall it was blocked in
+                # returned) and be parked on a breakpoint not recorded yet:
+                # the release would let it pass. Look first.
+                self.handle(target)
+                self.released[target] = time.time()
+                self.releases += 1
+            else:
+                target = self.safe
+            if target is not None:
+                self.select_c(target)
             self.rsp._send_packet("vCont;c")
             # with threads still queued, wait briefly, then interrupt to release
             # the next (a ^C sent at once after vCont;c can leave the stub
             # unresponsive; one sent while it waits is safe)
-            wait = 0.5 if self.queue else quiet
+            wait = self.release_wait if self.queue else quiet
             rep = self.rsp.wait_stop(deadline=min(deadline, time.time() + wait) if wait else deadline)
             if rep[:1] in (b"W", b"X"):
                 break
-            if not rep:
+            interrupted = not rep
+            if interrupted:
                 if time.time() >= deadline:
                     break
-                # quiet: stop everything and look for threads parked on a breakpoint
                 self.rsp.interrupt()
+                self.interrupts += 1
                 if not self.rsp.wait_stop(deadline=time.time() + 10):
                     raise RSPError("no reply to an interrupt")
-                cur = None
-                if not self.queue:
-                    self.sweep()
-                    next_sweep = time.time() + self.sweep_every
             else:
-                tid = self.current_thread()
-                cur = tid if self.handle(tid) else None
-                if self.sweep_every and time.time() >= next_sweep:
-                    # other threads keep stopping, so no quiet period comes: sweep anyway
-                    self.sweep(keep=cur)
-                    next_sweep = time.time() + self.sweep_every
+                self.stops += 1
+            # The stub has removed this thread's debug pause: record it now.
+            # After a ^C it is the thread that stopped last (the stub keeps
+            # that id), which may since have parked on another breakpoint.
+            tid = self.current_thread(after_interrupt=interrupted)
+            self.safe = tid
+            if tid is not None:
+                self.handle(tid)
+            if (interrupted and not self.queue) or tid is None or \
+                    (self.sweep_every and time.time() >= next_sweep):
+                # quiet, or stops keep coming so no quiet period does: look
+                # for threads parked on a breakpoint
+                self.sweep(keep=tid)
+                next_sweep = time.time() + self.sweep_every
             if time.time() >= next_report:
                 next_report = time.time() + 30
-                print("[calltrace] %d calls, %d threads, %.0f s, %d sweeps, %d released" % (
-                    self.written, len(self.seq), time.time() - self.t0, self.sweeps, self.parked_found), flush=True)
+                print("[calltrace] %d calls, %d threads, %.0f s, %d stops, %d sweeps, %d parked found" % (
+                    self.written, len(self.seq), time.time() - self.t0, self.stops, self.sweeps,
+                    self.parked_found), flush=True)
 
 
 def merge_log(out_path, log_path):
@@ -400,6 +484,8 @@ def main():
                          "breakpoint that RPCS3 did not report (0 = never)")
     ap.add_argument("--sweep-every", type=float, default=10,
                     help="also look for parked threads every this many seconds while stops keep coming (0 = never)")
+    ap.add_argument("--release-wait", type=float, default=0.5,
+                    help="seconds a released parked thread runs before the next one is released")
     ap.add_argument("--verbose", action="store_true", help="print every thread's pc at each sweep")
     ap.add_argument("--arity", help="JSON {name: argc} (rpcs3_log2calltrace.py --arity-out)")
     ap.add_argument("--log", help="RPCS3.log of this run, to merge thread names")
@@ -408,23 +494,7 @@ def main():
     names = nid_names()
     with open(args.imports) as f:
         imports = json.load(f)
-    rules = [p.strip() for p in (args.filter or "").split(",") if p.strip()]
-    if not args.no_default_exclude:
-        rules += ["-" + p for p in DEFAULT_EXCLUDE]
-    includes = [r for r in rules if not r.startswith("-")]
-
-    def wanted(name, lib, nid=None, sc=None):
-        ok = not includes
-        for r in rules:
-            neg = r.startswith("-")
-            p = r[1:] if neg else r
-            hit = (p == "sc" and sc is not None) or (sc is not None and p == "sc:%d" % sc) or \
-                  (nid is not None and p.lower().startswith("0x") and int(p, 16) == nid) or \
-                  (name and fnmatch.fnmatchcase(name, p)) or (lib and fnmatch.fnmatchcase(lib, p))
-            if hit:
-                ok = not neg
-        return ok
-
+    wanted = make_filter(args.filter, not args.no_default_exclude)
     stubs = {}
     for e in imports:
         nid = int(e["nid"], 16)
@@ -451,13 +521,15 @@ def main():
     rsp = RSPClient(port=args.port, timeout=30)
     with open(args.out, "w") as out:
         out.write(json.dumps({"type": "header", "schema": calltrace.SCHEMA, "side": "rpcs3",
-                              "method": "gdb", "win": args.win, "filter": args.filter or ""}) + "\n")
+                              "method": "gdb", "win": args.win, "filter": args.filter or "",
+                              "default_exclude": not args.no_default_exclude}) + "\n")
         try:
             rsp.connect(retries=240, delay=0.5)
             rsp.handshake()
             tr = Tracer(rsp, out, args.win, stubs, sc_sites, names, arity, args.max_calls)
             tr.verbose = args.verbose
             tr.sweep_every = args.sweep_every
+            tr.release_wait = args.release_wait
             tr.run(args.seconds, args.quiet)
             print("[calltrace] %d calls written to %s" % (tr.written, args.out))
         finally:

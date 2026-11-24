@@ -1,4 +1,5 @@
 """Tests for tools/hle_diff.py and tools/calltrace.py (synthetic traces)."""
+import contextlib
 import json
 import os
 import subprocess
@@ -140,6 +141,51 @@ class DiffTest(unittest.TestCase):
         out, r = self.run_diff(a, b)
         self.assertFalse(r["first"][0].get("diffs"))
 
+    def test_rank_by_kind_then_first(self):
+        # a soft difference repeated 40 times early, a wrong return once
+        # later, a host pointer once at the end: by default the host pointer
+        # ranks first, then the return, then the soft one; --rank count
+        # puts the frequent one first
+        a, b = [], []
+        for i in range(40):
+            a.append(call(1, i, "cellFrequent", 0, args=[0x1000 + i * 16] + [0] * 7, wr=[[0, 0, 1, "01"]], argc=1))
+            b.append(call(0x1000000, i, "cellFrequent", 0, args=[0x1000 + i * 16] + [0] * 7, wr=[], argc=1))
+        a.append(call(1, 40, "cellOnce", 1))
+        b.append(call(0x1000000, 40, "cellOnce", 2))
+        a.append(call(1, 41, "cellGetPointer", 0x7FF600001000))
+        b.append(call(0x1000000, 41, "cellGetPointer", 0x30001000))
+        out, r = self.run_diff(a, b)
+        order = [f["name"] for f in r["functions"] if f.get("kind")]
+        self.assertEqual(order, ["cellGetPointer", "cellOnce", "cellFrequent"])
+        self.assertEqual([f["kind"] for f in r["functions"][:3]], ["host", "value", "mem1"])
+        self.assertEqual(r["functions"][0]["first_at"], "main#41")
+        out, r = self.run_diff(a, b, ["--rank", "count"])
+        self.assertEqual(r["functions"][0]["name"], "cellFrequent")
+
+    def test_addr_map(self):
+        # user memory at 0x4xxxxxxx on the port, 0x3xxxxxxx in RPCS3: an address
+        # written as a partial word (only its top byte changed), an address
+        # argument, an address return
+        a = [call(1, 0, "sys_memory_allocate", 0, args=[0x100000, 0x400, 0xD0001000] + [0] * 5,
+                  wr=[[2, 0, 1, "40"]], argc=3),
+             call(1, 1, "cellUse", 0, args=[0x40100000] + [0] * 7, argc=1),
+             call(1, 2, "cellGetArea", 0x40200000, argc=0),
+             call(1, 3, "sys_memory_allocate", 0, args=[0x100000, 0x400, 0xD0001000] + [0] * 5,
+                  wr=[[2, 0, 1, "41"]], argc=3)]
+        b = [call(0x1000000, 0, "sys_memory_allocate", 0, args=[0x100000, 0x400, 0xD0001000] + [0] * 5,
+                  wr=[[2, 0, 1, "30"]], argc=3),
+             call(0x1000000, 1, "cellUse", 0, args=[0x30100000] + [0] * 7, argc=1),
+             call(0x1000000, 2, "cellGetArea", 0x30200000, argc=0),
+             call(0x1000000, 3, "sys_memory_allocate", 0, args=[0x100000, 0x400, 0xD0001000] + [0] * 5,
+                  wr=[[2, 0, 1, "31"]], argc=3)]
+        out, r = self.run_diff(a, b)
+        self.assertEqual(r["first"][0]["a"]["name"], "sys_memory_allocate")
+        out, r = self.run_diff(a, b, ["--addr-map", "0x40000000=0x30000000:0x1000000"])
+        f = r["first"][0]
+        # the first three map; the last is outside the 16 MB region given
+        self.assertEqual((f["a"]["seq"], f["diffs"][0][0]), (3, "mem"))
+        self.assertEqual(r["addr_map"], [["0x40000000", "0x30000000", "0x1000000"]])
+
 
 class LogConvertTest(unittest.TestCase):
     """rpcs3_probe/rpcs3_log2calltrace.py on lines in RPCS3's log formats."""
@@ -189,6 +235,178 @@ class LogConvertTest(unittest.TestCase):
         self.assertEqual(threads[0x1000002], "_gcm_intr_thread")    # named by its creation line
 
 
+class FakeStub:
+    """RPCS3's GDB stub and PPU breakpoints as observed (v0.0.43) and as its
+    source reads, at the level the capture rig sees them:
+
+      * a thread executing a breakpoint is debug-paused and calls pause_from:
+        the first one since the last vCont becomes `pausedBy` and ends the
+        wait with S05; any other one stays paused, unreported ("parked");
+      * at the end of a wait the whole emulator pauses, the stub selects
+        `pausedBy` (qC names it; after a ^C that is the previous one) and
+        removes its debug pause;
+      * vCont;c removes the debug pause of the Hc thread and resumes all;
+        vCont;s does the same plus a step flag: that thread pauses after its
+        next instruction, while every other thread runs too;
+      * a thread released on a breakpoint executes the original instruction;
+      * an emulator pause can catch a thread at a breakpoint address before it
+        executed the breakpoint.
+
+    Threads run scripts of states {pc, sp, lr, r3, r11, block}; `block` is the
+    number of ticks the instruction takes (a blocking sc keeps its pc).
+    One tick advances every runnable thread by one action, in a seeded random
+    order, so two threads can hit breakpoints in the same tick."""
+
+    def __init__(self, scripts, seed=1, ticks_per_wait=12):
+        import random
+        self.rng = random.Random(seed)
+        self.th = {tid: {"i": 0, "fired": False, "pause": False, "step": False, "left": s[0].get("block", 0),
+                         "script": s} for tid, s in scripts.items()}
+        self.bps = set()
+        self.paused = True
+        self.paused_by = None
+        self.sel = self.hg = self.hc = next(iter(scripts))
+        self.running = False
+        self.ticks_per_wait = ticks_per_wait
+        self.out = []
+        self.history = []
+
+    # -- what RSPClient offers ------------------------------------------------
+    def add_breakpoint(self, a):
+        self.bps.add(a)
+        return True
+
+    def remove_breakpoint(self, a):
+        self.bps.discard(a)
+        return True
+
+    def read_mem(self, addr, n):
+        return bytes(n)
+
+    def state(self, tid):
+        t = self.th[tid]
+        return t["script"][min(t["i"], len(t["script"]) - 1)]
+
+    def read_registers(self):
+        s = self.state(self.hg)
+        return {"pc": s["pc"], "r1": s.get("sp", 0xD0000000), "lr": s.get("lr", 0), "r3": s.get("r3", 0),
+                "r11": s.get("r11", 0)}
+
+    def interrupt(self):
+        self.paused = True
+
+    def _send_packet(self, p):
+        if p.startswith("Hg"):
+            self.hg = self.sel = int(p[2:], 16)
+            self.out.append("OK")
+        elif p.startswith("Hc"):
+            self.hc = self.sel = int(p[2:], 16)
+            self.out.append("OK")
+        elif p == "qC":
+            self.out.append("QC%016x" % self.sel)
+        elif p == "qfThreadInfo":
+            alive = [t for t, v in self.th.items() if v["i"] < len(v["script"])]
+            self.out.append("m" + ",".join("%x" % t for t in alive) + "l" if alive else "l")
+        elif p in ("vCont;c", "vCont;s"):
+            t = self.th[self.hc]
+            t["pause"] = False
+            if p.endswith("s"):
+                t["step"] = True
+            self.paused = False
+            self.running = True
+        else:
+            raise AssertionError(p)
+
+    def _recv_packet(self, deadline=None):
+        return self.out.pop(0).encode() if self.out else b""
+
+    def wait_stop(self, deadline=None):
+        if not self.running:
+            return b""
+        for _ in range(self.ticks_per_wait):
+            if self.paused:
+                break
+            if not self.tick():
+                break
+        if not self.paused:
+            if all(v["i"] >= len(v["script"]) for v in self.th.values()):
+                return b"W00"
+            return b""            # nothing reported in time: the rig interrupts
+        self.running = False
+        if self.paused_by is not None:
+            self.sel = self.paused_by
+            self.th[self.paused_by]["pause"] = False
+        return b"S05"
+
+    # -- the emulated threads -------------------------------------------------
+    def pause_from(self, tid):
+        if not self.paused:
+            self.paused = True
+            self.paused_by = tid
+
+    def tick(self):
+        moved = False
+        order = list(self.th)
+        self.rng.shuffle(order)
+        for tid in order:
+            t = self.th[tid]
+            if t["pause"] or t["i"] >= len(t["script"]):
+                continue
+            moved = True
+            s = t["script"][t["i"]]
+            if s["pc"] in self.bps and not t["fired"]:
+                t["fired"] = True
+                if not t["step"]:
+                    t["pause"] = True
+                    self.pause_from(tid)
+                    continue
+            if t["left"] > 0:
+                t["left"] -= 1
+            else:
+                t["i"] += 1
+                t["fired"] = False
+                if t["i"] < len(t["script"]):
+                    t["left"] = t["script"][t["i"]].get("block", 0)
+            if t["step"]:
+                t["step"] = False
+                t["pause"] = True
+                self.pause_from(tid)
+        return moved
+
+
+def sim_scripts(nthreads=4, ncalls=12, seed=7):
+    """Threads making calls through two import stubs and one blocking sc,
+    with loops back to the same stub at the same stack: (scripts, stubs,
+    sc_sites, expected calls per thread as (kind, ret) in order)."""
+    import random
+    rng = random.Random(seed)
+    STUB_A, STUB_B, BODY, SC = 0x20000, 0x20020, 0x80000000, 0x30010
+    scripts, expect = {}, {}
+    for n in range(nthreads):
+        tid = 0x1000000 + n
+        sp = 0xD0010000 - n * 0x10000
+        s, e = [{"pc": 0x10000 + n * 0x100, "sp": sp}], []
+        for k in range(ncalls):
+            filler = 0x10004 + n * 0x100 + (k % 3) * 0x10
+            r3 = (n << 8) | k
+            what = rng.choice(("a", "b", "sc"))
+            if what == "sc":
+                s += [{"pc": SC, "sp": sp, "r11": 82, "block": rng.choice((0, 0, 3, 20))},
+                      {"pc": SC + 4, "sp": sp, "r3": r3}]
+                e.append(("sc", r3))
+            else:
+                stub = STUB_A if what == "a" else STUB_B
+                ret = filler + 8
+                s += [{"pc": stub, "sp": sp, "lr": ret},
+                      {"pc": BODY, "sp": sp, "block": rng.choice((0, 1, 5))},
+                      {"pc": ret, "sp": sp, "r3": r3}]
+                e.append(("hle", r3))
+            s.append({"pc": filler, "sp": sp})
+        scripts[tid] = s
+        expect[tid] = e
+    return scripts, {STUB_A: 0x1111, STUB_B: 0x2222}, [SC], expect
+
+
 class GdbRigTest(unittest.TestCase):
     """The pure parts of the GDB-stub capture (no RPCS3 needed)."""
 
@@ -216,6 +434,70 @@ class GdbRigTest(unittest.TestCase):
                 f.write(bytes(ehdr) + phdr + text)
             sites = rpcs3_calltrace.elf_sc_sites(p)
         self.assertEqual(sites, [(vaddr + 8, 141), (vaddr + 24, None), (vaddr + 40, None)])
+
+    def test_capture_loses_nothing(self):
+        """Threads hitting breakpoints together, blocking syscalls, loops back
+        to the same stub: every call is recorded once, in order, with its
+        return (the first captures lost ~1% of returns and some calls)."""
+        import io
+        import rpcs3_calltrace
+        # 4 threads; then 8 threads with blocked threads re-released at every
+        # sweep (stale_release 0), where a queued thread often runs on to a
+        # new breakpoint before its turn (lost one call in 4 of 15 seeds
+        # before releases looked at the thread first)
+        cases = [(seed, 4, 12, 30.0) for seed in range(1, 9)] + [(seed, 8, 30, 0.0) for seed in range(1, 16)]
+        for seed, nthreads, ncalls, stale in cases:
+            scripts, stubs, sc, expect = sim_scripts(nthreads=nthreads, ncalls=ncalls, seed=seed)
+            stub = FakeStub(scripts, seed=seed)
+            out = io.StringIO()
+            tr = rpcs3_calltrace.Tracer(stub, out, 16, stubs, sc, {}, {}, 0)
+            tr.stale_release = stale
+            with contextlib.redirect_stdout(io.StringIO()):
+                tr.run(20, quiet=0.01)
+            calls = [json.loads(x) for x in out.getvalue().splitlines()]
+            calls = [r for r in calls if r["type"] == "call"]
+            got = {}
+            for r in sorted(calls, key=lambda r: r["seq"]):
+                got.setdefault(r["tid"], []).append((r["kind"], None if r.get("ret") is None else int(r["ret"], 16)))
+            self.assertEqual(got, expect, "seed %d, %d threads" % (seed, nthreads))
+            self.assertGreater(tr.parked_found, 0)        # the case that needs a sweep did occur
+
+    def test_check_capture_against_log(self):
+        """check_capture.py: one run seen by the GDB capture and by the log."""
+        import check_capture
+
+        def g(seq, name, lr, ret, **kw):
+            c = call(0x1000000, seq, name, ret, **kw)
+            c["lr"] = lr
+            return c
+
+        def lg(seq, name, lr, ret=None, sc=None, site=None):
+            c = call(0x1000000, seq, name, ret, sc=sc)
+            c.update(lr=lr, src="rpcs3-log", wr=None)
+            if site:
+                c["site"] = site
+            return c
+        gdb = [g(0, "cellSysmoduleLoadModule", "0x00041CF8", 0),
+               g(1, "sys_mutex_lock", "0x00337A10", 0, sc=100),
+               g(2, "cellGameBootCheck", "0x0003EA30", 0),
+               g(3, "cellGcmSetFlipMode", "0x0002FCB4", 0)]           # not logged by RPCS3: extra
+        gdb[1]["site"] = "0x00337A60"
+        log = [lg(0, "cellSysmoduleLoadModule", "0x00041CF8"),
+               lg(1, "cellSysmoduleLoadModule", "0x00041CF8"),        # a dependency RPCS3 loads: internal
+               lg(2, "sys_mutex_lock", None, ret=0, sc=100, site="0x00337A64"),   # logged at sc+4
+               lg(3, "cellGameContentPermit", "0x0003EA74"),          # missing in the capture: lost
+               lg(4, "cellGameBootCheck", "0x0003EA30"),
+               lg(5, "cellGamePatchCheck", "0x0003EA84")]             # after the capture's end
+        d = tempfile.mkdtemp()
+        pg, pl = os.path.join(d, "g.jsonl"), os.path.join(d, "l.jsonl")
+        write(pg, "rpcs3", {0x1000000: "main_thread"}, gdb)
+        write(pl, "rpcs3", {0x1000000: "main_thread"}, log)
+        res = check_capture.check(calltrace.Trace(pg), calltrace.Trace(pl), lambda c: True)
+        st = res["threads"][0x1000000]
+        self.assertEqual((st["matched"], st["lost"], st["internal"], st["extra"], st["after"]), (3, 1, 1, 1, 1))
+        self.assertEqual(res["lost"][0][1]["name"], "cellGameContentPermit")
+        self.assertEqual(res["site_mismatch"], [])
+        self.assertEqual(res["ret_mismatch"], [])
 
     def test_fallback_register_layout(self):
         import rsp

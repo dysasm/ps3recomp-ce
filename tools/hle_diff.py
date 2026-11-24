@@ -24,7 +24,8 @@ calls present on only one side. Documentation: docs/HLE_TRACE_DIFF.md.
 Usage:
   python tools/hle_diff.py PORT.jsonl RPCS3.jsonl [--imports EBOOT.imports.json]
          [--only PATTERNS] [--ignore PATTERNS] [--volatile PATTERNS]
-         [--pair PORT_TID=RPCS3_TID ...] [--json out.json] [--top 40]
+         [--pair PORT_TID=RPCS3_TID ...] [--addr-map PORT_BASE=REF_BASE[:SIZE] ...]
+         [--rank first|count] [--json out.json] [--top 40]
 
 PATTERNS: comma list of function names (prefix with a trailing *), library
 names (with --imports), NIDs (0x1234ABCD), "sc" or "sc:N".
@@ -56,6 +57,27 @@ DEFAULT_VOLATILE = [
 ]
 
 SEV = {"ret": 3, "mem": 3, "args": 2, "only": 2, "mem1": 1}
+# Ranking tiers (--rank first): a host pointer returned first, then a call that returned, was given or wrote
+# something different comes first, then calls made on one side only, then
+# memory written on one side only (soft: see the window definition in the docs).
+TIER = {"ret": 0, "args": 0, "mem": 0, "only": 1, "mem1": 2}
+TIER_NAME = {-1: "host", 0: "value", 1: "only", 2: "mem1"}
+HOST_TIER = -1      # a 64-bit return against a 32-bit one: a host pointer, always a bug
+
+
+def parse_addr_map(specs):
+    """--addr-map PORT_BASE=REF_BASE[:SIZE] (hex; SIZE defaults to 0x10000000):
+    addresses in [PORT_BASE, PORT_BASE+SIZE) on the first side are the same
+    addresses as REF_BASE+offset on the second (two layouts of user memory)."""
+    out = []
+    for spec in specs:
+        try:
+            a, rest = spec.split("=", 1)
+            b, _, size = rest.partition(":")
+            out.append((int(a, 16), int(b, 16), int(size, 16) if size else 0x10000000))
+        except ValueError:
+            raise SystemExit("--addr-map %s: expected PORT_BASE=REF_BASE[:SIZE] in hex" % spec)
+    return out
 
 
 QUANTITY_WORDS = ("Size", "Count", "Num", "Number", "Length", "Version", "Capacity")
@@ -89,11 +111,20 @@ class Mapper:
     every type from 1, so mutex 4 and cond 4 here are two different ids
     there."""
 
-    def __init__(self):
+    def __init__(self, regions=()):
         self.ab, self.ba = {}, {}
+        self.regions = list(regions)     # [(base_a, base_b, size)]
+
+    def xlate(self, a):
+        """A value of the first side in a mapped address region, moved to the
+        other side's layout (--addr-map); anything else unchanged."""
+        for base_a, base_b, size in self.regions:
+            if base_a <= a < base_a + size:
+                return a - base_a + base_b
+        return a
 
     def same(self, a, b):
-        if a == b:
+        if a == b or self.xlate(a) == b:
             return "eq"
         if is_error(a) or is_error(b):
             return None
@@ -184,11 +215,12 @@ def collapse(calls, arity):
     return out
 
 
-def align(a, b, window=256):
-    """Greedy alignment of two call lists by key with bounded resync.
-    Yields ("pair", i, j), ("onlyA", i, None), ("onlyB", None, j)."""
-    ka = [key_of(c) for c in a]
-    kb = [key_of(c) for c in b]
+def align(a, b, window=256, key=key_of):
+    """Greedy alignment of two call lists by key (the function, by default)
+    with bounded resync. Yields ("pair", i, j), ("onlyA", i, None),
+    ("onlyB", None, j)."""
+    ka = [key(c) for c in a]
+    kb = [key(c) for c in b]
     pos_b = defaultdict(list)
     for j, k in enumerate(kb):
         pos_b[k].append(j)
@@ -254,6 +286,31 @@ def cmp_words(da, db, mapper):
     return True
 
 
+def runs_same_mapped(addr, da, db, mapper):
+    """Two equal-length written runs at guest address `addr` that differ only
+    by --addr-map translation. A run is byte-granular (bytes a call wrote with
+    the value they already had are not in it), so an address stored in guest
+    memory often shows as a partial word ("40" against "30" when only the top
+    byte changed): each 4-byte word the run touches is compared with the bytes
+    outside the run taken as zero on both sides."""
+    if not mapper.regions or da.startswith("#") or db.startswith("#") or len(da) != len(db):
+        return False
+    try:
+        ba, bb = bytes.fromhex(da), bytes.fromhex(db)
+    except ValueError:
+        return False
+    end = addr + len(ba)
+    for w in range(addr & ~3, end, 4):
+        wa = wb = 0
+        for p in range(w, w + 4):
+            inside = addr <= p < end
+            wa = (wa << 8) | (ba[p - addr] if inside else 0)
+            wb = (wb << 8) | (bb[p - addr] if inside else 0)
+        if wa != wb and mapper.xlate(wa) != wb:
+            return False
+    return True
+
+
 def arg_kinds(text):
     """Kinds of a function's arguments from RPCS3's formatting of them:
     'ptr' (*0x...), 'id' (a name ending in id / handle), else 'val'."""
@@ -299,7 +356,7 @@ def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
                 continue        # a value the capture could not read as a number
             x, y = u(aa[k]) & 0xFFFFFFFF, u(ab[k]) & 0xFFFFFFFF
             kind = kinds[k] if kinds and k < len(kinds) else None
-            if kind == "val" and x != y:
+            if kind == "val" and x != y and mapper.xlate(x) != y:
                 bad.append("r%d 0x%X vs 0x%X" % (k + 3, x, y))
             elif kind != "val" and mapper.same(x, y) is None:
                 bad.append("r%d 0x%X vs 0x%X" % (k + 3, x, y))
@@ -312,7 +369,9 @@ def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
                 continue
             if k in wa and k in wb:
                 (la, da), (lb, db) = wa[k], wb[k]
-                if da != db and not (la == lb and cmp_words(da, db, mapper)):
+                base = u(aa[k[0]]) if aa and k[0] < len(aa) and aa[k[0]] is not None else 0
+                if da != db and not (la == lb and cmp_words(da, db, mapper)) and \
+                        not runs_same_mapped(((base or 0) & 0xFFFFFFFF) + k[1], da, db, mapper):
                     out.append(("mem", "arg%d+0x%X: %s vs %s" % (k[0], k[1], da[:24], db[:24])))
             else:
                 side = "port" if k in wa else "rpcs3"
@@ -333,6 +392,12 @@ def main():
     ap.add_argument("--pair", action="append", default=[], help="force a thread pair A_TID=B_TID")
     ap.add_argument("--no-collapse", action="store_true", help="do not collapse repeated identical calls")
     ap.add_argument("--window", type=int, default=256, help="resync lookahead (calls)")
+    ap.add_argument("--addr-map", action="append", default=[], metavar="A=B[:SIZE]",
+                    help="the first side's address region at A is the second side's at B (hex, SIZE "
+                         "default 0x10000000), e.g. 0x40000000=0x30000000; repeatable")
+    ap.add_argument("--rank", choices=("first", "count"), default="first",
+                    help="order functions by kind of divergence, then by where it first occurs "
+                         "(default), or by a score weighted by how many calls diverge")
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--context", type=int, default=3)
     ap.add_argument("--json", help="write the full result here")
@@ -383,19 +448,27 @@ def main():
     keys_b = {key_of(c) for v in tb.calls.values() for c in v if keep(c)}
 
     pairs, lone_a, lone_b = pair_threads(ta, tb, args.pair)
-    mapper = Mapper()
+    mapper = Mapper(parse_addr_map(args.addr_map))
     fn = defaultdict(lambda: defaultdict(int))     # key -> counters
     examples = defaultdict(list)
     firsts = []
     never_b, never_a = defaultdict(int), defaultdict(int)
+    firstpos = defaultdict(dict)       # key -> tier -> (position, "thread#seq")
+
+    def note_first(k, tier, pos, where):
+        cur = firstpos[k].get(tier)
+        if cur is None or pos < cur[0]:
+            firstpos[k][tier] = (pos, where)
 
     for tid_a, tid_b in pairs:
         A = [c for c in ta.calls[tid_a] if keep(c)]
         B = [c for c in tb.calls[tid_b] if keep(c)]
+        tname = ta.thread_names.get(tid_a) or tb.thread_names.get(tid_b) or str(tid_a)
         for c in A:
             fn[key_of(c)]["calls_a"] += 1
             if key_of(c) not in keys_b:
                 never_b[key_of(c)] += 1
+                note_first(key_of(c), TIER["only"], c.get("_ln", 0), "%s#%d" % (tname, c["seq"]))
         for c in B:
             fn[key_of(c)]["calls_b"] += 1
             if key_of(c) not in keys_a:
@@ -407,14 +480,18 @@ def main():
         first = None
         first_soft = None
         hist = []
+        pos = 0                 # where in the first side's trace (its line), for --rank first
         for op, i, j in align(A, B, args.window):
             if op == "pair":
                 ca, cb = A[i], B[j]
                 k = key_of(ca)
+                pos = ca.get("_ln", pos)
                 fn[k]["paired"] += 1
                 diffs = compare(ca, cb, mapper, vol.match(k, names.get(k)), arity, win, kinds.get(k))
                 for kind, d in diffs:
                     fn[k][kind] += 1
+                    note_first(k, HOST_TIER if kind == "ret" and "upper 32" in d else TIER[kind], pos,
+                               "%s#%d" % (tname, ca["seq"]))
                     if len(examples[(k, kind)]) < 3:
                         examples[(k, kind)].append(d)
                 hard = [d for d in diffs if SEV[d[0]] >= 2]
@@ -431,6 +508,10 @@ def main():
                 c = A[i] if op == "onlyA" else B[j]
                 k = key_of(c)
                 fn[k]["only_a" if op == "onlyA" else "only_b"] += 1
+                if op == "onlyA":
+                    pos = c.get("_ln", pos)
+                if not vol.match(k, names.get(k)):
+                    note_first(k, TIER["only"], pos, "%s#%d %s" % (tname, c["seq"], "a" if op == "onlyA" else "b"))
                 if vol.match(k, names.get(k)):
                     pass        # one poll more or less is timing, not a divergence
                 elif first is None:
@@ -473,24 +554,38 @@ def main():
         for kind, d in diffs:
             print("       [%s] %s" % (kind, d))
 
+    for k in never_a:
+        note_first(k, TIER["only"], float("inf"), "(second side only)")
     rows = []
     for k, cnt in fn.items():
         score = cnt["ret"] * 3 + cnt["mem"] * 3 + cnt["args"] * 2 + cnt["only_a"] + cnt["only_b"] + cnt["mem1"] * 0.5
         if k in never_a or k in never_b:
             score += 5
-        rows.append((score, k, cnt))
-    rows.sort(key=lambda r: (-r[0], nm(r[1])))
-    print("\n== Functions by divergence (top %d) ==" % args.top)
-    print("%-38s %7s %7s %7s %6s %6s %6s %6s %7s %7s" %
-          ("function", "calls_a", "calls_b", "paired", "ret", "mem", "args", "mem1", "only_a", "only_b"))
-    for score, k, cnt in rows[:args.top]:
-        if score == 0:
+        fp = firstpos.get(k)
+        tier = min(fp) if fp else None
+        rows.append((score, k, cnt, tier, fp[tier] if fp else None))
+    if args.rank == "first":
+        # by the worst kind of divergence, then by where that kind first
+        # happens: one wrong return early in the boot ranks above a soft
+        # difference repeated a thousand times
+        rows.sort(key=lambda r: (r[3] is None, r[3] if r[3] is not None else 9,
+                                 r[4][0] if r[4] else 0, -r[0], nm(r[1])))
+        title = "kind of divergence, then first occurrence"
+    else:
+        rows.sort(key=lambda r: (-r[0], nm(r[1])))
+        title = "divergence score"
+    print("\n== Functions by %s (top %d) ==" % (title, args.top))
+    print("%-38s %-5s %-26s %7s %7s %7s %5s %5s %5s %5s %6s %6s" %
+          ("function", "kind", "first at", "calls_a", "calls_b", "paired", "ret", "mem", "args", "mem1",
+           "only_a", "only_b"))
+    for score, k, cnt, tier, fp in rows[:args.top]:
+        if score == 0 and tier is None:
             break
         lib = libs.get(k)
         label = nm(k) + (" [%s]" % lib if lib else "")
-        print("%-38.38s %7d %7d %7d %6d %6d %6d %6d %7d %7d" %
-              (label, cnt["calls_a"], cnt["calls_b"], cnt["paired"], cnt["ret"], cnt["mem"],
-               cnt["args"], cnt["mem1"], cnt["only_a"], cnt["only_b"]))
+        print("%-38.38s %-5s %-26.26s %7d %7d %7d %5d %5d %5d %5d %6d %6d" %
+              (label, TIER_NAME.get(tier, "-"), fp[1] if fp else "-", cnt["calls_a"], cnt["calls_b"],
+               cnt["paired"], cnt["ret"], cnt["mem"], cnt["args"], cnt["mem1"], cnt["only_a"], cnt["only_b"]))
         for kind in ("ret", "mem", "args", "mem1"):
             for e in examples.get((k, kind), [])[:2]:
                 print("      %-4s %s" % (kind, e))
@@ -513,10 +608,13 @@ def main():
                        "a": (f[0][0] if f else None), "b": (f[0][1] if f else None),
                        "diffs": (f[0][2] if f else None)}
                       for t1, t2, f, _, na, nb in firsts],
+            "rank": args.rank,
+            "addr_map": [["0x%X" % a, "0x%X" % b, "0x%X" % n] for a, b, n in mapper.regions],
             "functions": [{"key": list(k), "name": nm(k), "library": libs.get(k), "score": s,
+                           "kind": TIER_NAME.get(tier), "first_at": fp[1] if fp else None,
                            **dict(cnt), "examples": {kind: examples.get((k, kind), [])
                                                      for kind in ("ret", "mem", "args", "mem1")}}
-                          for s, k, cnt in rows],
+                          for s, k, cnt, tier, fp in rows],
             "never_in_b": {nm(k): n for k, n in never_b.items()},
             "never_in_a": {nm(k): n for k, n in never_a.items()},
         }
