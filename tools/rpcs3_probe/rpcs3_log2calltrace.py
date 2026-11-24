@@ -40,10 +40,30 @@ LINE = re.compile(r"^\S*\s*(\d+:\d{2}:\d{2}\.\d+)\s+\{(.+?)\}\s+([^:{}]+?):\s(.*
 THREAD = re.compile(r"^PPU\[0x([0-9a-fA-F]+)\] Thread \((.*)\) \[(.*)\]$")
 WHERE_HLE = re.compile(r"HLE:0x([0-9a-fA-F]+), LR:0x([0-9a-fA-F]+)")
 WHERE_ADDR = re.compile(r"(?:(.+): )?0x([0-9a-fA-F]+)$")
-CALL = re.compile(r"^(\w+)\((.*)\)\s*$")
+CALL = re.compile(r"^(\w+)\((.*)\)\s*(?:->\s*(\S+))?\s*$")   # some lines end "-> <result>"
 FINISHED = re.compile(r"Syscall '(\w+)' \((\d+)\) finished, r3=0x([0-9a-fA-F]+)")
 FAILED = re.compile(r"'(\w+)' failed with 0x([0-9a-fA-F]+)")
 NUM = re.compile(r"^\*?(-?0x[0-9a-fA-F]+|-?\d+)\b")
+
+
+def match_call(msg):
+    """'name(args)' or 'name(args) -> result', with the parentheses balanced:
+    'f(): Allocated 0x30000000 (size=0x100000)' is a note, not a call."""
+    c = CALL.match(msg)
+    if not c:
+        return None
+    depth, q = 0, False
+    body = c.group(2)
+    for ch in body:
+        if ch == '"':
+            q = not q
+        elif not q and ch == "(":
+            depth += 1
+        elif not q and ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+    return c if depth == 0 else None
 
 
 def split_args(s):
@@ -105,7 +125,7 @@ def scan_threads_and_arity(path):
     threads, arity = {}, {}
     for tid, tname, _where, _ch, msg in parse_lines(path):
         threads.setdefault(tid, tname)
-        c = CALL.match(msg)
+        c = match_call(msg)
         if c:
             arity.setdefault(c.group(1), len(split_args(c.group(2))))
     return threads, arity
@@ -146,8 +166,10 @@ def convert(log, imports, text_ranges, keep_prx, out):
                 n_drop += 1
                 continue
             flush(tid)
+            # "lr" for a syscall is the LR register (what the port records); the
+            # log has only the sc site.
             rec = {"type": "call", "tid": tid, "seq": seq.get(tid, 0), "depth": 0, "kind": "sc",
-                   "sc": num, "name": name, "lr": "0x%08X" % ((cia + 4) & 0xFFFFFFFF),
+                   "sc": num, "name": name, "lr": None, "site": "0x%08X" % cia,
                    "args": None, "ret": "0x%X" % r3, "wr": None, "src": "rpcs3-log"}
             if ent and ent[0] == name:
                 parts = split_args(ent[1])
@@ -165,7 +187,7 @@ def convert(log, imports, text_ranges, keep_prx, out):
             if rec and rec["name"] == fl.group(1):
                 rec["ret"] = "0x%X" % int(fl.group(2), 16)
             continue
-        c = CALL.match(msg)
+        c = match_call(msg)
         if not c:
             continue
         name, argtext = c.group(1), c.group(2)
@@ -184,6 +206,8 @@ def convert(log, imports, text_ranges, keep_prx, out):
                    "nid": "0x%08X" % nid, "name": name, "lr": "0x%08X" % lr, "argc": len(parts),
                    "args": ["0x%X" % v if v is not None else None for v in map(arg_value, parts)],
                    "args_text": argtext, "ret": None, "wr": None, "src": "rpcs3-log"}
+            if c.group(3) is not None and arg_value(c.group(3)) is not None:
+                rec["ret"] = "0x%X" % arg_value(c.group(3))
             arity.setdefault(name, len(parts))
             seq[tid] = rec["seq"] + 1
             open_hle[tid] = rec
