@@ -263,36 +263,35 @@ second in the two runs, against 1.2 with stepping.
 
 ### Divergences, ranked and classified
 
-Not fixed here: this is the list for an HLE audit. "Real" = the port's HLE
-differs from the reference in a way the title can see; "benign" = a real
-difference the title has no reason to depend on; "noise" = an artefact of a
-capture method or of the diff.
+"Real" = the port's HLE differs from the reference in a way the title can see;
+"benign" = a real difference the title has no reason to depend on; "noise" = an
+artefact of a capture method or of the diff. Items #1-#6 below were fixed and
+re-verified against the loss-free `rpcs3_gdb11` capture (`port3_allfixes.jsonl`,
+`PORT_LANGUAGE=ja`, fresh scratch save, `--addr-map 0x40000000=0x30000000`).
 
-| # | Function(s) | Port | RPCS3 | Class | Notes |
+| # | Function(s) | Port (before) | RPCS3 | Class | Status / Notes |
 |---|---|---|---|---|---|
-| 1 | `cellGcmGetReportDataAddressLocation(0, 1)` | `0x7FF696A14B00` | `0x32500000` | **real, high** | a host pointer returned to the guest (`return &s_report_data[index]` in `libs/video/cellGcmSys.c`); the guest keeps the low 32 bits. Found by the upper-32-bit return check |
-| 2 | `cellGcmGetDefaultCommandWordSize`, `cellGcmGetDefaultSegmentWordSize` | `0x400`, `0x100` (hard-coded) | `0x3C000`, `0x2000` | **real, high** | the firmware's command word size is the `cmdSize` given to `_cellGcmInitBody` (0xF0000 bytes = 0x3C000 words here). PhyreEngine sizes its command buffer segments with them: worth checking against the port's ring-wrap stalls (`GCM_RECYCLE_PARK_RETURN`) |
-| 3 | GCM interrupt handlers (the title's VBlank/flip handler, which calls `cellGcmSetFlipImmediate`) | run on whatever game thread is inside an HLE call: main, PhyreEngineBulletThread, Render, CRI FS File Access 1, CRI Server Manager, GDataInstChk | run on `_gcm_intr_thread`, which libgcm_sys creates during GCM init | **real, medium-high** | a handler running inside another thread's HLE call can re-enter locks that thread holds and runs at its priority |
-| 4 | `cellGcmSetPrepareFlip` | returns the buffer id (0,1,0,1...) | returns the flip-queue slot, cycling 0..7 | **real, medium** | 170 of 230 paired returns differ. Deliberate in the toolkit (its comment cites a UE3 title that passes the value to `cellGcmSetFlipImmediate`); check against the SDK's definition before changing |
-| 5 | `cellMsgDialogProgressBarInc` (log method) | `0` | `0x8002B302` DIALOG_NOT_OPENED | real, low | the dialog was opened with type `0x81` (no progress bar); the title ignores the result. RPCS3 ran `--no-gui`, so its exact code may itself be a reference artefact; a dialog without a progress bar should not report success |
-| 6 | `cellFsFstat` | writes mode `0x81B6`, size, block size; times left as they were | also writes atime/mtime/ctime | benign | nothing in the boot reads the times |
-| 7 | user memory addresses (`sys_memory_allocate`, and through it `_cellSpursQueueInitialize`, `cellSpursCreateTasksetWithAttribute`, mutex addresses) | `0x4xxxxxxx` | `0x3xxxxxxx` | benign (layout) | GCM labels likewise (`0x2000xxxx` vs `0x4030xxxx`). Matters only to a title that tests address ranges |
+| 1 | `cellGcmGetReportDataAddressLocation(0, 1)` | `0x7FF696A14B00` | `0x32500000` | **real, high** | **Fixed** (`libs/video/cellGcmSys.c`, `tests/gcm_reports`): returns guest address in the IO `0x0E000000` main report area (or local window after labels); `0xBAD68000` walker reports write there; `GetReportDataLocation`/`GetTimeStampLocation` read it back. Gone from diff (`0x42500000` == `0x32500000` under `--addr-map`). |
+| 2 | `cellGcmGetDefaultCommandWordSize`, `cellGcmGetDefaultSegmentWordSize` | `0x400`, `0x100` (hard-coded) | `0x3C000`, `0x2000` | **real, high** | **Fixed** (`libs/video/cellGcmSys.c`): returns `cmdSize / 4` from init (`0x3C000`) and `0x2000`. Gone from diff. PhyreEngine still wraps its ring and uses `GCM_RECYCLE_PARK_RETURN`. |
+| 3 | GCM interrupt handlers (the title's VBlank/flip/user handler calling `cellGcmSetFlipImmediate`) | run on whichever game thread is in an HLE call (6 threads seen) | run on `_gcm_intr_thread`, created during GCM init | **real, medium-high** | **Fixed** (`GCM_INTR_THREAD=1` in `cellGcmSys.c` + `runtime/ppu/ppu_sysprx.cpp`; title default on port): handlers run on dedicated guest thread `_gcm_intr_thread`. Pairs 1:1 with RPCS3 (520 vs 136 calls, 0 divergences); `CRI Server Manager` now has 0 divergences. |
+| 4 | `cellGcmSetPrepareFlip` | returns buffer id (0,1,0,1...) | returns flip-queue slot cycling 1..7, 0..7 | **real, medium** | **Fixed** (`libs/video/cellGcmSys.c`, `tests/gcm_reports`): allocates and returns flip-queue slot `(next + 1) & 7`, encodes `(slot << 4) | bufferId` in `GCM_PREPARE_MARKER` / pos-flip, tracks prepared slots via atomic bitmask `s_prepared_mask`, and maps `slot` in `cellGcmSetFlipImmediate` and `cellGcmGetDisplayBufferByFlipIndex`. 0 of 136 paired return divergences (was 136/136). |
+| 5 | `cellMsgDialogProgressBarInc` (log method) | `0` | `0x8002B302` DIALOG_NOT_OPENED | real, low | **Fixed** (`libs/system/cellMsgDialog.h/.c`): fixed SDK error constants (`0x8002B301` PARAM, `0x8002B302` DIALOG_NOT_OPENED; were `0x8002B001`/`0x8002B010`) and validated `s_type` progress-bar count. Returns `0x8002B302` on type-`0x81` dialogs, matching RPCS3. |
+| 6 | `cellFsStat`, `cellFsFstat` | mode/size/blksize written; times left 0 | also writes atime/mtime/ctime | benign | **Fixed** (`runtime/ppu/ppu_fs.cpp`): populates `st_atime`, `st_mtime`, `st_ctime` from `_stat64`/`_fstat64` (`stat`/`fstat` on POSIX). |
+| 7 | user memory addresses (`sys_memory_allocate`, and through it `_cellSpursQueueInitialize`, `cellSpursCreateTasksetWithAttribute`, mutex addresses) | `0x4xxxxxxx` | `0x3xxxxxxx` | benign (layout) | GCM labels likewise (`0x2000xxxx` vs `0x4030xxxx`). Removed by `--addr-map 0x40000000=0x30000000`. |
 | 8 | `_cellGcmInitBody` | context at the port's own address; IO buffer untouched | context in RPCS3's area; initial commands written at ioAddress+0x40 (`feed0000 feed0000 00040060...`) | benign (likely) | the port's RSX does not need guest-side init commands |
 | 9 | SPURS opaque structures (`_cellSpursAttributeInitialize`, `cellSpursAddWorkload`, `cellSpursCreateTasksetWithAttribute`) | bytes differ | | benign for the port (its SPURS HLE is self-consistent) | would matter only if title PPU or SPU code read those fields |
 | 10 | `cellPadGetData`/`cellPadSetActDirect` port index (log method) | 0 | 1 | setup | RPCS3's pads were Null |
 | 11 | thread/mutex/cond ids written through out-pointers (`sys_ppu_thread_create`, `sys_mutex_create`, `sys_cond_create`) | `02` at +7 | `01000001` at +4 | noise (diff) | written runs are byte-granular, so an id that differs in some bytes is not compared as a word with the id map |
 | 12 | `cellSysmoduleLoadModule` sequence | 0x1E and 0x9 loaded | (GDB) not loaded | noise (GDB loss) | gone with the loss-free capture, which has RPCS3 loading both. The log's extra `0x14`/`0x16` at the same call sites are RPCS3 logging its own dependency loads, so the earlier "RPCS3 loads 0x14 twice" lead was noise too |
-| 13 | `sys_mutex_lock`/`sys_cond_signal`/`sys_mutex_unlock` id conflicts (`r3 0x4 vs 0x8500B500`, 42 calls each) | | | open (diff) | not GDB loss: they stay with the loss-free capture (the `sys_cond_wait r3 0` rows on CRI threads did go). Likely the byte-granular id runs (#11) binding the id map wrongly at create time; to confirm once runs are word-aligned |
-| 14 | "Called on one side only" (cellFs*, cellAudio*, cellSail*, ...) | | | noise (span) | the GDB capture covers only the start of the port's 60 s, and the per-frame calls are filtered |
+| 13 | `sys_mutex_lock`/`sys_cond_signal`/`sys_mutex_unlock` id conflicts (`r3 0x4 vs 0x8500B500`, 11-42 calls each) | | | open (diff) | not GDB loss: they stay with the loss-free capture (the `sys_cond_wait r3 0` rows on CRI threads did go). Likely the byte-granular id runs (#11) binding the id map wrongly at create time; to confirm once runs are word-aligned |
+| 14 | "Called on one side only" (cellFs*, cellAudio*, cellSail*, ...) | | | noise (span) | the GDB capture covers only the start of the port's boot, and the per-frame calls are filtered |
 
-New in the loss-free capture, which reaches further (`diff_gdb10.txt`,
-`--addr-map 0x40000000=0x30000000`), not yet classified: `cellGameBootCheck`
-and `cellGameDataCheck` sizes written (`0x11094644` vs `0x027FFF00`
-for the first size field), `SJISstoUTF8s` (port writes the ASCII of a
-string, RPCS3 UTF-8 Japanese text: a different input string or a
-conversion difference), `cellFsReaddir`/`cellFsStat`/`cellGameContentPermit`
-in `GDataInstChk` (directory entries and stat fields), and
-`cellGcmSetPrepareFlip` (82 of 132 returns, #4).
+Classified items from the loss-free capture (`rpcs3_gdb11.jsonl`, `--addr-map 0x40000000=0x30000000`):
+- `cellGameBootCheck` / `cellGameDataCheck` (`0x10E0A658` vs `0x027FFF00`): benign (host SSD free space ~270 GB vs RPCS3's 40 GB virtual HDD; RPCS3 also sets `sysSizeKB=4`).
+- `SJISstoUTF8s`: setup (English overlay vs Japanese in RPCS3; completely gone when both run in Japanese).
+- `cellGameContentPermit` / `cellFsReaddir`: benign (exact same paths and directory entries; RPCS3 zero-pads unused buffer tail bytes, and host directory order differs).
+- `_sys_process_at_Exitspawn`, `cellGcmSetFlipMode`, `cellGcmGetConfiguration`: benign (void functions whose callers ignore `r3`).
+- `sceNpTrophyGetGameInfo`: setup (existing save with unlocked trophies + EN overlay vs fresh JP save; 0 divergences when both use fresh JP saves).
 
 ### Open items for the tool
 

@@ -705,6 +705,55 @@ static void hle_gcm_callback(ppu_context* ctx)
     ctx->gpr[3] = 0;                                   /* CELL_OK */
 }
 
+/* GCM_INTR_THREAD=1 (libs/video/cellGcmSys.c): the GCM handlers get their
+ * own guest thread, "_gcm_intr_thread", made here at _cellGcmInitBody as
+ * libgcm_sys makes it (from the initialising thread, priority 1, 16 KB
+ * stack, joinable). Its entry OPD points at GCM_INTR_THREAD_EA, a code
+ * address with no guest code behind it, registered to hle_gcm_intr_thread. */
+#define GCM_INTR_THREAD_EA (VM_HLE_INJECT_BASE + 0x2F10u)
+extern "C" int  cellGcm_intr_thread_wanted(void);
+#ifdef _WIN32
+extern "C" void cellGcm_intr_thread_main(void);
+static void hle_gcm_intr_thread(ppu_context* ctx)
+{
+    cellGcm_intr_thread_main();
+    ctx->gpr[3] = 0;
+}
+#endif
+static void gcm_intr_thread_create(ppu_context* creator)
+{
+#ifdef _WIN32
+    static int made = 0;
+    if (made || !cellGcm_intr_thread_wanted()) return;
+    made = 1;
+    ppu_register_function(GCM_INTR_THREAD_EA, hle_gcm_intr_thread);
+    static const char name[] = "_gcm_intr_thread";
+    const uint32_t opd = gcm_guest_alloc(8, 8), tid = gcm_guest_alloc(8, 8);
+    const uint32_t nm = gcm_guest_alloc(32, 16);
+    vm_write32(opd, GCM_INTR_THREAD_EA);
+    vm_write32(opd + 4, (uint32_t)creator->gpr[2]);
+    for (uint32_t i = 0; i < 32; i += 4) {   /* big-endian words, NUL-padded */
+        uint32_t w = 0;
+        for (uint32_t k = 0; k < 4; k++)
+            w = (w << 8) | (i + k < sizeof name ? (uint8_t)name[i + k] : 0u);
+        vm_write32(nm + i, w);
+    }
+    ppu_context c;
+    memset(&c, 0, sizeof c);
+    c.thread_id = creator->thread_id;
+    c.gpr[2] = creator->gpr[2];
+    c.gpr[3] = tid; c.gpr[4] = opd; c.gpr[5] = 0;  /* thread id out, entry OPD, arg */
+    c.gpr[6] = 1; c.gpr[7] = 0x4000; c.gpr[8] = 1; /* priority, stack, joinable */
+    c.gpr[9] = nm;
+    const int64_t rc = sys_ppu_thread_create(&c);
+    if (rc != 0)
+        fprintf(stderr, "[HLE] _gcm_intr_thread not created (0x%llX): handlers stay at HLE calls\n",
+                (unsigned long long)rc);
+#else
+    (void)creator;
+#endif
+}
+
 static void hle_cellGcmInitBody(ppu_context* ctx)
 {
     uint32_t ctx_out = (uint32_t)ctx->gpr[3];
@@ -714,6 +763,7 @@ static void hle_cellGcmInitBody(ppu_context* ctx)
     fprintf(stderr, "[HLE] _cellGcmInitBody(ctx_out=0x%08X, cmdSize=0x%X, ioSize=0x%X, ioAddr=0x%X)\n",
             ctx_out, cmdSize, ioSize, ioAddr);
     cellGcmSetupContext(ctx_out, cmdSize, ioSize, ioAddr, gcm_guest_alloc, gcm_guest_write32);
+    gcm_intr_thread_create(ctx);
     ctx->gpr[3] = 0;   /* CELL_OK */
 }
 

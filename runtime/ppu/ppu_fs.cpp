@@ -56,6 +56,7 @@ extern "C" void ydkj_host_bt(const char* tag);
 #ifdef _WIN32
 #  define FS_SEEK64(f, o, w) _fseeki64((f), (int64_t)(o), (w))
 #  define FS_TELL64(f)       ((int64_t)_ftelli64(f))
+#  define FS_FSTAT64(f, s)   _fstat64(_fileno(f), (s))
 typedef struct _stat64 fs_stat64_t;
 /* _stat64 rejects a trailing slash (MinGW's stat wrapper stripped it). */
 static int FS_STAT64(const char* p, fs_stat64_t* s)
@@ -69,6 +70,7 @@ static int FS_STAT64(const char* p, fs_stat64_t* s)
 #else
 #  define FS_SEEK64(f, o, w) fseeko((f), (off_t)(o), (w))
 #  define FS_TELL64(f)       ((int64_t)ftello(f))
+#  define FS_FSTAT64(f, s)   fstat(fileno(f), (s))
 #  define FS_STAT64(p, s)    stat((p), (s))
 typedef struct stat fs_stat64_t;
 #endif
@@ -721,14 +723,15 @@ static void cellFsLseek(ppu_context* ctx)
  * DLFileDeviceStream, stat@obj+0xD8) then have the trailing blksize clobber the
  * field right after the stat (the fd at obj+0x10c), which later fails lseek.
  * Layout: mode@0 uid@4 gid@8 atime@0x0C mtime@0x14 ctime@0x1C size@0x24 blksize@0x2C. */
-static void write_stat(uint32_t sb, uint32_t mode, uint64_t size)
+static void write_stat(uint32_t sb, uint32_t mode, uint64_t size,
+                       uint64_t atime = 0, uint64_t mtime = 0, uint64_t ctime = 0)
 {
     vm_write32(sb + 0x00, mode);
     vm_write32(sb + 0x04, 0);            /* uid */
     vm_write32(sb + 0x08, 0);            /* gid */
-    vm_write64(sb + 0x0C, 0);            /* atime */
-    vm_write64(sb + 0x14, 0);            /* mtime */
-    vm_write64(sb + 0x1C, 0);            /* ctime */
+    vm_write64(sb + 0x0C, atime);        /* atime */
+    vm_write64(sb + 0x14, mtime);        /* mtime */
+    vm_write64(sb + 0x1C, ctime);        /* ctime */
     vm_write64(sb + 0x24, size);         /* size */
     vm_write64(sb + 0x2C, 0x200);        /* blksize */
 }
@@ -749,7 +752,8 @@ static void cellFsStat(ppu_context* ctx)
                                            : (CELL_FS_S_IFREG | 0x1B6);
     int64_t ssz = (int64_t)st.st_size;
     if (ps3_fs_size_hook && !(st.st_mode & S_IFDIR)) ssz = ps3_fs_size_hook(gpath, ssz);
-    if (sb) write_stat(sb, mode, (uint64_t)ssz);
+    if (sb) write_stat(sb, mode, (uint64_t)ssz,
+                       (uint64_t)st.st_atime, (uint64_t)st.st_mtime, (uint64_t)st.st_ctime);
     if (getenv("PS3_FSLOG") && strstr(gpath,".toc")) fprintf(stderr,"[FSDBG] cellFsStat('%s') -> size=0x%llX\n",gpath,(unsigned long long)st.st_size);
     ctx->gpr[3] = CELL_OK;
 }
@@ -778,7 +782,14 @@ static void cellFsFstat(ppu_context* ctx)
           if (c > 0 && sz > c) {
               fprintf(stderr, "[fs] fstat fd=%d size %lld -> capped %lld (FS_FSTAT_CAP)\n", fd, (long long)sz, c);
               sz = c; } } }
-    if (sb) write_stat(sb, CELL_FS_S_IFREG | 0x1B6, (uint64_t)sz);
+    if (sb) {
+        fs_stat64_t st;
+        uint64_t at = 0, mt = 0, ct = 0;
+        if (FS_FSTAT64(f, &st) == 0) {
+            at = (uint64_t)st.st_atime; mt = (uint64_t)st.st_mtime; ct = (uint64_t)st.st_ctime;
+        }
+        write_stat(sb, CELL_FS_S_IFREG | 0x1B6, (uint64_t)sz, at, mt, ct);
+    }
     if (getenv("PS3_FSLOG")) { static int _n=0; if(PS3_LOG_FIRST(_n, 12)) fprintf(stderr,"[FSDBG] cellFsFstat(fd=%d) -> size=0x%llX\n",fd,(unsigned long long)sz); }
     ctx->gpr[3] = CELL_OK;
 }

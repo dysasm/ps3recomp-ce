@@ -141,13 +141,18 @@ static u32 s_current_display_buffer_id = 0;
 static volatile int s_flip_pending = 0;
 /* A flip _cellGcmSetFlipCommand queued in the FIFO: | bufferId, bit 8 = ours. */
 #define GCM_FLIP_MARKER 0xFEAD0100u
-/* Queued by cellGcmSetPrepareFlip: the drain flips when it reaches it. */
+/* Queued by cellGcmSetPrepareFlip: | (slot << 4) | bufferId; the drain flips
+ * to bufferId when it reaches it and marks flip-queue slot `slot` prepared. */
 #define GCM_PREPARE_MARKER 0xFEAD0200u
-/* The buffer whose prepare marker the drain reached last (-1: none), and
- * whether this title has ever prepared a flip. cellGcmSetFlipImmediate on a
- * prepared title succeeds only for that buffer -- the hardware fails it until
- * the RSX has executed the preparation, and a title paces on that. */
-static volatile int s_prepared_id = -1;
+/* 8-slot flip queue as libgcm_sys keeps it (verified against Sony's real
+ * libgcm_sys.sprx in docs/HLE_TRACE_DIFF.md): cellGcmSetPrepareFlip advances
+ * s_flip_queue_next (1, 2, ..., 7, 0, ...) and returns that slot index;
+ * cellGcmSetFlipImmediate(slot) succeeds once the RSX drain has executed that
+ * slot's prepare marker. s_prepared_mask holds a bit per prepared slot (0..7),
+ * s_flip_queue_buf maps each slot to its display buffer id. */
+static u32 s_flip_queue_next = 0;
+static u8  s_flip_queue_buf[CELL_GCM_MAX_DISPLAY_BUFFER_NUM];
+static volatile u32 s_prepared_mask = 0;
 static int s_prepare_used = 0;
 static s32 gcm_flip_request(u32 bufferId, int in_fifo);   /* defined with the flip HLE below */
 static volatile int s_recycle_in_progress = 0;   /* see cellGcm_fifo_recycle */
@@ -457,6 +462,32 @@ static u64 gcm_report_timestamp(void)
 #define GCM_LABEL_STRIDE      0x10u
 static u32 s_labels[CELL_GCM_MAX_LABEL_COUNT];
 
+/* Guest address of report `index` in the area `location` names, as libgcm
+ * hands it out (cellGcmGetReportDataAddress[Location]). A pointer into the
+ * host s_report_data array is no use to the title: it keeps the low 32 bits.
+ *  - CELL_GCM_LOCATION_MAIN: the main-memory report area at IO offset
+ *    0x0E000000 (the title maps memory there itself), also where
+ *    NV4097_GET_REPORT with CELL_GCM_CONTEXT_DMA_REPORT_LOCATION_MAIN writes.
+ *    a PhyreEngine title maps 1 MB at IO 0x0E000000 and the firmware returns
+ *    that EA for report 0 (0x32500000 under RPCS3 with the real libgcm_sys);
+ *    the title takes (its report pointer - this) / 16 as a report index and
+ *    sets an error bit when that is not below 0x100000. The host pointer made
+ *    the index garbage.
+ *  - CELL_GCM_LOCATION_LOCAL: the report window after the 256 labels, where
+ *    the FIFO walker mirrors local reports (256 of them fit).
+ * 0 when the index is out of range or the main area is not IO-mapped. */
+#define GCM_REPORT_MAIN_IO     0x0E000000u
+#define GCM_REPORT_MAIN_COUNT  0x100000u
+#define GCM_REPORT_LOCAL_GUEST (GCM_LABEL_GUEST_BASE + 0x1000u)
+#define GCM_REPORT_LOCAL_COUNT 256u
+static u32 gcm_io2ea(u32 io);
+static u32 gcm_report_guest_ea(u32 index, u32 location)
+{
+    if (location == CELL_GCM_LOCATION_MAIN)
+        return index < GCM_REPORT_MAIN_COUNT ? gcm_io2ea(GCM_REPORT_MAIN_IO + index * 16u) : 0u;
+    return index < GCM_REPORT_LOCAL_COUNT ? GCM_REPORT_LOCAL_GUEST + index * 16u : 0u;
+}
+
 /* GCM control register (put/get/ref). This MUST live in guest memory: the title
  * takes the pointer from cellGcmGetControlRegister, writes `put` when it kicks
  * the FIFO, and spins reading `get`/`ref` to know the RSX has caught up. A host
@@ -577,6 +608,11 @@ static const int s_valid_pitch_count = sizeof(s_valid_pitches) / sizeof(s_valid_
  * API implementations -- Initialization
  * -----------------------------------------------------------------------*/
 
+/* cellGcmGetDefaultCommandWordSize: the command buffer size given to the
+ * init call, in words (libgcm_sys keeps it from _cellGcmInitBody; 0xF0000
+ * bytes -> 0x3C000 under RPCS3 with the real library). 0x400 until init. */
+static u32 s_default_cmd_words = 0x400u;
+
 /* NID: 0xB2E761D4 */
 s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
 {
@@ -588,6 +624,11 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
         return CELL_GCM_ERROR_FAILURE;
     }
 
+    s_default_cmd_words = cmdSize / 4u;
+    s_flip_queue_next = 0;
+    memset(s_flip_queue_buf, 0, sizeof(s_flip_queue_buf));
+    __atomic_store_n(&s_prepared_mask, 0, __ATOMIC_RELAXED);
+    s_prepare_used = 0;
     memset(s_display_buffers, 0, sizeof(s_display_buffers));
     memset(s_display_buffer_set, 0, sizeof(s_display_buffer_set));
     memset(&s_config, 0, sizeof(s_config));
@@ -838,7 +879,14 @@ static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
 /* Wakes one guest thread blocked in a semaphore wait, which then pumps (see
  * ppu_gcm_wait_pump). Auto-reset; NULL until the first such wait. */
 static HANDLE s_gcm_pump_ev = NULL;
-static void gcm_pump_wake(void) { if (s_gcm_pump_ev) SetEvent(s_gcm_pump_ev); }
+/* The handler thread's own wake (GCM_INTR_THREAD, see cellGcm_intr_thread_main):
+ * auto-reset, set with every tick and user command, never taken by anyone else. */
+static HANDLE s_gcm_intr_ev = NULL;
+static void gcm_pump_wake(void)
+{
+    if (s_gcm_intr_ev) SetEvent(s_gcm_intr_ev);
+    if (s_gcm_pump_ev) SetEvent(s_gcm_pump_ev);
+}
 #define GCM_PENDING_SET(bits)  (InterlockedOr(&s_gcm_pending, (bits)), gcm_pump_wake())
 #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
 #define GCM_PENDING_PEEK()     (s_gcm_pending != 0)
@@ -911,8 +959,11 @@ extern void (*g_gcm_trace_hook)(u32 type, u32 a, u32 b);   /* defined with the r
  * God of War HD, whose main thread sits in a semaphore wait until its flip
  * handler posts that semaphore. */
 void ppu_gcm_pump(void);
+static volatile LONG s_gcm_intr_running;
 void* ppu_gcm_wait_pump(void (**pump)(void))
 {
+    /* With the handler thread running nobody else delivers: nothing to wait for. */
+    if (s_gcm_intr_running) { *pump = NULL; return NULL; }
     if (!s_gcm_pump_ev) {
         HANDLE e = CreateEventA(NULL, FALSE, FALSE, NULL);
         if (e && InterlockedCompareExchangePointer((PVOID volatile*)&s_gcm_pump_ev, e, NULL) != NULL)
@@ -926,6 +977,51 @@ void* ppu_gcm_wait_pump(void (**pump)(void))
 }
 #endif
 
+/* GCM_INTR_THREAD=1: the vblank, flip and user handlers run on a guest thread
+ * of their own, "_gcm_intr_thread", as libgcm_sys runs them (it creates that
+ * thread during _cellGcmInitBody, priority 1, 16 KB stack, and it waits on the
+ * RSX interrupt event queue). Without it they run on whichever guest thread
+ * next enters an HLE call or a timer sleep, inside that call: a differential
+ * trace of a PhyreEngine title against RPCS3 with the real libgcm_sys
+ * (docs/HLE_TRACE_DIFF.md) had its vblank handler on the main thread, the
+ * Bullet thread, the render thread and CRI's file and server threads, at
+ * their priorities and on top of whatever locks they held there. The
+ * runtime creates the thread (runtime/ppu/ppu_sysprx.cpp, at
+ * _cellGcmInitBody when cellGcm_intr_thread_wanted()); its body is
+ * cellGcm_intr_thread_main. Off by default. Windows only (the wake is an
+ * event); elsewhere the switch is ignored and delivery stays at HLE calls. */
+#ifdef _WIN32
+static PPU_THREAD_LOCAL int t_gcm_intr_thread;
+#endif
+int cellGcm_intr_thread_wanted(void)
+{
+#ifdef _WIN32
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("GCM_INTR_THREAD"); on = e && *e == '1'; }
+    return on;
+#else
+    return 0;
+#endif
+}
+
+#ifdef _WIN32
+/* Body of _gcm_intr_thread (the runtime calls it on that guest thread; it does
+ * not return). Waits for a tick or a user command, then delivers what is
+ * pending; the 16 ms bound covers a wake that came while another thread was
+ * still finishing a pump it had entered before this thread started. */
+void cellGcm_intr_thread_main(void)
+{
+    t_gcm_intr_thread = 1;
+    if (!s_gcm_intr_ev) s_gcm_intr_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    InterlockedExchange(&s_gcm_intr_running, 1);
+    fprintf(stderr, "[cellGcmSys] _gcm_intr_thread running: vblank/flip/user handlers are delivered here\n");
+    for (;;) {
+        WaitForSingleObject(s_gcm_intr_ev, 16);
+        ppu_gcm_pump();
+    }
+}
+#endif
+
 void ppu_gcm_pump(void)
 {
     /* Nothing pending -- the case at nearly every HLE call, from the game
@@ -935,6 +1031,10 @@ void ppu_gcm_pump(void)
      * right after these reads is delivered at the next HLE call, as it is
      * when another thread is pumping. */
     if (!GCM_PENDING_PEEK() && *(volatile u32*)&s_user_qhead == *(volatile u32*)&s_user_qtail) return;
+#ifdef _WIN32
+    /* GCM_INTR_THREAD: only _gcm_intr_thread delivers once it runs. */
+    if (s_gcm_intr_running && !t_gcm_intr_thread) return;
+#endif
     if (!GCM_PUMP_TRY_ENTER()) return;
     long p = (long)GCM_PENDING_TAKE();
     if (p && g_gcm_trace_hook) g_gcm_trace_hook(11, (u32)p, s_vblank_count);
@@ -2283,6 +2383,7 @@ static u32 gcm_ea2io(u32 ea);
 #define GCM_NO_POS_FLIP 0xFFFFFFFFu
 static volatile u32 s_pos_flip_io = GCM_NO_POS_FLIP;
 static volatile u32 s_pos_flip_id = 0;
+static volatile u32 s_pos_flip_slot = 0;
 static volatile int s_pos_flip_prepare = 0;
 extern void (*g_gcm_trace_hook)(u32 type, u32 a, u32 b);
 static int gcm_pos_flip_on(void)
@@ -2292,13 +2393,14 @@ static int gcm_pos_flip_on(void)
     return on;
 }
 /* Queue a flip (prepare = 0) or prepare-flip at ctx->current; 0 if it cannot. */
-static int gcm_pos_flip_set(u32 ctx, u32 bufferId, int prepare)
+static int gcm_pos_flip_set(u32 ctx, u32 bufferId, int prepare, u32 slot)
 {
     if (!gcm_pos_flip_on() || !ctx || bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM || !s_display_buffer_set[bufferId])
         return 0;
     const u32 io = gcm_ea2io(vm_read32(ctx + 8));
     if (io == 0xFFFFFFFFu) return 0;
     s_pos_flip_id = bufferId;
+    s_pos_flip_slot = slot & 7u;
     s_pos_flip_prepare = prepare;
     atomic_thread_fence(memory_order_seq_cst);
     s_pos_flip_io = io;
@@ -2308,6 +2410,7 @@ static int gcm_pos_flip_set(u32 ctx, u32 bufferId, int prepare)
 static void gcm_fire_pos_flip(rsx_state* st)
 {
     const u32 id = s_pos_flip_id;
+    const u32 slot = s_pos_flip_slot;
     s_pos_flip_io = GCM_NO_POS_FLIP;
     gcm_fifo_flip_resets_state(st);                 /* as at a flip marker */
     if (g_gcm_trace_hook) g_gcm_trace_hook(10, s_fifo_getoff, id);
@@ -2325,7 +2428,7 @@ static void gcm_fire_pos_flip(rsx_state* st)
     FLIP_UNLOCK();
     if (s_pos_flip_prepare) {
         s_last_flip_time = get_timestamp_ns();
-        s_prepared_id = (int)(id & 7u);
+        __atomic_fetch_or(&s_prepared_mask, 1u << (slot & 7u), __ATOMIC_RELEASE);
     }
     gcm_report_copies_flush();
     rsx_draw_engine_fifo_flip(s_current_display_buffer_id);
@@ -2395,7 +2498,11 @@ static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live)
             s_zpass_query_open = 0;
             const u64 ts = gcm_report_timestamp();
             const u32 val = (v >> 24) == 1u ? 0xFFFFu : 0u;
-            const u32 rea = gcm_io2ea(off);
+            /* 0xFEED0001 (DMA to main memory) takes the offset as an IO
+             * offset; CELL_GCM_CONTEXT_DMA_REPORT_LOCATION_MAIN as an
+             * offset into the main report area at IO 0x0E000000, the one
+             * cellGcmGetReportDataAddressLocation(i, MAIN) points at. */
+            const u32 rea = gcm_io2ea(s_report_dma == 0xBAD68000u ? GCM_REPORT_MAIN_IO + off : off);
             if (rea) {
                 vm_write32(rea, (u32)(ts >> 32));
                 vm_write32(rea + 4u, (u32)ts);
@@ -2437,8 +2544,8 @@ static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live)
                  * from it). The HLE window has 0x1000 bytes between the
                  * labels and the control block, room for 256 reports;
                  * a title that uses more is reported once. */
-                if (off + 16u <= 0x1000u) {
-                    const u32 rea = GCM_LABEL_GUEST_BASE + 0x1000u + off;
+                if (off + 16u <= GCM_REPORT_LOCAL_COUNT * 16u) {
+                    const u32 rea = GCM_REPORT_LOCAL_GUEST + off;
                     vm_write32(rea + 0, (u32)(ts >> 32));
                     vm_write32(rea + 4, (u32)ts);
                     vm_write32(rea + 8, val);
@@ -2805,7 +2912,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 s_flip_direct_pending = 1;
                 FLIP_UNLOCK();
                 s_last_flip_time = get_timestamp_ns();
-                s_prepared_id = (int)(w & 7u);
+                __atomic_fetch_or(&s_prepared_mask, 1u << ((w >> 4) & 7u), __ATOMIC_RELEASE);
             } else {
                 cellGcmSetFlipCommand(w & 0xFFu);
             }
@@ -3904,47 +4011,46 @@ s32 cellGcmSetFlipCommandWithWaitLabel(u32 bufferId, u32 labelIndex, u32 labelVa
 /* NID: 0xA2478CA3 */
 s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
 {
-    /* libgcm writes the preparation into the command buffer and RETURNS THE
-     * BUFFER ID; the flip itself is the RSX's when it reaches the command,
-     * or the PPU's through cellGcmSetFlipImmediate(id) once it has. Unreal
-     * Engine 3 on PS3 (Drakengard 3) carries that return value through a
-     * user command to its vblank handler, which calls SetFlipImmediate with
-     * it every second vblank. This HLE used to flip on the spot -- before
-     * the frame's commands had been drained, so the host presented the
-     * buffer the drain was still drawing into -- and return CELL_OK, so the
-     * title then flipped to buffer 0 every frame as well: that buffer is the
-     * light-attenuation scratch the title clears to white while another is
-     * displayed, and the picture flashed white, cyan and half-drawn. */
+    /* libgcm writes the preparation into the command buffer and returns the
+     * flip-queue slot index (cycling 1..7, 0..7); the flip itself is the RSX's
+     * when it reaches the command, or the PPU's through
+     * cellGcmSetFlipImmediate(slot) once it has. Titles (a PhyreEngine title,
+     * Drakengard 3 / UE3) carry that return value through a user command to
+     * their user/vblank handler, which calls SetFlipImmediate with it. */
     if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
         return CELL_GCM_ERROR_INVALID_VALUE;
 
     if (!s_display_buffer_set[bufferId])
         return CELL_GCM_ERROR_INVALID_VALUE;
 
-    { static int n = 0; if (n < 8 && ++n)
-        printf("[cellGcmSys] SetPrepareFlip(bufferId=%u) -> queued in the FIFO\n", bufferId); }
+    const u32 slot = (s_flip_queue_next + 1u) & 7u;
+    s_flip_queue_next = slot;
+    s_flip_queue_buf[slot] = (u8)bufferId;
 
-    if (gcm_word_into_fifo((u32)(uintptr_t)ctx, GCM_PREPARE_MARKER | bufferId, 0)) {
+    { static int n = 0; if (n < 8 && ++n)
+        printf("[cellGcmSys] SetPrepareFlip(bufferId=%u) -> slot %u queued in the FIFO\n", bufferId, slot); }
+
+    if (gcm_word_into_fifo((u32)(uintptr_t)ctx, GCM_PREPARE_MARKER | (slot << 4) | (bufferId & 7u), 0)) {
         s_prepare_used = 1;
-        return (s32)bufferId;
+        return (s32)slot;
     }
     /* No room for the marker before the ring's end: the drain prepares the
      * flip at this position instead (see s_pos_flip_io). */
-    if (gcm_pos_flip_set((u32)(uintptr_t)ctx, bufferId, 1)) {
+    if (gcm_pos_flip_set((u32)(uintptr_t)ctx, bufferId, 1, slot)) {
         s_prepare_used = 1;
-        return (s32)bufferId;
+        return (s32)slot;
     }
     /* No command buffer to queue into: flip now, as before. */
     gcm_flip_request(bufferId, 0);
-    s_prepared_id = (int)bufferId;
+    __atomic_fetch_or(&s_prepared_mask, 1u << slot, __ATOMIC_RELEASE);
     s_prepare_used = 1;
-    return (s32)bufferId;
+    return (s32)slot;
 }
 
 /* NID: 0x1BFAB6EE */
 CellGcmDisplayInfo* cellGcmGetDisplayBufferByFlipIndex(u32 index)
 {
-    u32 id = index % CELL_GCM_MAX_DISPLAY_BUFFER_NUM;
+    u32 id = s_prepare_used ? (u32)s_flip_queue_buf[index & 7u] : (index % CELL_GCM_MAX_DISPLAY_BUFFER_NUM);
     return &s_display_buffers[id];
 }
 
@@ -4467,7 +4573,8 @@ CellGcmReportData* cellGcmGetReportDataAddress(u32 index)
         printf("[cellGcmSys] WARNING: GetReportDataAddress index %u out of range\n", index);
         return NULL;
     }
-    return &s_report_data[index];
+    /* The local report's guest address (gcm_report_guest_ea). */
+    return (CellGcmReportData*)(uintptr_t)gcm_report_guest_ea(index, CELL_GCM_LOCATION_LOCAL);
 }
 
 /* NID: 0x97FC4B73 */
@@ -4663,7 +4770,11 @@ void* cellGcmGetNotifyDataAddress(u32 index)
  * a location the report table does not distinguish. */
 u64 cellGcmGetTimeStampLocation(u32 index, u32 location)
 {
-    (void)location;
+    /* A main-memory report's time stamp is the one the walker wrote there. */
+    if (location == CELL_GCM_LOCATION_MAIN) {
+        const u32 ea = gcm_report_guest_ea(index, location);
+        return ea ? ((u64)vm_read32(ea) << 32) | vm_read32(ea + 4u) : 0u;
+    }
 
     if (index >= CELL_GCM_MAX_REPORT_COUNT)
         return 0;
@@ -4707,7 +4818,7 @@ s32 _cellGcmSetFlipCommand(void* ctx, u32 bufferId)
         return gcm_flip_request(bufferId, 1);
     /* No room for the marker: the drain flips at this position instead (see
      * s_pos_flip_io). */
-    if (gcm_pos_flip_set((u32)(uintptr_t)ctx, bufferId, 0))
+    if (gcm_pos_flip_set((u32)(uintptr_t)ctx, bufferId, 0, 0))
         return gcm_flip_request(bufferId, 1);
     return cellGcmSetFlipCommand(bufferId);
 }
@@ -4943,32 +5054,42 @@ void cellGcmDumpGraphicsError(void)
     printf("[cellGcmSys] DumpGraphicsError (no-op)\n");
 }
 
-/* Default command word size: 0x400 (1024) words */
+/* Default command word size: the init call's command buffer size in words
+ * (s_default_cmd_words). These were 0x400 and 0x100, which PhyreEngine
+ * divides into a segment count: 4 instead of the firmware's 0x3C000 / 0x2000
+ * = 30 for a PhyreEngine title (differential trace against RPCS3 running
+ * the real libgcm_sys; docs/HLE_TRACE_DIFF.md). */
 u32 cellGcmGetDefaultCommandWordSize(void)
 {
-    return 0x400;
+    return s_default_cmd_words;
 }
 
-/* Default segment word size: 0x100 (256) words */
+/* Default segment word size: 0x2000 words (32 KB), what libgcm_sys returns. */
 u32 cellGcmGetDefaultSegmentWordSize(void)
 {
-    return 0x100;
+    return 0x2000u;
 }
 
 /* Immediate flip — perform flip right now */
 s32 cellGcmSetFlipImmediate(u32 bufferId)
 {
     { static int n = 0; if (n < 8 && ++n)
-        printf("[cellGcmSys] SetFlipImmediate(bufferId=%u) prepared=%d\n", bufferId, s_prepared_id); }
+        printf("[cellGcmSys] SetFlipImmediate(id=%u) prepared_mask=0x%X\n",
+               bufferId, __atomic_load_n(&s_prepared_mask, __ATOMIC_RELAXED)); }
     if (s_prepare_used) {
-        /* The flip the drain performed at this buffer's prepare marker IS
-         * this flip; a second one would re-present the same buffer. Until
-         * the drain gets there the hardware answer is failure, and the title
-         * keeps the id pending and asks again next vblank. */
-        if (s_prepared_id == (int)bufferId) { s_prepared_id = -1; return CELL_OK; }
+        /* When cellGcmSetPrepareFlip is used, the argument is the flip-queue
+         * slot (0..7) it returned. The flip the drain performed at that slot's
+         * prepare marker IS this flip; a second one would re-present the same
+         * buffer. Until the drain gets there the hardware answer is failure,
+         * and the title keeps the slot pending and asks again next vblank. */
+        if (bufferId < CELL_GCM_MAX_DISPLAY_BUFFER_NUM) {
+            const u32 bit = 1u << bufferId;
+            if (__atomic_fetch_and(&s_prepared_mask, ~bit, __ATOMIC_ACQ_REL) & bit)
+                return CELL_OK;
+        }
         { static unsigned long n = 0; if (++n <= 4 || (n % 2000) == 0)
-            fprintf(stderr, "[cellGcmSys] SetFlipImmediate(%u): not prepared yet (#%lu, prepared=%d)\n",
-                    bufferId, n, s_prepared_id); }
+            fprintf(stderr, "[cellGcmSys] SetFlipImmediate(%u): not prepared yet (#%lu, mask=0x%X)\n",
+                    bufferId, n, __atomic_load_n(&s_prepared_mask, __ATOMIC_RELAXED)); }
         return CELL_GCM_ERROR_FAILURE;
     }
     return cellGcmSetFlipCommand(bufferId);
@@ -5045,23 +5166,27 @@ void cellGcmSortRemapEaIoAddress(void)
     /* No-op: IO address remapping not required for recomp */
 }
 
-/* Report data with location parameter */
+/* Report data with location parameter: a guest address in the area the
+ * location names (gcm_report_guest_ea), as the firmware returns it. */
 CellGcmReportData* cellGcmGetReportDataAddressLocation(u32 index, u32 location)
 {
-    (void)location;  /* We only have one report area */
-
-    if (index >= CELL_GCM_MAX_REPORT_COUNT) {
-        printf("[cellGcmSys] WARNING: GetReportDataAddressLocation index %u out of range\n", index);
+    const u32 ea = gcm_report_guest_ea(index, location);
+    if (!ea) {
+        printf("[cellGcmSys] WARNING: GetReportDataAddressLocation(%u, %u): no such report%s\n", index, location,
+               location == CELL_GCM_LOCATION_MAIN && index < GCM_REPORT_MAIN_COUNT ? " (IO 0x0E000000 not mapped)" : "");
         return NULL;
     }
-    return &s_report_data[index];
+    return (CellGcmReportData*)(uintptr_t)ea;
 }
 
-/* Get report value at index with location */
+/* Get report value at index with location: a main-memory report is read
+ * from the guest area the walker writes it to. */
 u32 cellGcmGetReportDataLocation(u32 index, u32 location)
 {
-    (void)location;
-
+    if (location == CELL_GCM_LOCATION_MAIN) {
+        const u32 ea = gcm_report_guest_ea(index, location);
+        return ea ? vm_read32(ea + 8u) : 0u;
+    }
     if (index >= CELL_GCM_MAX_REPORT_COUNT)
         return 0;
 
