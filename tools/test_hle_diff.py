@@ -120,6 +120,26 @@ class DiffTest(unittest.TestCase):
         out, r = self.run_diff(a, b)
         self.assertEqual(r["first"][0]["diffs"][0][0], "mem")
 
+    def test_quantity_return_not_mapped(self):
+        # 0x400 vs 0x3C000 would pass as an id mapping; a size never maps
+        a = [call(1, 0, "cellGcmGetDefaultCommandWordSize", 0x400)]
+        b = [call(0x1000000, 0, "cellGcmGetDefaultCommandWordSize", 0x3C000)]
+        out, r = self.run_diff(a, b)
+        self.assertEqual(r["first"][0]["diffs"][0][0], "ret")
+
+    def test_host_pointer_return(self):
+        # a 64-bit return (a host pointer) against a guest address: flagged,
+        # though the low 32 bits alone would pass as a mapped address
+        a = [call(1, 0, "cellGcmGetReportDataAddressLocation", 0x7FF696A14B00)]
+        b = [call(0x1000000, 0, "cellGcmGetReportDataAddressLocation", 0x32500000)]
+        out, r = self.run_diff(a, b)
+        self.assertIn("upper 32 bits", r["first"][0]["diffs"][0][1])
+        # an s32 error sign-extended on one side only is not
+        a = [call(1, 0, "cellFsOpen", 0xFFFFFFFF80010006)]
+        b = [call(0x1000000, 0, "cellFsOpen", 0x80010006)]
+        out, r = self.run_diff(a, b)
+        self.assertFalse(r["first"][0].get("diffs"))
+
 
 class LogConvertTest(unittest.TestCase):
     """rpcs3_probe/rpcs3_log2calltrace.py on lines in RPCS3's log formats."""
@@ -142,6 +162,8 @@ class LogConvertTest(unittest.TestCase):
             "PPU: Syscall 'sys_event_flag_wait' (82) finished, r3=0x0",
             "\u00b7N 0:00:01.000006 {PPU[0x1000000] Thread (main_thread) [HLE:0x00010010, LR:0x00012500]} "
             "cellGame: unrelatedHelper(x=1)",
+            "\u00b7W 0:00:01.000007 {PPU[0x1000000] Thread (main_thread) [liblv2: 0x02bd4d60]} "
+            "sys_ppu_thread: _sys_ppu_thread_create(): Thread \"_gcm_intr_thread\" created (id=0x1000002, func=*0x2c182d8)",
         ]) + "\n"
         d = tempfile.mkdtemp()
         lp, op = os.path.join(d, "RPCS3.log"), os.path.join(d, "o.jsonl")
@@ -163,6 +185,46 @@ class LogConvertTest(unittest.TestCase):
         self.assertEqual(arity["cellSysutilRegisterCallback"], 3)
         self.assertEqual({r["tid"]: r["name"] for r in recs if r["type"] == "thread"},
                          {0x1000000: "main_thread", 0x1000001: "worker"})
+        threads, _ = l2c.scan_threads_and_arity(lp)
+        self.assertEqual(threads[0x1000002], "_gcm_intr_thread")    # named by its creation line
+
+
+class GdbRigTest(unittest.TestCase):
+    """The pure parts of the GDB-stub capture (no RPCS3 needed)."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(HERE, "rpcs3_probe"))
+
+    def test_sc_numbers_from_elf(self):
+        import struct
+        import rpcs3_calltrace
+        LI_R11 = 0x39600000          # li r11,N
+        SC, NOP, BLR = 0x44000002, 0x60000000, 0x4E800020
+        code = [LI_R11 | 141, NOP, SC, BLR,           # sys_timer_usleep
+                LI_R11 | 128, 0x7C6B1B78, SC, BLR,    # mr r11,r3 after the li: number unknown
+                LI_R11 | 100, BLR, SC]                # a branch before the sc: unknown
+        text = b"".join(struct.pack(">I", w) for w in code)
+        vaddr, off = 0x10000, 0x40 + 56
+        ehdr = bytearray(0x40)
+        ehdr[:4] = b"\x7fELF"
+        ehdr[0x20:0x28] = struct.pack(">Q", 0x40)
+        ehdr[0x36:0x3A] = struct.pack(">HH", 56, 1)
+        phdr = struct.pack(">IIQQQQQQ", 1, 5, off, vaddr, vaddr, len(text), len(text), 0x10000)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.elf")
+            with open(p, "wb") as f:
+                f.write(bytes(ehdr) + phdr + text)
+            sites = rpcs3_calltrace.elf_sc_sites(p)
+        self.assertEqual(sites, [(vaddr + 8, 141), (vaddr + 24, None), (vaddr + 40, None)])
+
+    def test_fallback_register_layout(self):
+        import rsp
+        c = rsp.RSPClient()
+        c._fallback_registers()
+        size = {n: s for n, _o, s in c.reg_layout}
+        self.assertEqual(sum(size.values()) * 2, 1112)     # RPCS3's `g` reply length
+        self.assertEqual((size["cr"], size["xer"], size["fpscr"], size["lr"]), (4, 4, 4, 8))
+        self.assertEqual(c.reg_by_name["lr"][0], 64 * 8 + 8 + 8 + 4)
 
 
 if __name__ == "__main__":

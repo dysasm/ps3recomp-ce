@@ -43,6 +43,7 @@ WHERE_ADDR = re.compile(r"(?:(.+): )?0x([0-9a-fA-F]+)$")
 CALL = re.compile(r"^(\w+)\((.*)\)\s*(?:->\s*(\S+))?\s*$")   # some lines end "-> <result>"
 FINISHED = re.compile(r"Syscall '(\w+)' \((\d+)\) finished, r3=0x([0-9a-fA-F]+)")
 FAILED = re.compile(r"'(\w+)' failed with 0x([0-9a-fA-F]+)")
+CREATED = re.compile(r'Thread "(.*)" created \(id=0x([0-9a-fA-F]+)')   # names threads the firmware creates
 NUM = re.compile(r"^\*?(-?0x[0-9a-fA-F]+|-?\d+)\b")
 
 
@@ -125,6 +126,9 @@ def scan_threads_and_arity(path):
     threads, arity = {}, {}
     for tid, tname, _where, _ch, msg in parse_lines(path):
         threads.setdefault(tid, tname)
+        cr = CREATED.search(msg)
+        if cr:      # a thread that never logs a line of its own is still named
+            threads.setdefault(int(cr.group(2), 16), cr.group(1))
         c = match_call(msg)
         if c:
             arity.setdefault(c.group(1), len(split_args(c.group(2))))

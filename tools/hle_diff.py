@@ -58,6 +58,23 @@ DEFAULT_VOLATILE = [
 SEV = {"ret": 3, "mem": 3, "args": 2, "only": 2, "mem1": 1}
 
 
+QUANTITY_WORDS = ("Size", "Count", "Num", "Number", "Length", "Version", "Capacity")
+
+
+def returns_quantity(name):
+    """A function named for a quantity (cellGcmGetDefaultCommandWordSize,
+    ...GetCount): its return is a value, never an id or address to map."""
+    import re
+    return bool(name) and bool(re.search(r"(?:%s)(?:[A-Z0-9_]|$)" % "|".join(QUANTITY_WORDS), name))
+
+
+def high_word(v):
+    """Upper 32 bits of a 64-bit r3, with sign extension of a 32-bit value
+    (0xFFFFFFFF8001xxxx, an error code as s32) counted as none."""
+    h = (v >> 32) & 0xFFFFFFFF
+    return 0 if h == 0xFFFFFFFF and v & 0x80000000 else h
+
+
 def is_error(v):
     """CELL error codes are 0x80XXyyyy with XX != 0. RPCS3's lv2 ids are
     0x8X000000 + n and are not errors."""
@@ -263,10 +280,16 @@ def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
     argc = ca.get("argc", cb.get("argc", arity.get(key)))
     if not volatile:
         ra, rb = u(ca.get("ret")), u(cb.get("ret"))
-        if ra is not None and rb is not None:
+        if ra is not None and rb is not None and high_word(ra) != high_word(rb):
+            # a 64-bit value where the other side has a 32-bit one: typically
+            # a host pointer handed to the guest (guest addresses are 32-bit)
+            out.append(("ret", "ret 0x%X vs 0x%X (upper 32 bits)" % (ra, rb)))
+        elif ra is not None and rb is not None:
             ra &= 0xFFFFFFFF
             rb &= 0xFFFFFFFF
-            if mapper.same(ra, rb) is None:
+            if returns_quantity(ca.get("name")) and ra != rb:
+                out.append(("ret", "ret 0x%08X vs 0x%08X" % (ra, rb)))
+            elif mapper.same(ra, rb) is None:
                 out.append(("ret", "ret 0x%08X vs 0x%08X" % (ra, rb)))
     aa, ab = ca.get("args"), cb.get("args")
     if aa and ab and argc:
