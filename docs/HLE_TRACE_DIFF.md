@@ -521,6 +521,63 @@ layout / host-pointer bugs:
   `endian_audit.py` (62 → 58 suspects), and `port_audit_20261125_051644.jsonl`
   (490,266 calls, 0 unresolved imports, 0 unclassified `host`/`value` divergences).
 
+**Round 5 (`cellL10n`, `cellSpursJq`, `cellSync2`, `cellDaisy`, and `cellUserInfo` ABI & endianness audit, 2026-11-25).**
+A follow-up clean-room PPU probe ELF executed on stock local RPCS3 (firmware 4.93,
+including Sony LLE `libl10n.sprx`, `libspurs_jq.sprx`, and `libsync2.sprx`)
+verified exact error bases, struct layouts, return-code enums, and guest-memory
+ABIs across five remaining high-suspect modules:
+
+- **`cellL10n` (`libs/font/cellL10n.{h,c}`):**
+  - Consolidated all UTF-8/16/32/UCS-2 string converters (`UTF8stoUTF16s`,
+    `UTF16stoUTF8s`, `UTF8stoUTF32s`, `UTF32stoUTF8s`, `UTF16stoUTF32s`,
+    `UTF32stoUTF16s`, `UTF8stoUCS2s`, `UCS2stoUTF8s`) onto guest EAs with
+    big-endian lengths and code units (`vm_read16/32`, `vm_write16/32`),
+    supporting `dst == NULL` size-query mode, exact unit conversion without
+    overwriting past output, and real `L10nResult` return codes
+    (`0 = ConversionOK`, `1 = SRCIllegal`, `2 = DSTExhausted`,
+    `3 = ConverterUnknown`).
+  - Aligned single-character converters (`UTF8toUTF16`, `UTF16toUTF8`,
+    `UTF8toUTF32`, `UTF32toUTF8`, `UTF16toUTF32`, `UTF32toUTF16`, `UTF8toUCS2`,
+    `UCS2toUTF8`), `UTF8Len`/`UTF16Len`, `UTF8toUTF16Size`/`UTF16toUTF8Size`,
+    and `l10n_convert*` to the live-verified `libl10n.sprx` guest ABI, while
+    preserving the existing Shift-JIS guest converters (`SJISstoUTF8s` etc.).
+- **`cellSpursJq` (`include/ps3emu/error_codes.h`, `libs/spurs/cellSpursJq.{h,c}`):**
+  - Added `CELL_ERROR_BASE_SPURS_JQ` (`0x80410A00`) and replaced sequential
+    `0x80410A01..0A` codes with the real SPURS errno-offset encoding
+    (`INVAL = 0x80410A02`, `NULL_POINTER = 0x80410A11`, etc., verified on LLE
+    `libspurs_jq.sprx`).
+  - Converted top-half queue/port/attribute functions to big-endian
+    (`ps3_bswap32`, `vm_read32`/`vm_write32`), resolving the host-LE vs guest-BE
+    slot mismatch against the SPU-executing `_cellSpursCreateJobQueue*` bottom
+    half for `slot >= 1`.
+- **`cellSync2` (`include/ps3emu/error_codes.h`, `libs/sync/cellSync2.{h,c}`):**
+  - Fixed `CELL_SYNC2_ERROR_*` base from `0x8041014x` to `CELL_ERROR_BASE_SYNC2`
+    (`0x80410C00`, verified `0x80410C11` on LLE `libsync2.sprx`).
+  - Expanded `CellSync2MutexAttribute`, `CellSync2CondAttribute`, and
+    `CellSync2SemaphoreAttribute` from bogus 4–8 byte structs to the live-verified
+    128-byte `libsync2.sprx` layouts (`sdkVersion` @+0, BE `threadTypes`/`maxWaiters`,
+    `name[32]`, `reserved[...]`), matching `CellSync2QueueAttribute`.
+  - Fixed all missing `GUEST_PTR` translations, replaced 64-bit host pointers in
+    guest memory (`Sync2CondInternal.mutex` → `u32 mutex_ea`,
+    `Sync2QueueInternal.buffer` → `u32 buffer_ea`), and added atomic value
+    tracking for Windows `Sync2SemInternal.value`.
+- **`cellDaisy` (`libs/spurs/cellDaisy.c`):**
+  - Fixed a double-`GUEST_PTR` crash in `cellDaisyCreatePipe` and converted all
+    pipe handle & `CellDaisyPipeAttribute` accesses to big-endian (`vm_read32`/
+    `vm_write32`, `ps3_bswap32`).
+- **`cellUserInfo` (`libs/system/cellUserInfo.c`):**
+  - Replaced direct host invocation of guest OPD `callback(CELL_OK, ...)` in
+    `cellUserInfoSelectUser_ListSet` with `cellSysutilQueueGuestCallbackArgs`,
+    and switched local `BE32`/`GUEST_PTR` macros to `ps3emu/endian.h` +
+    `ppu_memory.h`.
+- **Verification:** `endian_audit.py` suspects dropped 59 → 36 (**23 cleared**,
+  0 remaining in all 5 target modules); all 5 standalone C test suites pass
+  (`test_error_bases.c`, extended `test_hle_deep_audit.c`,
+  `test_voice_port_control.c`, `test_adec_abi.c`, `test_np_basic_after_np_init.c`);
+  `audit_hle.py --rebuild --capture-port --test --diff --sync-patch --check-kb --fail-on-new`
+  exited `0` (`test_hle_diff.py` 22/22, `port_audit_20261125_055039.jsonl`:
+  430,181 calls, 0 unresolved imports, 0 unclassified `host`/`value` divergences).
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

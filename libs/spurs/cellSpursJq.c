@@ -2,13 +2,14 @@
  * ps3recomp - cellSpursJq HLE implementation
  *
  * SPURS Job Queue — manages job submission and tracking.
- * Jobs are accepted and immediately marked as complete (no SPU execution).
- * This satisfies games that check for job completion but don't depend
- * on SPU side effects.
+ * High-level APIs accept jobs and immediately mark them complete;
+ * the _cellSpursJobQueuePort2PushJobBody* entry points below execute
+ * real SPU job binaries synchronously via spu_workload / spu_interp.
  */
 
 #include "cellSpursJq.h"
-#include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host pointer */
+#include "ps3emu/endian.h"
+#include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_read*, vm_write* */
 #include <stdio.h>
 #include <string.h>
 
@@ -67,11 +68,11 @@ static int jq_alloc(void)
 s32 cellSpursJobQueueAttributeInitialize(CellSpursJobQueueAttribute* attr)
 {
     attr = GUEST_PTR(attr, CellSpursJobQueueAttribute*);
-    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
     memset(attr, 0, sizeof(*attr));
-    attr->maxJobs = 64;
-    attr->maxGrab = 1;
+    attr->maxJobs = ps3_bswap32(64);
+    attr->maxGrab = ps3_bswap32(1);
     /* Default priority: normal on all SPUs */
     for (int i = 0; i < 8; i++)
         attr->priorities[i] = CELL_SPURS_JQ_PRIORITY_NORMAL;
@@ -82,8 +83,9 @@ s32 cellSpursJobQueueAttributeInitialize(CellSpursJobQueueAttribute* attr)
 s32 cellSpursJobQueueAttributeSetMaxGrab(CellSpursJobQueueAttribute* attr, u32 maxGrab)
 {
     attr = GUEST_PTR(attr, CellSpursJobQueueAttribute*);
-    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
-    attr->maxGrab = maxGrab;
+    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    if (maxGrab == 0) return (s32)CELL_SPURS_JQ_ERROR_INVAL;
+    attr->maxGrab = ps3_bswap32(maxGrab);
     return CELL_OK;
 }
 
@@ -91,58 +93,53 @@ s32 cellSpursCreateJobQueue(void* spurs, CellSpursJobQueue* jq,
                             const CellSpursJobQueueAttribute* attr,
                             void* buffer, u32 bufferSize)
 {
+    u32 jq_ea = (u32)(uintptr_t)jq;
     attr = GUEST_PTR(attr, const CellSpursJobQueueAttribute*);
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
     (void)spurs; (void)buffer; (void)bufferSize;
     printf("[cellSpursJq] CreateJobQueue()\n");
 
-    if (!jq || !attr) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    if (!jq_ea || !attr) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
     int slot = jq_alloc();
     if (slot < 0) return (s32)CELL_SPURS_JQ_ERROR_OUT_OF_MEMORY;
 
+    u32 maxJobs = ps3_bswap32(attr->maxJobs);
+    if (maxJobs == 0) maxJobs = 64;
+
     memset(&s_queues[slot], 0, sizeof(JqState));
     s_queues[slot].in_use = 1;
-    s_queues[slot].maxJobs = attr->maxJobs;
+    s_queues[slot].maxJobs = maxJobs;
     s_queues[slot].jobCount = 0;
     s_queues[slot].nextJobId = 1;
     s_queues[slot].submitCount = 0;
     s_queues[slot].completeCount = 0;
     s_queues[slot].completedHead = 0;
 
-    *jq = (u32)slot;
+    vm_write32(jq_ea, (u32)slot);
     return CELL_OK;
 }
 
 s32 cellSpursDestroyJobQueue(CellSpursJobQueue* jq)
 {
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
-    if (!jq) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
-    u32 slot = *jq;
+    u32 slot = vm_read32(jq_ea);
     if (slot >= CELL_SPURS_JQ_MAX_QUEUES || !s_queues[slot].in_use)
-        return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
 
     printf("[cellSpursJq] DestroyJobQueue(%u)\n", slot);
     s_queues[slot].in_use = 0;
     return CELL_OK;
 }
 
-/* Host-pointer core. cellSpursJobQueuePort2PushSync reads the queue id out of
- * the port into a LOCAL and pushes with its address, so it cannot go through
- * the entry point -- that translates its argument as a guest EA and would
- * resolve a host stack address to a nonsense queue slot. Same shape as
- * cellHttpUtil's escape core. */
-static s32 jq_push_host(const u32* jq, const void* job,
-                        u32 jobSize, u32 tag, u32* id_ea)
+static s32 jq_push_slot(u32 slot, const void* job,
+                        u32 jobSize, u32 tag, CellSpursJobId* id_ea)
 {
     (void)job; (void)jobSize; (void)tag;
 
-    if (!jq) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
-
-    u32 slot = *jq;
     if (slot >= CELL_SPURS_JQ_MAX_QUEUES || !s_queues[slot].in_use)
-        return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
 
     JqState* q = &s_queues[slot];
 
@@ -167,7 +164,9 @@ static s32 jq_push_host(const u32* jq, const void* job,
 s32 cellSpursJobQueuePush(CellSpursJobQueue* jq, const void* job,
                           u32 jobSize, u32 tag, CellSpursJobId* id)
 {
-    return jq_push_host(GUEST_PTR(jq, const u32*), job, jobSize, tag, id);
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    return jq_push_slot(vm_read32(jq_ea), job, jobSize, tag, id);
 }
 
 s32 cellSpursJobQueuePushJob(CellSpursJobQueue* jq, const CellSpursJob256* job,
@@ -182,16 +181,16 @@ s32 cellSpursJobQueuePushJob(CellSpursJobQueue* jq, const CellSpursJob256* job,
  * queue's handle. */
 s32 cellSpursJobQueuePort2Create(CellSpursJobQueuePort* port, CellSpursJobQueue* jq)
 {
-    port = GUEST_PTR(port, CellSpursJobQueuePort*);
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
-    if (!jq || !port) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
-    *port = *jq; /* Port is just a reference to the queue */
+    u32 port_ea = (u32)(uintptr_t)port;
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea || !port_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    vm_write32(port_ea, vm_read32(jq_ea)); /* Port is just a reference to the queue */
     return CELL_OK;
 }
 
 s32 cellSpursJobQueuePort2Destroy(CellSpursJobQueuePort* port)
 {
-    (void)port;
+    if (!port) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
     return CELL_OK;
 }
 
@@ -199,10 +198,9 @@ s32 cellSpursJobQueuePort2PushSync(CellSpursJobQueuePort* port,
                                    const void* job, u32 jobSize,
                                    u32 tag, CellSpursJobId* id)
 {
-    port = GUEST_PTR(port, CellSpursJobQueuePort*);
-    if (!port) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
-    CellSpursJobQueue jq = *port;
-    return jq_push_host((const u32*)&jq, job, jobSize, tag, id);
+    u32 port_ea = (u32)(uintptr_t)port;
+    if (!port_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    return jq_push_slot(vm_read32(port_ea), job, jobSize, tag, id);
 }
 
 s32 cellSpursJobQueueSendSignal(CellSpursJobQueue* jq, CellSpursJobId id)
@@ -214,12 +212,12 @@ s32 cellSpursJobQueueSendSignal(CellSpursJobQueue* jq, CellSpursJobId id)
 
 s32 cellSpursJobQueueWait(CellSpursJobQueue* jq, CellSpursJobId id)
 {
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
-    if (!jq) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
-    u32 slot = *jq;
+    u32 slot = vm_read32(jq_ea);
     if (slot >= CELL_SPURS_JQ_MAX_QUEUES || !s_queues[slot].in_use)
-        return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
 
     const JqState* q = &s_queues[slot];
 
@@ -238,12 +236,12 @@ s32 cellSpursJobQueueWait(CellSpursJobQueue* jq, CellSpursJobId id)
 
 s32 cellSpursJobQueueTryWait(CellSpursJobQueue* jq, CellSpursJobId id)
 {
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
-    if (!jq) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
-    u32 slot = *jq;
+    u32 slot = vm_read32(jq_ea);
     if (slot >= CELL_SPURS_JQ_MAX_QUEUES || !s_queues[slot].in_use)
-        return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
 
     const JqState* q = &s_queues[slot];
 
@@ -259,12 +257,12 @@ s32 cellSpursJobQueueTryWait(CellSpursJobQueue* jq, CellSpursJobId id)
 
 s32 cellSpursJobQueueGetCount(CellSpursJobQueue* jq, u32* count)
 {
-    jq = GUEST_PTR(jq, CellSpursJobQueue*);
-    if (!jq || !count) return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+    u32 jq_ea = (u32)(uintptr_t)jq;
+    if (!jq_ea || !count) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
-    u32 slot = *jq;
+    u32 slot = vm_read32(jq_ea);
     if (slot >= CELL_SPURS_JQ_MAX_QUEUES || !s_queues[slot].in_use)
-        return (s32)CELL_SPURS_JQ_ERROR_INVALID_ARGUMENT;
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
 
     vm_write32((u32)(uintptr_t)count, s_queues[slot].jobCount);
     return CELL_OK;

@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include "ps3emu/error_codes.h"
 #include "../libs/spurs/cellSpurs.h"
+#include "../libs/spurs/cellSpursJq.h"
 #include "../libs/spurs/cellFiber.h"
+#include "../libs/sync/cellSync2.h"
 #include "../libs/input/cellKb.h"
 #include "../libs/input/cellMouse.h"
 #include "../libs/video/cellVideoOut.h"
@@ -43,6 +45,12 @@ int main(void)
     EXPECT(CELL_SPURS_TASK_ERROR_AGAIN,      0x80410901u);
     EXPECT(CELL_SPURS_TASK_ERROR_NOENT,      0x80410906u);
     EXPECT(CELL_SPURS_TASK_ERROR_NULL_POINTER, 0x80410911u);
+    EXPECT(CELL_ERROR_BASE_SPURS_JQ,         0x80410A00u);
+    EXPECT(CELL_SPURS_JQ_ERROR_INVAL,        0x80410A02u);
+    EXPECT(CELL_SPURS_JQ_ERROR_NULL_POINTER, 0x80410A11u);
+    EXPECT(CELL_ERROR_BASE_SYNC2,            0x80410C00u);
+    EXPECT(CELL_SYNC2_ERROR_AGAIN,           0x80410C01u);
+    EXPECT(CELL_SYNC2_ERROR_NULL_POINTER,    0x80410C11u);
     EXPECT(CELL_ERROR_BASE_FIBER,            0x80760000u);
     EXPECT(CELL_FIBER_ERROR_NULL_POINTER,    0x80760011u);
     EXPECT(CELL_AUDIO_ERROR_ALREADY_INIT,    0x80310701u);
