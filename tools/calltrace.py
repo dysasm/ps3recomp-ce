@@ -46,26 +46,30 @@ def fnv1a64(data):
 
 
 def written_runs(pre, post, merge_gap=8, max_hex=32):
-    """The runs of bytes that differ between two equal-length windows, in the
-    form the C side writes: [(off, len, "hex" | "#fnv")]. Runs closer than
-    merge_gap unchanged bytes are merged."""
+    """The runs of 4-byte words whose bytes differ between two equal-length
+    windows, in the form the C side writes: [(off, len, "hex" | "#fnv")].
+    Word-aligning runs keeps 32-bit ids/handles/addresses intact even when
+    only some bytes differed from zero. Runs closer than merge_gap unchanged
+    bytes are merged."""
     n = min(len(pre), len(post))
     out = []
     k = 0
     while k < n:
-        if pre[k] == post[k]:
-            k += 1
+        ke = min(k + 4, n)
+        if pre[k:ke] == post[k:ke]:
+            k = ke
             continue
-        s, e, gap = k, k + 1, 0
-        j = k + 1
+        s, e, gap = k, ke, 0
+        j = ke
         while j < n:
-            if pre[j] != post[j]:
-                e, gap = j + 1, 0
+            je = min(j + 4, n)
+            if pre[j:je] != post[j:je]:
+                e, gap = je, 0
             else:
-                gap += 1
+                gap += je - j
                 if gap >= merge_gap:
                     break
-            j += 1
+            j = je
         chunk = bytes(post[s:e])
         data = chunk.hex() if e - s <= max_hex else "#%016x" % fnv1a64(chunk)
         out.append((s, e - s, data))

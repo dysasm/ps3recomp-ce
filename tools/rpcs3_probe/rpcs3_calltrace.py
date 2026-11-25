@@ -122,13 +122,18 @@ def launch(rpcs3, title):
 
 
 class Tracer:
-    def __init__(self, rsp, out, win, stubs, sc_sites, names, arity, max_calls):
+    def __init__(self, rsp, out, win, stubs, sc_sites, names, arity, max_calls, max_per_site=0):
         self.rsp, self.out, self.win = rsp, out, win
-        self.stubs = stubs            # addr -> nid
+        self.stubs = dict(stubs)      # addr -> nid (active entry breakpoints)
         self.sc_sites = set(sc_sites)
         self.names = names
         self.arity = arity
         self.max_calls = max_calls
+        self.max_per_site = max_per_site
+        self.site_hits = collections.Counter()
+        self.retiring = set()         # entry bps that reached max_per_site
+        self.retiring_ret = set()     # return bps whose pending list emptied (sweep before removing)
+        self.retired = set()          # entry bps removed after reaching max_per_site
         self.pending = {}             # return addr -> [(tid, sp, rec, snaps)]
         self.ret_bps = set()
         self.seq = {}
@@ -223,6 +228,11 @@ class Tracer:
         if ret_addr not in self.ret_bps and ret_addr not in self.stubs and ret_addr not in self.sc_sites:
             self.rsp.add_breakpoint(ret_addr)
             self.ret_bps.add(ret_addr)
+        if self.max_per_site > 0:
+            self.site_hits[pc] += 1
+            # Never retire sys_ppu_thread_create: it names threads spawned late in the run.
+            if self.site_hits[pc] >= self.max_per_site and rec.get("name") != "sys_ppu_thread_create":
+                self.retiring.add(pc)
 
     def finish(self, rec, snaps, regs):
         rec["ret"] = "0x%X" % regs.get("r3", 0)
@@ -309,9 +319,12 @@ class Tracer:
                     break
             if not lst:
                 self.pending.pop(pc, None)
-                if pc not in self.stubs and pc not in self.sc_sites:
-                    self.rsp.remove_breakpoint(pc)
-                    self.ret_bps.discard(pc)
+                if pc not in self.stubs and pc not in self.sc_sites and pc in self.ret_bps:
+                    if self.retired:
+                        self.retiring_ret.add(pc)
+                    else:
+                        self.rsp.remove_breakpoint(pc)
+                        self.ret_bps.discard(pc)
         if pc in self.stubs or pc in self.sc_sites:
             self.begin(pc, tid, sp, regs)
         return "new"
@@ -356,6 +369,45 @@ class Tracer:
             elif now - self.released.get(tid, 0) < 1.0:
                 continue
             self.queue.append(tid)
+
+    def retire_sites(self, keep=None):
+        """Remove entry breakpoints that reached max_per_site and return
+        breakpoints whose pending calls finished after a retirement. Checks all
+        threads first while those breakpoints are still active so any thread
+        already debug-paused on one is recorded and queued for release before
+        the breakpoint is removed."""
+        retiring_all = self.retiring | self.retiring_ret
+        if not retiring_all:
+            return
+        for tid in self.threads():
+            if tid == keep:
+                continue
+            self.select_g(tid)
+            regs = self.rsp.read_registers()
+            pc = self.pc(regs)
+            if pc not in retiring_all:
+                continue
+            st = self.handle(tid, regs)
+            if st == "new":
+                self.parked_found += 1
+            if tid not in self.queue:
+                self.queue.append(tid)
+        for pc in list(self.retiring):
+            self.retiring.discard(pc)
+            self.stubs.pop(pc, None)
+            self.sc_sites.discard(pc)
+            self.retired.add(pc)
+            if pc in self.pending:
+                # Still a return target for an in-flight call; handle() will retire it once empty.
+                self.ret_bps.add(pc)
+            else:
+                self.rsp.remove_breakpoint(pc)
+                self.ret_bps.discard(pc)
+        for pc in list(self.retiring_ret):
+            self.retiring_ret.discard(pc)
+            if pc not in self.pending and pc not in self.stubs and pc not in self.sc_sites:
+                self.rsp.remove_breakpoint(pc)
+                self.ret_bps.discard(pc)
 
     def run(self, seconds, quiet=3.0):
         # RPCS3 names the title's first thread main_thread (the lowest id). At
@@ -442,7 +494,10 @@ class Tracer:
             self.safe = tid
             if tid is not None:
                 self.handle(tid)
-            if (interrupted and not self.queue) or tid is None or \
+            if self.retiring or self.retiring_ret:
+                self.retire_sites(keep=tid)
+                next_sweep = time.time() + self.sweep_every
+            elif (interrupted and not self.queue) or tid is None or \
                     (self.sweep_every and time.time() >= next_sweep):
                 # quiet, or stops keep coming so no quiet period does: look
                 # for threads parked on a breakpoint
@@ -450,9 +505,9 @@ class Tracer:
                 next_sweep = time.time() + self.sweep_every
             if time.time() >= next_report:
                 next_report = time.time() + 30
-                print("[calltrace] %d calls, %d threads, %.0f s, %d stops, %d sweeps, %d parked found" % (
+                print("[calltrace] %d calls, %d threads, %.0f s, %d stops, %d sweeps, %d parked found, %d retired" % (
                     self.written, len(self.seq), time.time() - self.t0, self.stops, self.sweeps,
-                    self.parked_found), flush=True)
+                    self.parked_found, len(self.retired)), flush=True)
 
 
 def merge_log(out_path, log_path):
@@ -476,6 +531,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seconds", type=float, default=300)
     ap.add_argument("--max-calls", type=int, default=0)
+    ap.add_argument("--max-per-site", type=int, default=0,
+                    help="retire an entry breakpoint after N hits (0 = never), letting hot loops run at full speed")
     ap.add_argument("--filter", help="only these (names with *, libraries, NIDs, sc, sc:N); '-' excludes")
     ap.add_argument("--no-default-exclude", action="store_true")
     ap.add_argument("--win", type=int, default=256)
@@ -522,11 +579,13 @@ def main():
     with open(args.out, "w") as out:
         out.write(json.dumps({"type": "header", "schema": calltrace.SCHEMA, "side": "rpcs3",
                               "method": "gdb", "win": args.win, "filter": args.filter or "",
+                              "max_per_site": args.max_per_site,
                               "default_exclude": not args.no_default_exclude}) + "\n")
         try:
             rsp.connect(retries=240, delay=0.5)
             rsp.handshake()
-            tr = Tracer(rsp, out, args.win, stubs, sc_sites, names, arity, args.max_calls)
+            tr = Tracer(rsp, out, args.win, stubs, sc_sites, names, arity, args.max_calls,
+                        max_per_site=args.max_per_site)
             tr.verbose = args.verbose
             tr.sweep_every = args.sweep_every
             tr.release_wait = args.release_wait

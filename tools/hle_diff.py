@@ -400,16 +400,23 @@ def main():
                          "(default), or by a score weighted by how many calls diverge")
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--context", type=int, default=3)
+    ap.add_argument("--baseline", help="JSON triage baseline of classified divergences (highlights NEW and resolved items)")
+    ap.add_argument("--coverage", action="store_true", help="print per-library import coverage (requires --imports)")
+    ap.add_argument("--fail-on-new", action="store_true", help="exit non-zero if unclassified host/value divergences exist")
     ap.add_argument("--json", help="write the full result here")
     args = ap.parse_args()
 
     ta, tb = Trace(args.a), Trace(args.b)
     libs = {}
+    lib_imports = defaultdict(set)
     if args.imports:
         with open(args.imports) as f:
             imports = json.load(f)
         for e in imports:
-            libs[("hle", int(e["nid"], 16))] = e.get("library", "")
+            k = ("hle", int(e["nid"], 16))
+            lib = e.get("library", "")
+            libs[k] = lib
+            lib_imports[lib].add(k)
     names = {}
     for k, v in syscall_names().items():
         names[("sc", k)] = v
@@ -446,6 +453,25 @@ def main():
 
     keys_a = {key_of(c) for v in ta.calls.values() for c in v if keep(c)}
     keys_b = {key_of(c) for v in tb.calls.values() for c in v if keep(c)}
+    # If either trace retired hot breakpoints after max_per_site hits, extra
+    # calls on the other side after a saturated function's last recorded call
+    # are expected (not a divergence).
+    mps_a = ta.header.get("max_per_site") or 0
+    mps_b = tb.header.get("max_per_site") or 0
+    sat_a = set()
+    sat_b = set()
+    if mps_a > 0:
+        cnt_a = defaultdict(int)
+        for v in ta.calls.values():
+            for c in v:
+                cnt_a[key_of(c)] += 1
+        sat_a = {k for k, n in cnt_a.items() if n >= mps_a}
+    if mps_b > 0:
+        cnt_b = defaultdict(int)
+        for v in tb.calls.values():
+            for c in v:
+                cnt_b[key_of(c)] += 1
+        sat_b = {k for k, n in cnt_b.items() if n >= mps_b}
 
     pairs, lone_a, lone_b = pair_threads(ta, tb, args.pair)
     mapper = Mapper(parse_addr_map(args.addr_map))
@@ -475,13 +501,64 @@ def main():
                 never_a[key_of(c)] += 1
         A = [c for c in A if key_of(c) in keys_b]
         B = [c for c in B if key_of(c) in keys_a]
+        # If one side retired hot entry breakpoints (--max-per-site), drop the
+        # other side's excess calls to those saturated functions (beyond the
+        # count recorded on the retired side for this thread) BEFORE aligning,
+        # so thousands of later per-frame polls don't blow past --window.
+        if sat_b:
+            lim_b = defaultdict(int)
+            for c in B:
+                lim_b[key_of(c)] += 1
+            seen_a = defaultdict(int)
+            A_kept = []
+            for c in A:
+                k = key_of(c)
+                if k in sat_b:
+                    seen_a[k] += 1
+                    if seen_a[k] > lim_b[k]:
+                        fn[k]["tail"] += 1
+                        continue
+                A_kept.append(c)
+            A = A_kept
+        if sat_a:
+            lim_a = defaultdict(int)
+            for c in A:
+                lim_a[key_of(c)] += 1
+            seen_b = defaultdict(int)
+            B_kept = []
+            for c in B:
+                k = key_of(c)
+                if k in sat_a:
+                    seen_b[k] += 1
+                    if seen_b[k] > lim_a[k]:
+                        fn[k]["tail"] += 1
+                        continue
+                B_kept.append(c)
+            B = B_kept
         if not args.no_collapse:
             A, B = collapse(A, arity), collapse(B, arity)
+        # Last index of each saturated function on each side of this thread,
+        # so calls on the other side after retirement are treated like tail.
+        last_a = {}
+        if sat_a:
+            for idx, c in enumerate(A):
+                if key_of(c) in sat_a:
+                    last_a[key_of(c)] = idx
+        last_b = {}
+        if sat_b:
+            for idx, c in enumerate(B):
+                if key_of(c) in sat_b:
+                    last_b[key_of(c)] = idx
         first = None
         first_soft = None
         hist = []
         pos = 0                 # where in the first side's trace (its line), for --rank first
+        cur_i = cur_j = -1
         for op, i, j in align(A, B, args.window):
+            if i is not None:
+                cur_i = i
+            if j is not None:
+                cur_j = j
             if op == "pair":
                 ca, cb = A[i], B[j]
                 k = key_of(ca)
@@ -507,6 +584,10 @@ def main():
             else:
                 c = A[i] if op == "onlyA" else B[j]
                 k = key_of(c)
+                if (op == "onlyA" and k in sat_b and cur_j >= last_b.get(k, -1)) or \
+                        (op == "onlyB" and k in sat_a and cur_i >= last_a.get(k, -1)):
+                    fn[k]["tail"] += 1
+                    continue
                 fn[k]["only_a" if op == "onlyA" else "only_b"] += 1
                 if op == "onlyA":
                     pos = c.get("_ln", pos)
@@ -600,6 +681,61 @@ def main():
         for k, n in sorted(never_a.items(), key=lambda x: -x[1]):
             print("  %-40s %6d calls, only in %s" % (nm(k), n, sb))
 
+    baseline_entries = {}
+    if args.baseline:
+        with open(args.baseline) as f:
+            baseline_entries = json.load(f).get("entries", {})
+    new_rows = []
+    classified_rows = []
+    seen_divergent_names = set()
+    for score, k, cnt, tier, fp in rows:
+        if score == 0 and tier is None:
+            continue
+        name = nm(k)
+        kind_name = TIER_NAME.get(tier, "-")
+        seen_divergent_names.add(name)
+        be = baseline_entries.get(name)
+        if be:
+            allowed = be.get("kinds")
+            if kind_name == "host" and (not allowed or "host" not in allowed):
+                new_rows.append((score, k, cnt, tier, fp))
+            elif allowed and kind_name not in allowed:
+                new_rows.append((score, k, cnt, tier, fp))
+            else:
+                classified_rows.append((name, kind_name, be.get("class", ""), be.get("reason", "")))
+        else:
+            new_rows.append((score, k, cnt, tier, fp))
+    resolved_baseline = [n for n in sorted(baseline_entries) if n not in seen_divergent_names]
+    if args.baseline:
+        print("\n== Triage vs baseline (%s) ==" % os.path.basename(args.baseline))
+        print("  new/unclassified: %d  |  classified: %d  |  resolved/absent: %d" %
+              (len(new_rows), len(classified_rows), len(resolved_baseline)))
+        if new_rows:
+            print("  NEW / UNCLASSIFIED:")
+            for score, k, cnt, tier, fp in new_rows[:args.top]:
+                lib = libs.get(k)
+                label = nm(k) + (" [%s]" % lib if lib else "")
+                print("    %-38.38s %-5s %-22.22s paired=%-4d ret=%-3d mem=%-3d args=%-3d mem1=%-3d" %
+                      (label, TIER_NAME.get(tier, "-"), fp[1] if fp else "-",
+                       cnt["paired"], cnt["ret"], cnt["mem"], cnt["args"], cnt["mem1"]))
+        if resolved_baseline:
+            print("  Resolved / no longer diverging: %s" % ", ".join(resolved_baseline[:20]))
+
+    coverage_out = {}
+    if args.coverage and lib_imports:
+        print("\n== Library import coverage ==")
+        print("%-20s %6s %6s %6s %6s %6s" % ("library", "total", "port", "ref", "paired", "div"))
+        div_keys = {k for _s, k, _c, tier, _fp in rows if tier in (HOST_TIER, 0)}
+        for lib in sorted(lib_imports):
+            ks = lib_imports[lib]
+            n_tot = len(ks)
+            n_a = sum(1 for k in ks if k in keys_a)
+            n_b = sum(1 for k in ks if k in keys_b)
+            n_p = sum(1 for k in ks if fn[k]["paired"] > 0)
+            n_d = sum(1 for k in ks if k in div_keys)
+            coverage_out[lib] = {"total": n_tot, "port": n_a, "ref": n_b, "paired": n_p, "div": n_d}
+            print("%-20.20s %6d %6d %6d %6d %6d" % (lib, n_tot, n_a, n_b, n_p, n_d))
+
     if args.json:
         res = {
             "a": args.a, "b": args.b, "win": win,
@@ -617,9 +753,14 @@ def main():
                           for s, k, cnt, tier, fp in rows],
             "never_in_b": {nm(k): n for k, n in never_b.items()},
             "never_in_a": {nm(k): n for k, n in never_a.items()},
+            "new_unclassified": [nm(k) for _s, k, _c, _t, _fp in new_rows],
+            "resolved_baseline": resolved_baseline,
+            "coverage": coverage_out,
         }
         with open(args.json, "w") as f:
             json.dump(res, f, indent=1)
+    if args.fail_on_new and any(tier in (HOST_TIER, 0) for _s, _k, _c, tier, _fp in new_rows):
+        sys.exit(2)
 
 
 if __name__ == "__main__":

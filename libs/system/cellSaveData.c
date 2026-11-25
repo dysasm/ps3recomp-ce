@@ -1595,6 +1595,21 @@ void ps3_savedata_list_auto_load(ppu_context* ctx)
         (u32)ctx->gpr[10], (void*)(uintptr_t)savedata_arg9(ctx));
 }
 
+static int s_savedata_overlay_enabled = 0;
+
+void cellSaveDataEnableOverlay(s32 enable)
+{
+    s_savedata_overlay_enabled = enable ? 1 : 0;
+    printf("[cellSaveData] EnableOverlay(%d)\n", s_savedata_overlay_enabled);
+}
+
+static void hle_cellSaveDataEnableOverlay(ppu_context* ctx)
+{
+    /* void cellSaveDataEnableOverlay(int enable) — leave r3 untouched as
+     * PS3/RPCS3 do for void HLE calls. */
+    cellSaveDataEnableOverlay((s32)ctx->gpr[3]);
+}
+
 void cellSaveData_register_ctx_handlers(void)
 {
     /* Overrides the generated 8-arg registration: ctx handlers are dispatched
@@ -1603,6 +1618,8 @@ void cellSaveData_register_ctx_handlers(void)
                          hle_cellSaveDataUserAutoLoad);
     ps3_hle_register_ctx(0x52AAC4FAu, "cellSaveDataUserAutoSave",
                          hle_cellSaveDataUserAutoSave);
+    ps3_hle_register_ctx(0xE7FA820Bu, "cellSaveDataEnableOverlay",
+                         hle_cellSaveDataEnableOverlay);
 }
 
 s32 cellSaveDataUserAutoLoad(u32 version, u32 userId, const char* dirName,

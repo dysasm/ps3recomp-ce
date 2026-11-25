@@ -314,29 +314,60 @@ Closed (2026-11-24):
 
 Still open:
 
-- **Byte-granular written runs** (#11): ids inside written structures still
-  compare only as whole runs (an id written as `02` at +7 against
-  `01000001` at +4 is not mapped). `--addr-map` already compares partial
-  words for addresses; ids need each run widened to 4-byte words on both
-  sides (port `runtime/ppu/ppu_calltrace.h` and `calltrace.written_runs`),
-  which needs a port rebuild.
-- **Later boot stages** (speed): the capture now runs at 3 to 5 calls per
-  second (it was 1.2), still minutes per second of game time. A savestate
-  start was not tried: this RPCS3 has no savestate of the title, and making
-  one needs its GUI (Emulation > Save State). Booting one should be
-  `--title <file>.SAVESTAT` (RPCS3 boots a savestate given as its path,
-  untested here). The rig then names only the lowest thread `main_thread`;
-  the others need `--log`, and calls already open when the state was saved
-  have no entry record, so their returns are not written.
+- **In-game / late-stage captures**: boot-to-title-screen GDB capture is now
+  solved via `--max-per-site N` (see Round 2 below: 6.5 min to the title
+  screen, retiring 40 hot stubs after 12 hits each). Mid-stage / combat /
+  save-load / trophy-unlock captures can use a savestate start
+  (`--title <file>.SAVESTAT`, saved via RPCS3 GUI Emulation > Save State)
+  with `--max-per-site 12`.
 
-## Status (2026-11-24)
+Closed (2026-11-25, Round 2 — deep post-boot audit & 3-repo pipeline):
 
-All pieces run end to end on a PhyreEngine title: port trace, RPCS3
-log converter, RPCS3 GDB capture (register layout, threads left
-debug-paused, socket deadlines, `sc` filtering and thread naming fixed on
-the first real run; no record loss and no stepping since the second), its
-check against the same run's log, and the diff (flags host pointers,
-compares quantity returns exactly, ranks by kind and first occurrence, maps
-address regions). The log method sees no written memory and no successful
-HLE returns, and misses functions RPCS3 runs as LLE (liblv2, libfs, spurs
-job queue) or does not log. Tests: `python tools/test_hle_diff.py` (18).
+- **Word-aligned written runs & monotonic port thread IDs**: both sides
+  (`runtime/ppu/ppu_hle.cpp` and `tools/calltrace.py`) now step written runs
+  in 4-byte words (closing #11/#13), and the port tracer assigns a unique
+  monotonic calltrace `tid` per OS thread instead of recycling `ctx->thread_id`
+  slots (fixing misattributed late threads such as `audio-dispatch` and
+  `FixedAutoLoad`).
+- **`--max-per-site N` breakpoint retirement**: `rpcs3_calltrace.py` retires
+  hot entry breakpoints after `N` hits (never retiring `sys_ppu_thread_create`,
+  and sweeping threads on retiring breakpoints before removal so nothing stalls
+  or loses returns). `hle_diff.py` trims excess calls to retired functions
+  before alignment so `--window` never overflows.
+- **Baseline triage & library coverage**: `hle_diff.py` adds `--baseline`,
+  `--coverage` (per-library import coverage matrix), and `--fail-on-new`.
+- **Round 2 deep post-boot HLE audit** (`rpcs3_gdb12_deep.jsonl`, 759 calls in
+  6.5 min through DLC, SaveData, Audio, SAIL movie, SpursJq, Sync, and title
+  screen; 24 paired threads, 130+ paired imports across 16 libraries) uncovered
+  and verified 5 more real HLE bugs (`tests/test_hle_deep_audit.c`,
+  `tests/test_error_bases.c`, re-diffed with `port5_deepfixes.jsonl`, 0
+  unresolved imports and 0 unclassified host/value divergences):
+  1. `cellAudioOutGetState` / `cellAudioOutConfigure` (`libs/misc/cellAvconfExt.c/.h`):
+     `CellAudioOutState` had `reserved[2]` instead of `reserved[6]`, shifting
+     `downMixer` (+0x08), `soundMode` (+0x0C), and omitting `soundMode.layout`
+     (+0x10). Now persists configured channel/encoder/downMixer and matches
+     RPCS3's 20-byte output byte-for-byte.
+  2. `CELL_PAD_ERROR_NO_DEVICE` & disconnected pad ports (`include/ps3emu/error_codes.h`,
+     `libs/input/cellPad.c`): constant was `0x80121105` instead of `0x80121107`,
+     and `cellPadGetData`/`cellPadSetActDirect` returned `0` on disconnected
+     ports 1..6 instead of `0x80121107` without touching the output buffer.
+  3. `cellSaveDataEnableOverlay` (`0xE7FA820B`, `libs/system/cellSaveData.c/.h`,
+     `tools/nid_database.py`): was the last unresolved HLE import across the
+     entire boot-to-title-screen trace; now implemented and registered.
+  4. `cellSail` descriptor & allocator ABI (`libs/codec/cellSail.c/.h`):
+     `cellSailPlayerCreateDescriptor` wrote `0` (NULL) for the first descriptor
+     (now 1-based `1..16`); `cellSailPlayerAddDescriptor` returned `0` instead
+     of the queued descriptor count (`>= 1`); `cellSailMemAllocatorInitialize`
+     omitted its 3rd argument `pArg` at `+8`; fixed raw guest pointer write in
+     `cellSailDescriptorGetUri`.
+  5. `cellGameBootCheck` (`libs/system/cellGame.c`): `sysSizeKB` set to `4`
+     matching RPCS3.
+
+## Status (2026-11-25)
+
+All pieces run end to end on a PhyreEngine title through the title screen:
+port trace (monotonic tids, 4-byte word-aligned written runs), RPCS3 GDB deep
+capture (`--max-per-site 12`, 6.5 min boot-to-title-screen), `check_capture.py`,
+`hle_diff.py` (`--rank first`, `--addr-map`, `--baseline`, `--coverage`,
+`--fail-on-new`), and C/Python regression tests (`test_hle_diff.py` 21/21,
+`test_error_bases.c`, `test_hle_deep_audit.c`).

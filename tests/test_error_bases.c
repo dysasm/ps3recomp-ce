@@ -21,6 +21,7 @@ int main(void)
     EXPECT(CELL_SPURS_TASK_ERROR_NULL_POINTER, 0x80410911u);
     EXPECT(CELL_AUDIO_ERROR_ALREADY_INIT,    0x80310701u);
     EXPECT(CELL_PAD_ERROR_FATAL,             0x80121101u);
+    EXPECT(CELL_PAD_ERROR_NO_DEVICE,         0x80121107u);
     if (fails) return 1;
     puts("PASS: GCM, SPURS core and task, audio and pad error bases");
     return 0;

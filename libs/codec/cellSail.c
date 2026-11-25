@@ -560,12 +560,22 @@ s32 cellSailPlayerSetRepeatMode(CellSailPlayerHandle handle, s32 repeatMode, voi
 
 typedef struct {
     int in_use;
+    int added;
     s32 streamType;
     CellSailPlayerHandle player;
     char uri[512];
 } SailDescriptor;
 
 static SailDescriptor s_descs[MAX_DESCRIPTORS];
+
+/* Descriptor handles handed to guest code are 1-based (1..MAX_DESCRIPTORS) so
+ * the first descriptor is never 0 (NULL). */
+static SailDescriptor* sail_desc_lookup(CellSailDescriptorHandle desc)
+{
+    if (desc < 1 || desc > MAX_DESCRIPTORS) return NULL;
+    SailDescriptor* d = &s_descs[desc - 1];
+    return d->in_use ? d : NULL;
+}
 
 static const char* sail_desc_uri(u32 player)
 {
@@ -610,7 +620,7 @@ s32 cellSailPlayerCreateDescriptor(CellSailPlayerHandle handle,
             s_descs[i].streamType = streamType;
             s_descs[i].player = handle;
             snprintf(s_descs[i].uri, sizeof(s_descs[i].uri), "%s", uri_host);
-            vm_write32((u32)(uintptr_t)desc, (u32)i);   /* guest out-param */
+            vm_write32((u32)(uintptr_t)desc, (u32)(i + 1)); /* 1-based non-NULL handle */
             return CELL_OK;
         }
     }
@@ -621,28 +631,36 @@ s32 cellSailPlayerDestroyDescriptor(CellSailPlayerHandle handle,
                                       CellSailDescriptorHandle desc)
 {
     (void)handle;
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
-        return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    s_descs[desc].in_use = 0;
+    SailDescriptor* d = sail_desc_lookup(desc);
+    if (!d) return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
+    d->in_use = 0;
+    d->added = 0;
     return CELL_OK;
 }
 
 s32 cellSailPlayerAddDescriptor(CellSailPlayerHandle handle,
                                   CellSailDescriptorHandle desc)
 {
-    (void)handle;
     printf("[cellSail] AddDescriptor(player=%u, desc=%u)\n", handle, desc);
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
-        return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    return CELL_OK;
+    SailDescriptor* d = sail_desc_lookup(desc);
+    if (!d) return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
+    d->added = 1;
+    /* PS3 libsail returns the number of descriptors currently queued on the
+     * player (>= 1), verified against RPCS3 GDB trace. */
+    s32 count = 0;
+    for (int i = 0; i < MAX_DESCRIPTORS; i++)
+        if (s_descs[i].in_use && s_descs[i].added && s_descs[i].player == handle)
+            count++;
+    return count > 0 ? count : 1;
 }
 
 s32 cellSailPlayerRemoveDescriptor(CellSailPlayerHandle handle,
                                      CellSailDescriptorHandle desc)
 {
     (void)handle;
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
-        return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
+    SailDescriptor* d = sail_desc_lookup(desc);
+    if (!d) return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
+    d->added = 0;
     return CELL_OK;
 }
 
@@ -651,40 +669,43 @@ s32 cellSailDescriptorCreateDatabase(CellSailDescriptorHandle desc,
 {
     (void)dbAddr; (void)dbSize; (void)arg;
     printf("[cellSail] DescriptorCreateDatabase(desc=%u)\n", desc);
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
+    if (!sail_desc_lookup(desc))
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     return CELL_OK;
 }
 
 s32 cellSailDescriptorDestroyDatabase(CellSailDescriptorHandle desc)
 {
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
+    if (!sail_desc_lookup(desc))
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     return CELL_OK;
 }
 
 s32 cellSailDescriptorGetStreamType(CellSailDescriptorHandle desc, s32* type)
 {
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use || !type)
+    SailDescriptor* d = sail_desc_lookup(desc);
+    if (!d || !type)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    vm_write32((u32)(uintptr_t)type, (u32)s_descs[desc].streamType);
+    vm_write32((u32)(uintptr_t)type, (u32)d->streamType);
     return CELL_OK;
 }
 
 s32 cellSailDescriptorSetAutoSelection(CellSailDescriptorHandle desc, s32 enable)
 {
     (void)enable;
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use)
+    if (!sail_desc_lookup(desc))
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     return CELL_OK;
 }
 
 s32 cellSailDescriptorGetUri(CellSailDescriptorHandle desc, char* uri, u32 maxLen)
 {
-    if (desc >= MAX_DESCRIPTORS || !s_descs[desc].in_use || !uri)
+    SailDescriptor* d = sail_desc_lookup(desc);
+    if (!d || !uri || maxLen == 0)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    strncpy(GUEST_PTR(uri, char*), s_descs[desc].uri, maxLen - 1);
-    uri[maxLen - 1] = '\0';
+    char* dst = GUEST_PTR(uri, char*);
+    strncpy(dst, d->uri, maxLen - 1);
+    dst[maxLen - 1] = '\0';
     return CELL_OK;
 }
 
@@ -802,22 +823,23 @@ s32 cellSailGraphicsAdapterSetPreferredFormat(u32 pSelf, u32 pFormat)
 }
 
 s32 cellSailMemAllocatorInitialize(CellSailMemAllocator* allocator,
-                                     CellSailMemAllocatorFuncs* pFuncs)
+                                     CellSailMemAllocatorFuncs* pFuncs,
+                                     void* pArg)
 {
-    /* Both parameters are GUEST addresses, and both structs live in GUEST
-     * memory with 32-bit big-endian pointers. Dereferencing them as host
-     * structs was wrong twice over: the address was never translated, and the
-     * host struct has 64-bit fields, so even the offsets did not line up. The
-     * values stored here are guest OPD addresses that SAIL calls back into. */
+    /* All three parameters are GUEST addresses; structs live in GUEST memory
+     * with 32-bit big-endian pointers: { pAlloc @+0, pFree @+4, pArg @+8 }
+     * (12 bytes total, verified against RPCS3 GDB trace). */
     u32 alloc_ea = (u32)(uintptr_t)allocator;
     u32 funcs_ea = (u32)(uintptr_t)pFuncs;
-    printf("[cellSail] MemAllocatorInitialize(allocator=0x%08X funcs=0x%08X)\n",
-           alloc_ea, funcs_ea);
+    u32 arg_ea   = (u32)(uintptr_t)pArg;
+    printf("[cellSail] MemAllocatorInitialize(allocator=0x%08X funcs=0x%08X arg=0x%08X)\n",
+           alloc_ea, funcs_ea, arg_ea);
     if (!alloc_ea) return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     if (funcs_ea) {
         vm_write32(alloc_ea + 0, vm_read32(funcs_ea + 0));   /* pAlloc */
         vm_write32(alloc_ea + 4, vm_read32(funcs_ea + 4));   /* pFree  */
     }
+    vm_write32(alloc_ea + 8, arg_ea);                        /* pArg   */
     return CELL_OK;
 }
 
