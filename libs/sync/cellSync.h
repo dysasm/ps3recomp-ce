@@ -47,12 +47,10 @@ s32 cellSyncMutexTryLock(CellSyncMutex* mutex);
 s32 cellSyncMutexUnlock(CellSyncMutex* mutex);
 
 /* ---------------------------------------------------------------------------
- * CellSyncBarrier -- counter-based barrier
+ * CellSyncBarrier -- 4-byte counter-based barrier (big-endian {u16 value, u16 count})
  * -----------------------------------------------------------------------*/
 typedef struct CellSyncBarrier {
-    atomic_uint arrived;
-    u32         total;
-    atomic_uint phase;
+    atomic_uint word;   /* guest BE: (value << 16) | count; bit 15 of value = drain phase */
 } CellSyncBarrier;
 
 s32 cellSyncBarrierInitialize(CellSyncBarrier* barrier, u16 totalCount);
@@ -62,13 +60,15 @@ s32 cellSyncBarrierWait(CellSyncBarrier* barrier);
 s32 cellSyncBarrierTryWait(CellSyncBarrier* barrier);
 
 /* ---------------------------------------------------------------------------
- * CellSyncRwm -- reader-writer memory
+ * CellSyncRwm -- 16-byte reader-writer memory (big-endian guest layout)
+ *   +0x00: BE u16 readers, BE u16 writers
+ *   +0x04: BE u32 buffer_size
+ *   +0x08: BE u64 ea_buffer (32-bit guest EA)
  * -----------------------------------------------------------------------*/
 typedef struct CellSyncRwm {
-    atomic_int  readers;
-    atomic_uint writer;
-    u32         size;
-    void*       buffer;
+    atomic_uint ctrl;
+    u32         size_be;
+    u64         buffer_ea_be;
 } CellSyncRwm;
 
 s32 cellSyncRwmInitialize(CellSyncRwm* rwm, void* buffer, u32 size);
@@ -109,7 +109,7 @@ typedef struct CellSyncLFQueue {
     atomic_uint count;
     u32         depth;
     u32         elemSize;
-    u8*         buffer;
+    u32         buffer_ea;  /* 32-bit guest EA (never store a 64-bit host pointer) */
     u32         direction;
     atomic_uint lock;
 } CellSyncLFQueue;

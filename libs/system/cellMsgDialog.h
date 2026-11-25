@@ -46,8 +46,8 @@ extern "C" {
 #define CELL_MSGDIALOG_BUTTON_ESCAPE   3
 
 /* Error codes (PS3 SDK: 0x8002B300 base for msgdialog) */
-#define CELL_MSGDIALOG_ERROR_PARAM             (s32)(CELL_ERROR_BASE_SYSUTIL | 0x301)
-#define CELL_MSGDIALOG_ERROR_DIALOG_NOT_OPENED (s32)(CELL_ERROR_BASE_SYSUTIL | 0x302)
+#define CELL_MSGDIALOG_ERROR_PARAM             (s32)(CELL_ERROR_BASE_SYSUTIL_MSGDIALOG | 0x01)
+#define CELL_MSGDIALOG_ERROR_DIALOG_NOT_OPENED (s32)(CELL_ERROR_BASE_SYSUTIL_MSGDIALOG | 0x02)
 
 /* ---------------------------------------------------------------------------
  * Types

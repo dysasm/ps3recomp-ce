@@ -6,6 +6,7 @@
  */
 
 #include "cellAvconfExt.h"
+#include "ps3emu/endian.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32: translate + byte-swap */
 #include "../../runtime/ppu/ppu_context.h"  /* the float argument of SetGamma is in f1 */
 #include <stdlib.h>
@@ -101,17 +102,21 @@ s32 cellAudioOutGetDeviceInfo(u32 audioOut, u32 deviceIndex,
      * Advertising a single stereo mode here while GetSoundAvailability reports 5.1/7.1 is
      * self-inconsistent, and middleware (FMOD) validates these against each other. */
     info->portType = 0; /* HDMI */
-    info->state = 2;    /* connected */
+    info->state = 1;    /* CELL_AUDIO_OUT_DEVICE_STATE_AVAILABLE (verified against RPCS3) */
+    info->latency = ps3_bswap16(13);
     info->availableModeCount = 3;
     info->availableModes[0].type    = CELL_AUDIO_OUT_CODING_TYPE_LPCM;
     info->availableModes[0].channel = CELL_AUDIO_OUT_CHNUM_2;
     info->availableModes[0].fs      = CELL_AUDIO_OUT_FS_48KHZ;
+    info->availableModes[0].layout  = ps3_bswap32(CELL_AUDIO_OUT_SPEAKER_LAYOUT_2CH);
     info->availableModes[1].type    = CELL_AUDIO_OUT_CODING_TYPE_LPCM;
     info->availableModes[1].channel = CELL_AUDIO_OUT_CHNUM_6;
     info->availableModes[1].fs      = CELL_AUDIO_OUT_FS_48KHZ;
+    info->availableModes[1].layout  = ps3_bswap32(CELL_AUDIO_OUT_SPEAKER_LAYOUT_6CH_LREClr);
     info->availableModes[2].type    = CELL_AUDIO_OUT_CODING_TYPE_LPCM;
     info->availableModes[2].channel = CELL_AUDIO_OUT_CHNUM_8;
     info->availableModes[2].fs      = CELL_AUDIO_OUT_FS_48KHZ;
+    info->availableModes[2].layout  = ps3_bswap32(CELL_AUDIO_OUT_SPEAKER_LAYOUT_8CH_LREClrxy);
 
     return CELL_OK;
 }

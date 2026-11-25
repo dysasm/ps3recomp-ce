@@ -171,207 +171,301 @@ s32 cellSyncMutexUnlock(CellSyncMutex* mutex)
 }
 
 /* =========================================================================
- * Barrier
+ * Barrier (4-byte guest BE state machine: {u16 value, u16 count})
+ *   Bit 15 of value (0x8000) is set when value reaches count (drain/wait phase)
+ *   and cleared when the final waiter decrements the remaining count to 0.
+ *   Verified byte-for-byte against stock RPCS3 libsre.sprx.
  * =====================================================================*/
 
 s32 cellSyncBarrierInitialize(CellSyncBarrier* barrier, u16 totalCount)
 {
-    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
-    if (!barrier)
+    uint32_t ea = (uint32_t)(uintptr_t)barrier;
+    if (!ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
-
-    if (totalCount == 0)
+    if (ea & 3u)
+        return CELL_SYNC_ERROR_ALIGN;
+    if (totalCount == 0 || totalCount > 0x7FFFu)
         return CELL_SYNC_ERROR_INVAL;
 
-    atomic_store(&barrier->arrived, 0);
-    barrier->total = totalCount;
-    atomic_store(&barrier->phase, 0);
-
+    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
+    atomic_store(&barrier->word, sync_bswap32((uint32_t)totalCount));
     return CELL_OK;
 }
 
 s32 cellSyncBarrierNotify(CellSyncBarrier* barrier)
 {
-    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
-    if (!barrier)
+    uint32_t ea = (uint32_t)(uintptr_t)barrier;
+    if (!ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
+    if (ea & 3u)
+        return CELL_SYNC_ERROR_ALIGN;
 
-    unsigned int old_arrived = atomic_fetch_add(&barrier->arrived, 1);
-
-    /* If we're the last to arrive, advance the phase and reset */
-    if (old_arrived + 1 >= barrier->total) {
-        atomic_store(&barrier->arrived, 0);
-        atomic_fetch_add(&barrier->phase, 1);
+    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
+    int spins = 0;
+    for (;;) {
+        uint32_t raw = atomic_load(&barrier->word);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t val = (uint16_t)(g >> 16);
+        uint16_t cnt = (uint16_t)(g & 0xFFFFu);
+        if (cnt == 0)
+            return CELL_SYNC_ERROR_INVAL;
+        if (val & 0x8000u) {
+            if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+            continue;
+        }
+        uint16_t next = (uint16_t)(val + 1u);
+        if (next >= cnt)
+            next = (uint16_t)(0x8000u | cnt);
+        uint32_t ng = ((uint32_t)next << 16) | cnt;
+        if (atomic_compare_exchange_weak(&barrier->word, &raw, sync_bswap32(ng)))
+            return CELL_OK;
     }
-
-    return CELL_OK;
 }
 
 s32 cellSyncBarrierTryNotify(CellSyncBarrier* barrier)
 {
-    /* Same as notify for this implementation. Forward the GUEST pointer as it
-     * arrived -- cellSyncBarrierNotify translates it, and translating here too
-     * added vm_base twice. */
-    return cellSyncBarrierNotify(barrier);
+    uint32_t ea = (uint32_t)(uintptr_t)barrier;
+    if (!ea)
+        return CELL_SYNC_ERROR_NULL_POINTER;
+    if (ea & 3u)
+        return CELL_SYNC_ERROR_ALIGN;
+
+    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
+    for (;;) {
+        uint32_t raw = atomic_load(&barrier->word);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t val = (uint16_t)(g >> 16);
+        uint16_t cnt = (uint16_t)(g & 0xFFFFu);
+        if (cnt == 0)
+            return CELL_SYNC_ERROR_INVAL;
+        if (val & 0x8000u)
+            return CELL_SYNC_ERROR_BUSY;
+        uint16_t next = (uint16_t)(val + 1u);
+        if (next >= cnt)
+            next = (uint16_t)(0x8000u | cnt);
+        uint32_t ng = ((uint32_t)next << 16) | cnt;
+        if (atomic_compare_exchange_weak(&barrier->word, &raw, sync_bswap32(ng)))
+            return CELL_OK;
+    }
 }
 
 s32 cellSyncBarrierWait(CellSyncBarrier* barrier)
 {
-    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
-    if (!barrier)
+    uint32_t ea = (uint32_t)(uintptr_t)barrier;
+    if (!ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
+    if (ea & 3u)
+        return CELL_SYNC_ERROR_ALIGN;
 
-    unsigned int phase = atomic_load(&barrier->phase);
+    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
     int spins = 0;
-
-    /* Wait until the phase changes (all have arrived) */
-    while (atomic_load(&barrier->phase) == phase) {
-        if (++spins > 1000) {
-            SYNC_YIELD();
-            spins = 0;
+    for (;;) {
+        uint32_t raw = atomic_load(&barrier->word);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t val = (uint16_t)(g >> 16);
+        uint16_t cnt = (uint16_t)(g & 0xFFFFu);
+        if (cnt == 0)
+            return CELL_SYNC_ERROR_INVAL;
+        if (!(val & 0x8000u)) {
+            if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+            continue;
         }
+        uint16_t rem  = (uint16_t)((val & 0x7FFFu) - 1u);
+        uint16_t next = rem ? (uint16_t)(0x8000u | rem) : 0u;
+        uint32_t ng   = ((uint32_t)next << 16) | cnt;
+        if (atomic_compare_exchange_weak(&barrier->word, &raw, sync_bswap32(ng)))
+            return CELL_OK;
     }
-
-    return CELL_OK;
 }
 
 s32 cellSyncBarrierTryWait(CellSyncBarrier* barrier)
 {
-    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
-    if (!barrier)
+    uint32_t ea = (uint32_t)(uintptr_t)barrier;
+    if (!ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
+    if (ea & 3u)
+        return CELL_SYNC_ERROR_ALIGN;
 
-    /* Check if all have arrived (count == 0 means reset happened) */
-    if (atomic_load(&barrier->arrived) != 0)
-        return CELL_SYNC_ERROR_BUSY;
-
-    return CELL_OK;
+    barrier = GUEST_PTR(barrier, CellSyncBarrier*);
+    for (;;) {
+        uint32_t raw = atomic_load(&barrier->word);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t val = (uint16_t)(g >> 16);
+        uint16_t cnt = (uint16_t)(g & 0xFFFFu);
+        if (cnt == 0)
+            return CELL_SYNC_ERROR_INVAL;
+        if (!(val & 0x8000u))
+            return CELL_SYNC_ERROR_BUSY;
+        uint16_t rem  = (uint16_t)((val & 0x7FFFu) - 1u);
+        uint16_t next = rem ? (uint16_t)(0x8000u | rem) : 0u;
+        uint32_t ng   = ((uint32_t)next << 16) | cnt;
+        if (atomic_compare_exchange_weak(&barrier->word, &raw, sync_bswap32(ng)))
+            return CELL_OK;
+    }
 }
 
 /* =========================================================================
- * Reader-Writer Memory
+ * Reader-Writer Memory (16-byte guest BE layout, verified against RPCS3)
+ *   +0x00: BE u16 readers, BE u16 writers
+ *   +0x04: BE u32 buffer_size (multiple of 128, <= 16384)
+ *   +0x08: BE u64 ea_buffer (32-bit guest EA)
  * =====================================================================*/
+
+static void rwm_release_reader(CellSyncRwm* rwm)
+{
+    for (;;) {
+        uint32_t raw = atomic_load(&rwm->ctrl);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t rdr = (uint16_t)(g >> 16);
+        uint16_t wrt = (uint16_t)(g & 0xFFFFu);
+        uint32_t ng  = ((uint32_t)(uint16_t)(rdr - 1u) << 16) | wrt;
+        if (atomic_compare_exchange_weak(&rwm->ctrl, &raw, sync_bswap32(ng)))
+            return;
+    }
+}
+
+static void rwm_release_writer(CellSyncRwm* rwm)
+{
+    for (;;) {
+        uint32_t raw = atomic_load(&rwm->ctrl);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t rdr = (uint16_t)(g >> 16);
+        uint32_t ng  = ((uint32_t)rdr << 16) | 0u;
+        if (atomic_compare_exchange_weak(&rwm->ctrl, &raw, sync_bswap32(ng)))
+            return;
+    }
+}
 
 s32 cellSyncRwmInitialize(CellSyncRwm* rwm, void* buffer, u32 size)
 {
-    rwm = GUEST_PTR(rwm, CellSyncRwm*);
-    buffer = GUEST_PTR(buffer, void*);
-    if (!rwm || !buffer)
+    uint32_t rwm_ea = (uint32_t)(uintptr_t)rwm;
+    uint32_t buf_ea = (uint32_t)(uintptr_t)buffer;
+    if (!rwm_ea || !buf_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
-
-    if (size == 0)
+    if ((rwm_ea & 15u) || (buf_ea & 127u))
+        return CELL_SYNC_ERROR_ALIGN;
+    if (size == 0 || (size & 127u) != 0 || size > 16384u)
         return CELL_SYNC_ERROR_INVAL;
 
-    atomic_store(&rwm->readers, 0);
-    atomic_store(&rwm->writer, 0);
-    rwm->size = size;
-    rwm->buffer = buffer;
+    rwm = GUEST_PTR(rwm, CellSyncRwm*);
+    atomic_store(&rwm->ctrl, 0u);
+    rwm->size_be      = sync_bswap32(size);
+    rwm->buffer_ea_be = ps3_bswap64((u64)buf_ea);
 
     return CELL_OK;
 }
 
 s32 cellSyncRwmRead(CellSyncRwm* rwm, void* dst)
 {
-    rwm = GUEST_PTR(rwm, CellSyncRwm*);
-    dst = GUEST_PTR(dst, void*);
-    if (!rwm || !dst)
+    uint32_t rwm_ea = (uint32_t)(uintptr_t)rwm;
+    uint32_t dst_ea = (uint32_t)(uintptr_t)dst;
+    if (!rwm_ea || !dst_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
+    rwm = GUEST_PTR(rwm, CellSyncRwm*);
+    dst = GUEST_PTR(dst, void*);
+
     int spins = 0;
-
-    /* Wait until no writer is active */
-    while (atomic_load(&rwm->writer)) {
-        if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
-    }
-
-    atomic_fetch_add(&rwm->readers, 1);
-
-    /* Double-check no writer started */
-    while (atomic_load(&rwm->writer)) {
-        atomic_fetch_sub(&rwm->readers, 1);
-        while (atomic_load(&rwm->writer)) {
+    for (;;) {
+        uint32_t raw = atomic_load(&rwm->ctrl);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t rdr = (uint16_t)(g >> 16);
+        uint16_t wrt = (uint16_t)(g & 0xFFFFu);
+        if (wrt != 0) {
             if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+            continue;
         }
-        atomic_fetch_add(&rwm->readers, 1);
+        uint32_t ng = ((uint32_t)(uint16_t)(rdr + 1u) << 16) | 0u;
+        if (atomic_compare_exchange_weak(&rwm->ctrl, &raw, sync_bswap32(ng)))
+            break;
     }
 
-    memcpy(dst, rwm->buffer, rwm->size);
-    atomic_fetch_sub(&rwm->readers, 1);
+    uint32_t buf_ea = (uint32_t)ps3_bswap64(rwm->buffer_ea_be);
+    uint32_t sz     = sync_bswap32(rwm->size_be);
+    memcpy(dst, vm_base + buf_ea, sz);
+    rwm_release_reader(rwm);
 
     return CELL_OK;
 }
 
 s32 cellSyncRwmTryRead(CellSyncRwm* rwm, void* dst)
 {
-    rwm = GUEST_PTR(rwm, CellSyncRwm*);
-    dst = GUEST_PTR(dst, void*);
-    if (!rwm || !dst)
+    uint32_t rwm_ea = (uint32_t)(uintptr_t)rwm;
+    uint32_t dst_ea = (uint32_t)(uintptr_t)dst;
+    if (!rwm_ea || !dst_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    if (atomic_load(&rwm->writer))
-        return CELL_SYNC_ERROR_BUSY;
+    rwm = GUEST_PTR(rwm, CellSyncRwm*);
+    dst = GUEST_PTR(dst, void*);
 
-    atomic_fetch_add(&rwm->readers, 1);
-
-    if (atomic_load(&rwm->writer)) {
-        atomic_fetch_sub(&rwm->readers, 1);
-        return CELL_SYNC_ERROR_BUSY;
+    for (;;) {
+        uint32_t raw = atomic_load(&rwm->ctrl);
+        uint32_t g   = sync_bswap32(raw);
+        uint16_t rdr = (uint16_t)(g >> 16);
+        uint16_t wrt = (uint16_t)(g & 0xFFFFu);
+        if (wrt != 0)
+            return CELL_SYNC_ERROR_BUSY;
+        uint32_t ng = ((uint32_t)(uint16_t)(rdr + 1u) << 16) | 0u;
+        if (atomic_compare_exchange_weak(&rwm->ctrl, &raw, sync_bswap32(ng)))
+            break;
     }
 
-    memcpy(dst, rwm->buffer, rwm->size);
-    atomic_fetch_sub(&rwm->readers, 1);
+    uint32_t buf_ea = (uint32_t)ps3_bswap64(rwm->buffer_ea_be);
+    uint32_t sz     = sync_bswap32(rwm->size_be);
+    memcpy(dst, vm_base + buf_ea, sz);
+    rwm_release_reader(rwm);
 
     return CELL_OK;
 }
 
 s32 cellSyncRwmWrite(CellSyncRwm* rwm, const void* src)
 {
-    rwm = GUEST_PTR(rwm, CellSyncRwm*);
-    src = GUEST_PTR(src, const void*);
-    if (!rwm || !src)
+    uint32_t rwm_ea = (uint32_t)(uintptr_t)rwm;
+    uint32_t src_ea = (uint32_t)(uintptr_t)src;
+    if (!rwm_ea || !src_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    unsigned int expected;
+    rwm = GUEST_PTR(rwm, CellSyncRwm*);
+    src = GUEST_PTR(src, const void*);
+
     int spins = 0;
-
-    /* Acquire write lock */
     for (;;) {
-        expected = 0;
-        if (atomic_compare_exchange_weak(&rwm->writer, &expected, 1))
+        uint32_t raw = atomic_load(&rwm->ctrl);
+        uint32_t g   = sync_bswap32(raw);
+        if (g != 0u) {
+            if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+            continue;
+        }
+        if (atomic_compare_exchange_weak(&rwm->ctrl, &raw, sync_bswap32(1u)))
             break;
-        if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
     }
 
-    /* Wait for all readers to finish */
-    spins = 0;
-    while (atomic_load(&rwm->readers) > 0) {
-        if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
-    }
-
-    memcpy(rwm->buffer, src, rwm->size);
-    atomic_store(&rwm->writer, 0);
+    uint32_t buf_ea = (uint32_t)ps3_bswap64(rwm->buffer_ea_be);
+    uint32_t sz     = sync_bswap32(rwm->size_be);
+    memcpy(vm_base + buf_ea, src, sz);
+    rwm_release_writer(rwm);
 
     return CELL_OK;
 }
 
 s32 cellSyncRwmTryWrite(CellSyncRwm* rwm, const void* src)
 {
-    rwm = GUEST_PTR(rwm, CellSyncRwm*);
-    src = GUEST_PTR(src, const void*);
-    if (!rwm || !src)
+    uint32_t rwm_ea = (uint32_t)(uintptr_t)rwm;
+    uint32_t src_ea = (uint32_t)(uintptr_t)src;
+    if (!rwm_ea || !src_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    unsigned int expected = 0;
-    if (!atomic_compare_exchange_strong(&rwm->writer, &expected, 1))
+    rwm = GUEST_PTR(rwm, CellSyncRwm*);
+    src = GUEST_PTR(src, const void*);
+
+    uint32_t expected = 0u;
+    if (!atomic_compare_exchange_strong(&rwm->ctrl, &expected, sync_bswap32(1u)))
         return CELL_SYNC_ERROR_BUSY;
 
-    if (atomic_load(&rwm->readers) > 0) {
-        atomic_store(&rwm->writer, 0);
-        return CELL_SYNC_ERROR_BUSY;
-    }
-
-    memcpy(rwm->buffer, src, rwm->size);
-    atomic_store(&rwm->writer, 0);
+    uint32_t buf_ea = (uint32_t)ps3_bswap64(rwm->buffer_ea_be);
+    uint32_t sz     = sync_bswap32(rwm->size_be);
+    memcpy(vm_base + buf_ea, src, sz);
+    rwm_release_writer(rwm);
 
     return CELL_OK;
 }
@@ -587,6 +681,7 @@ s32 cellSyncLFQueueInitialize(CellSyncLFQueue* queue, void* buffer,
                                u32 size, u32 depth, u32 direction,
                                void* eaSignal)
 {
+    uint32_t buf_ea = (uint32_t)(uintptr_t)buffer;
     queue = GUEST_PTR(queue, CellSyncLFQueue*);
     buffer = GUEST_PTR(buffer, void*);
     eaSignal = GUEST_PTR(eaSignal, void*);
@@ -604,7 +699,7 @@ s32 cellSyncLFQueueInitialize(CellSyncLFQueue* queue, void* buffer,
     atomic_store(&queue->lock, 0);
     queue->depth = depth;
     queue->elemSize = size;
-    queue->buffer = (u8*)buffer;
+    queue->buffer_ea = buf_ea;
     queue->direction = direction;
 
     memset(buffer, 0, (size_t)size * depth);
@@ -636,7 +731,7 @@ s32 cellSyncLFQueuePush(CellSyncLFQueue* queue, const void* data)
     }
 
     u32 tail = atomic_load(&queue->tail);
-    memcpy(queue->buffer + (size_t)tail * queue->elemSize,
+    memcpy(vm_base + queue->buffer_ea + (size_t)tail * queue->elemSize,
            data, queue->elemSize);
     atomic_store(&queue->tail, (tail + 1) % queue->depth);
     atomic_fetch_add(&queue->count, 1);
@@ -665,7 +760,7 @@ s32 cellSyncLFQueueTryPush(CellSyncLFQueue* queue, const void* data)
     }
 
     u32 tail = atomic_load(&queue->tail);
-    memcpy(queue->buffer + (size_t)tail * queue->elemSize,
+    memcpy(vm_base + queue->buffer_ea + (size_t)tail * queue->elemSize,
            data, queue->elemSize);
     atomic_store(&queue->tail, (tail + 1) % queue->depth);
     atomic_fetch_add(&queue->count, 1);
@@ -696,7 +791,7 @@ s32 cellSyncLFQueuePop(CellSyncLFQueue* queue, void* data)
     }
 
     u32 head = atomic_load(&queue->head);
-    memcpy(data, queue->buffer + (size_t)head * queue->elemSize,
+    memcpy(data, vm_base + queue->buffer_ea + (size_t)head * queue->elemSize,
            queue->elemSize);
     atomic_store(&queue->head, (head + 1) % queue->depth);
     atomic_fetch_sub(&queue->count, 1);
@@ -725,7 +820,7 @@ s32 cellSyncLFQueueTryPop(CellSyncLFQueue* queue, void* data)
     }
 
     u32 head = atomic_load(&queue->head);
-    memcpy(data, queue->buffer + (size_t)head * queue->elemSize,
+    memcpy(data, vm_base + queue->buffer_ea + (size_t)head * queue->elemSize,
            queue->elemSize);
     atomic_store(&queue->head, (head + 1) % queue->depth);
     atomic_fetch_sub(&queue->count, 1);

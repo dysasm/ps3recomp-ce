@@ -5,9 +5,28 @@
 #include <stdlib.h>
 #include "ps3emu/error_codes.h"
 #include "../libs/spurs/cellSpurs.h"
+#include "../libs/spurs/cellFiber.h"
 #include "../libs/input/cellKb.h"
 #include "../libs/input/cellMouse.h"
 #include "../libs/video/cellVideoOut.h"
+#include "../libs/video/cellResc.h"
+#include "../libs/audio/cellMic.h"
+#include "../libs/audio/cellVoice.h"
+#include "../libs/codec/cellAdec.h"
+#include "../libs/codec/cellDmux.h"
+#include "../libs/codec/cellVpost.h"
+#include "../libs/codec/cellPamf.h"
+#include "../libs/codec/cellJpgDec.h"
+#include "../libs/codec/cellPngDec.h"
+#include "../libs/codec/cellGifDec.h"
+#include "../libs/font/cellFont.h"
+#include "../libs/system/cellMsgDialog.h"
+#include "../libs/system/cellUserInfo.h"
+#include "../libs/misc/cellOskDialog.h"
+#include "../libs/hardware/cellUsbd.h"
+#include "../libs/network/cellHttp.h"
+#include "../libs/network/cellSsl.h"
+#include "../libs/network/sceNpBasic.h"
 
 static int fails;
 #define EXPECT(name, value) do { if ((uint32_t)(name) != (uint32_t)(value)) { \
@@ -18,22 +37,57 @@ int main(void)
     EXPECT(CELL_GCM_ERROR_NO_IO_PAGE_TABLE,  0x80210001u);
     EXPECT(CELL_GCM_ERROR_INVALID_ALIGNMENT, 0x80210004u);
     EXPECT(CELL_GCM_ERROR_FAILURE,           0x802100FFu);
+    EXPECT(CELL_RESC_ERROR_NOT_INITIALIZED,  0x80210301u);
+    EXPECT(CELL_RESC_ERROR_BAD_ARGUMENT,     0x80210304u);
     EXPECT(CELL_SPURS_CORE_ERROR_AGAIN,      0x80410701u);
     EXPECT(CELL_SPURS_TASK_ERROR_AGAIN,      0x80410901u);
     EXPECT(CELL_SPURS_TASK_ERROR_NOENT,      0x80410906u);
     EXPECT(CELL_SPURS_TASK_ERROR_NULL_POINTER, 0x80410911u);
+    EXPECT(CELL_ERROR_BASE_FIBER,            0x80760000u);
+    EXPECT(CELL_FIBER_ERROR_NULL_POINTER,    0x80760011u);
     EXPECT(CELL_AUDIO_ERROR_ALREADY_INIT,    0x80310701u);
+    EXPECT(CELL_VOICE_ERROR_NOT_INITIALIZED, 0x80310801u);
+    EXPECT(CELL_VOICE_ERROR_ARGUMENT_INVALID, 0x80310805u);
+    EXPECT(CELL_VOICE_ERROR_INVALID_ARGUMENT, 0x80310805u);
+    EXPECT(CELL_MIC_ERROR_ALREADY_INITIALIZED, 0x80140101u);
+    EXPECT(CELL_MIC_ERROR_NOT_INITIALIZED,   0x80140103u);
+    EXPECT(CELL_MIC_ERROR_DEVICE_NOT_FOUND,  0x8014010Eu);
     EXPECT(CELL_KB_ERROR_FATAL,              0x80121001u);
     EXPECT(CELL_KB_ERROR_NO_DEVICE,          0x80121007u);
     EXPECT(CELL_PAD_ERROR_FATAL,             0x80121101u);
     EXPECT(CELL_PAD_ERROR_NO_DEVICE,         0x80121107u);
     EXPECT(CELL_MOUSE_ERROR_FATAL,           0x80121201u);
     EXPECT(CELL_MOUSE_ERROR_NO_DEVICE,       0x80121207u);
+    EXPECT(CELL_USBD_ERROR_NOT_INITIALIZED,  0x80110001u);
+    EXPECT(CELL_ERROR_BASE_USBD,             0x80110000u);
+    EXPECT(CELL_SYSUTIL_ERROR_VALUE,         0x8002B102u);
     EXPECT(CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED,       0x8002B220u);
     EXPECT(CELL_VIDEO_OUT_ERROR_ILLEGAL_CONFIGURATION, 0x8002B221u);
     EXPECT(CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER,     0x8002B222u);
     EXPECT(CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT, 0x8002B225u);
+    EXPECT(CELL_MSGDIALOG_ERROR_PARAM,             0x8002B301u);
+    EXPECT(CELL_MSGDIALOG_ERROR_DIALOG_NOT_OPENED, 0x8002B302u);
+    EXPECT(CELL_OSK_ERROR_INVALID_PARAMETER,       0x8002B504u);
+    EXPECT(CELL_USERINFO_ERROR_NOUSER,             0x8002C304u);
+    EXPECT(SCE_NP_BASIC_ERROR_NOT_INITIALIZED,     0x8002A662u);
+    EXPECT(SCE_NP_BASIC_ERROR_NO_EVENT,            0x8002A66Au);
+    EXPECT(CELL_ERROR_BASE_ADEC,             0x80610000u);
+    EXPECT(CELL_ADEC_ERROR_ARG,              0x80610003u);
+    EXPECT(CELL_ERROR_BASE_DMUX,             0x80610200u);
+    EXPECT(CELL_DMUX_ERROR_ARG,              0x80610201u);
+    EXPECT(CELL_VPOST_ERROR_C_ARG_HDL_INVALID, 0x80610471u);
+    EXPECT(CELL_PAMF_ERROR_INVALID_PAMF,     0x80610502u);
+    EXPECT(CELL_PAMF_ERROR_INVALID_ARG,      0x80610503u);
+    EXPECT(CELL_PAMF_ERROR_UNKNOWN_TYPE,     0x80610504u);
+    EXPECT(CELL_JPGDEC_ERROR_ARG,            0x80611103u);
+    EXPECT(CELL_PNGDEC_ERROR_ARG,            0x80611203u);
+    EXPECT(CELL_GIFDEC_ERROR_ARG,            0x80611303u);
+    EXPECT(CELL_FONT_ERROR_UNINITIALIZED,    0x80540003u);
+    EXPECT(CELL_HTTP_ERROR_NOT_INITIALIZED,  0x80710002u);
+    EXPECT(CELL_HTTP_ERROR_NO_CONTENT_LENGTH, 0x80710017u);
+    EXPECT(CELL_SSL_ERROR_NOT_INITIALIZED,   0x80740001u);
+    EXPECT(CELL_SSL_ERROR_INVALID_ARG,       0x80740004u);
     if (fails) return 1;
-    puts("PASS: GCM, SPURS core/task, audio, kb, pad, mouse, and videoOut error bases");
+    puts("PASS: all verified PS3 module error bases match console/RPCS3");
     return 0;
 }
