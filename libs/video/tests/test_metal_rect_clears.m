@@ -6,12 +6,13 @@
  * the other half; a clear folded into a pass's load action covers the whole
  * attachment and took player 1's view with it.
  *
- * Run by tools/test_metal_rect_clears.py, or:
- *   clang -fobjc-arc -I include -I libs/video libs/video/tests/test_metal_rect_clears.m \
- *     libs/video/rsx_texture_layout.c -Wl,-dead_strip \
- *     -framework Metal -framework Cocoa -framework QuartzCore -o /tmp/test_metal_rect_clears
+ * Built and run by tools/test_metal_rect_clears.py.
  */
 #include "../rsx_metal_backend.m"
+
+/* A full record array submits mid-frame (eng_record_room), which reaches
+ * eng_blit_to_display's gamma; no display here. */
+float cellAvconfExt_display_gamma(void) { return 1.0f; }
 
 static int g_fail;
 

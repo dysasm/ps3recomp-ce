@@ -277,6 +277,137 @@ static void pad_rumble_levels(u8 small_on, u8 large, u16* lo, u16* hi)
     *hi = small_on ? 0xFFFFu : 0u;
 }
 
+/* Keyboard fallback for port 0.
+ *
+ * On a machine with no controller plugged in a title gets a pad that is reported
+ * present and never presses anything -- it can be watched but not played. That is
+ * what The Simpsons Arcade Game hit: it reached its attract loop and no input
+ * existed to start a game.
+ *
+ * Only fills in for port 0, only when the backend found no controller there, so a
+ * real controller always wins and nothing changes for a port that has one. Keys
+ * are read only while a window of THIS process is in the foreground, so typing in
+ * another application does not drive the game. Set PAD_NO_KEYBOARD=1 to
+ * disable it entirely.
+ *
+ * Arrows = d-pad, Z/X/A/S = cross/circle/square/triangle, Q/W = L1/R1,
+ * 1/2 = L2/R2, Enter = START, Tab = SELECT. The left stick mirrors the d-pad
+ * so a title that reads the stick instead is playable too.
+ *
+ * Where the keys come from: GetAsyncKeyState on Windows, with either pad
+ * backend (the window there is not SDL's, so SDL has no keyboard to read); on
+ * macOS the Metal backend's key monitor, with a key table of its own (below
+ * the backends); elsewhere SDL's keyboard state, which is kept current
+ * by whoever pumps SDL's events (in practice the window of the video backend).
+ * PS3RECOMP_PAD_KEYBOARD_SDL selects the SDL source on macOS too, which is how
+ * the keyboard test is built. */
+#if defined(__APPLE__) && !defined(PS3RECOMP_PAD_KEYBOARD_SDL)
+  #define PAD_KEYBOARD_METAL 1
+#else
+  #define PAD_KEYBOARD_METAL 0
+#endif
+
+#ifdef _WIN32
+static int pad_host_window_focused(void)
+{
+    HWND fg = GetForegroundWindow();
+    if (!fg) return 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+static int pad_key_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
+#define PADKEY_UP VK_UP
+#define PADKEY_DOWN VK_DOWN
+#define PADKEY_LEFT VK_LEFT
+#define PADKEY_RIGHT VK_RIGHT
+#define PADKEY_Z 'Z'
+#define PADKEY_X 'X'
+#define PADKEY_A 'A'
+#define PADKEY_S 'S'
+#define PADKEY_Q 'Q'
+#define PADKEY_W 'W'
+#define PADKEY_1 '1'
+#define PADKEY_2 '2'
+#define PADKEY_RETURN VK_RETURN
+#define PADKEY_TAB VK_TAB
+#elif PAD_BACKEND_SDL2 && !PAD_KEYBOARD_METAL
+/* Everywhere else the keyboard is SDL's: scancodes are physical keys. The state is kept
+ * current by whoever pumps SDL's events (the window of the RSX backend); without a video subsystem nothing is ever
+ * pressed. "Focused" is that some window of this process has the keyboard focus. */
+static int pad_host_window_focused(void)
+{
+    return SDL_GetKeyboardFocus() != NULL;
+}
+static int pad_key_down(int key)
+{
+    return SDL_GetKeyboardState(NULL)[key] != 0;
+}
+#define PADKEY_UP SDL_SCANCODE_UP
+#define PADKEY_DOWN SDL_SCANCODE_DOWN
+#define PADKEY_LEFT SDL_SCANCODE_LEFT
+#define PADKEY_RIGHT SDL_SCANCODE_RIGHT
+#define PADKEY_Z SDL_SCANCODE_Z
+#define PADKEY_X SDL_SCANCODE_X
+#define PADKEY_A SDL_SCANCODE_A
+#define PADKEY_S SDL_SCANCODE_S
+#define PADKEY_Q SDL_SCANCODE_Q
+#define PADKEY_W SDL_SCANCODE_W
+#define PADKEY_1 SDL_SCANCODE_1
+#define PADKEY_2 SDL_SCANCODE_2
+#define PADKEY_RETURN SDL_SCANCODE_RETURN
+#define PADKEY_TAB SDL_SCANCODE_TAB
+#endif
+
+#if !PAD_KEYBOARD_METAL
+static void pad_poll_keyboard(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("PAD_NO_KEYBOARD") ? 1 : 0;
+    if (off) return;
+
+    PadHostState* hs = &s_host_state[0];
+    if (!pad_host_window_focused()) {
+        /* Release everything on focus loss, or a key held while alt-tabbing
+         * would stay down forever. */
+        hs->buttons = 0;
+        hs->analog_lx = hs->analog_ly = 128;
+        hs->analog_rx = hs->analog_ry = 128;
+        hs->connected = 1;
+        return;
+    }
+
+    static const struct { int vk; u16 btn; } map[] = {
+        { PADKEY_UP,     CELL_PAD_CTRL_UP },      { PADKEY_DOWN,  CELL_PAD_CTRL_DOWN },
+        { PADKEY_LEFT,   CELL_PAD_CTRL_LEFT },    { PADKEY_RIGHT, CELL_PAD_CTRL_RIGHT },
+        { PADKEY_Z,      CELL_PAD_CTRL_CROSS },   { PADKEY_X,     CELL_PAD_CTRL_CIRCLE },
+        { PADKEY_A,      CELL_PAD_CTRL_SQUARE },  { PADKEY_S,     CELL_PAD_CTRL_TRIANGLE },
+        { PADKEY_Q,      CELL_PAD_CTRL_L1 },      { PADKEY_W,     CELL_PAD_CTRL_R1 },
+        { PADKEY_1,      CELL_PAD_CTRL_L2 },      { PADKEY_2,     CELL_PAD_CTRL_R2 },
+        { PADKEY_RETURN, CELL_PAD_CTRL_START },   { PADKEY_TAB,   CELL_PAD_CTRL_SELECT },
+    };
+
+    u16 btns = 0;
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (pad_key_down(map[i].vk)) btns |= map[i].btn;
+
+    hs->buttons   = btns;
+    hs->connected = 1;
+    hs->analog_lx = (u8)((btns & CELL_PAD_CTRL_LEFT) ? 0 :
+                         (btns & CELL_PAD_CTRL_RIGHT) ? 255 : 128);
+    hs->analog_ly = (u8)((btns & CELL_PAD_CTRL_UP) ? 0 :
+                         (btns & CELL_PAD_CTRL_DOWN) ? 255 : 128);
+    hs->analog_rx = hs->analog_ry = 128;
+    hs->trigger_l2 = (u8)((btns & CELL_PAD_CTRL_L2) ? 255 : 0);
+    hs->trigger_r2 = (u8)((btns & CELL_PAD_CTRL_R2) ? 255 : 0);
+
+    { static int said = 0;
+      if (!said && btns) { said = 1;
+          printf("[cellPad] keyboard fallback active on port 0 (no controller)\n");
+          fflush(stdout); } }
+}
+#endif /* !PAD_KEYBOARD_METAL */
+
 /* ---------------------------------------------------------------------------
  * XInput backend
  * -----------------------------------------------------------------------*/
@@ -493,6 +624,61 @@ static void pad_sdl_rumble_send(int i)
     r->sent_ms = on ? pad_now_ms() : 0;
 }
 
+/* More controllers than SDL knows by itself. SDL opens a device as a game
+ * controller only when it has a mapping for it, and a third-party pad in its
+ * DirectInput mode -- how many leave the box -- has none built in. The
+ * community's list (gamecontrollerdb.txt, github.com/mdqinc/
+ * SDL_GameControllerDB) has most of them: it is read from beside the
+ * executable when a port ships it there, or from the file PAD_MAPPINGS
+ * names. SDL_GAMECONTROLLERCONFIG in the environment adds to it as ever. */
+static void pad_sdl_load_mappings(void)
+{
+    const char* path = getenv("PAD_MAPPINGS");
+    char beside[1024];
+    if (!path || !*path) {
+        char* base = SDL_GetBasePath();
+        if (!base) return;
+        snprintf(beside, sizeof beside, "%sgamecontrollerdb.txt", base);
+        SDL_free(base);
+        path = beside;
+    }
+    const int n = SDL_GameControllerAddMappingsFromFile(path);
+    if (n > 0) {
+        printf("[cellPad] %d controller mappings from %s\n", n, path);
+        fflush(stdout);
+    }
+}
+
+/* A stick's dead zone, in axis units (32767 is full): 8% unless
+ * PAD_DEADZONE=<percent> says otherwise (0: none). A stick at rest does not
+ * sit at its centre -- a worn one rests several percent off it -- and a PS3
+ * title's own dead zone is cut for the DualShock 3 it expects, not for the
+ * pad in the player's hands: a menu that scrolls by itself, a camera that
+ * drifts. Radial, and scaled so the edge of the dead zone reads as the centre
+ * and a full push as a full push. */
+static int s_sdl_deadzone = 32767 * 8 / 100;
+
+#ifndef _WIN32   /* Windows reads the sticks with pad_stick_to_u8 (PAD_STICK_DEADZONE) */
+static void pad_sdl_stick(SDL_GameController* gc, SDL_GameControllerAxis ax, SDL_GameControllerAxis ay,
+                          u8* out_x, u8* out_y)
+{
+    int x = SDL_GameControllerGetAxis(gc, ax), y = SDL_GameControllerGetAxis(gc, ay);
+    const double dz = (double)s_sdl_deadzone;
+    if (dz > 0.0) {
+        const double m = sqrt((double)x * x + (double)y * y);
+        if (m <= dz) {
+            x = y = 0;
+        } else {
+            const double k = (m - dz) / (32767.0 - dz) * 32767.0 / m;
+            x = (int)lround(x * k);
+            y = (int)lround(y * k);
+        }
+    }
+    *out_x = pad_sdl_axis_to_u8(x);
+    *out_y = pad_sdl_axis_to_u8(y);
+}
+#endif
+
 /* The subsystem, started on the pad thread. */
 static int pad_sdl_start(void)
 {
@@ -501,8 +687,16 @@ static int pad_sdl_start(void)
      * XInput backend does; a port decides for itself what to do in the
      * background. (Only matters where the window is SDL's.) */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    /* Buttons by position, not by label: the bottom face button is CROSS on
-     * a Switch Pro pad too, which is what a PS3 title's prompts mean. */
+    /* Face buttons by position, as on a PlayStation pad: SDL's A is the
+     * bottom one (Cross), B the right one (Circle). By default SDL 2 maps a
+     * Nintendo controller by its printed labels, which put Cross on the
+     * right (the button marked A) and Circle at the bottom: confirm and
+     * cancel swapped against a PS3 pad, with Square and Triangle swapped
+     * too. Everything a PS3 title shows is a PS3 symbol, so the position is
+     * what counts. Xbox and PlayStation pads are the same either way. Set
+     * whether or not the subsystem is already up, so it holds for the first
+     * controller. SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1 in the environment
+     * still wins over this. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE
     /* Extended reports over Bluetooth, which carry the rumble. */
@@ -537,6 +731,11 @@ static int pad_sdl_start(void)
      * from filling with every stick movement. */
     SDL_JoystickEventState(SDL_IGNORE);
     SDL_GameControllerEventState(SDL_IGNORE);
+    pad_sdl_load_mappings();
+    if (getenv("PAD_DEADZONE")) {
+        const int pct = atoi(getenv("PAD_DEADZONE"));
+        s_sdl_deadzone = (pct < 0 ? 0 : pct > 50 ? 50 : pct) * 32767 / 100;
+    }
     return 1;
 }
 
@@ -576,11 +775,32 @@ static int pad_sdl_kind(SDL_GameController* gc)
  * after player 1 unplugged, and both ports would then read it.
  * SDL_NumJoysticks also refreshes sdl2-compat's device list, which with no
  * SDL window nothing else does. */
+/* A joystick SDL has no controller mapping for is not opened. Say so, once
+ * a device, with what identifies it: a report of "my pad does nothing" can
+ * then name the pad, and the mode it is in. */
+static void pad_sdl_note_unmapped(int d)
+{
+    static SDL_JoystickID noted[16];
+    static int count;
+    const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
+    for (int i = 0; i < count; i++)
+        if (noted[i] == id) return;
+    if (count == (int)(sizeof noted / sizeof noted[0])) return;
+    noted[count++] = id;
+    char guid[40];
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(d), guid, sizeof guid);
+    const char* name = SDL_JoystickNameForIndex(d);
+    printf("[cellPad] %s [%04x:%04x, %s]: no controller mapping for it, left out "
+           "(its XInput mode, or a gamecontrollerdb.txt entry, makes it a pad)\n",
+           name ? name : "joystick", SDL_JoystickGetDeviceVendor(d), SDL_JoystickGetDeviceProduct(d), guid);
+    fflush(stdout);
+}
+
 static void pad_sdl_open_new(void)
 {
     const int num = SDL_NumJoysticks();
     for (int d = 0; d < num; d++) {
-        if (!SDL_IsGameController(d)) continue;
+        if (!SDL_IsGameController(d)) { pad_sdl_note_unmapped(d); continue; }
         const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
         if (id < 0) continue;
         int slot = -1, open = 0;
@@ -604,7 +824,8 @@ static void pad_sdl_open_new(void)
         s_host_kind[slot] = pad_sdl_kind(gc);
         SDL_GameControllerRumble(gc, 0, 0, 0);   /* a new pad starts with its motors off */
         const char* name = SDL_GameControllerName(gc);
-        printf("[cellPad] port %d: %s%s\n", slot, name ? name : "controller", back ? " (reconnected)" : "");
+        printf("[cellPad] port %d: %s [%04x:%04x]%s\n", slot, name ? name : "controller",
+               SDL_GameControllerGetVendor(gc), SDL_GameControllerGetProduct(gc), back ? " (reconnected)" : "");
         fflush(stdout);
     }
 }
@@ -675,10 +896,8 @@ static void pad_sdl_read(PadHostState* st)
         hs->buttons = btns;
 
         /* Analog sticks */
-        hs->analog_lx = pad_sdl_axis_to_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX));
-        hs->analog_ly = pad_sdl_axis_to_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY));
-        hs->analog_rx = pad_sdl_axis_to_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX));
-        hs->analog_ry = pad_sdl_axis_to_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY));
+        pad_sdl_stick(gc, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, &hs->analog_lx, &hs->analog_ly);
+        pad_sdl_stick(gc, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, &hs->analog_rx, &hs->analog_ry);
 #endif
 
         /* Triggers */
@@ -783,7 +1002,7 @@ static void pad_poll_sdl2(void)
 static void pad_sdl_init(void)
 {
     if (!s_sdl_lock) s_sdl_lock = SDL_CreateMutex();
-    memset(s_sdl_state, 0, sizeof s_sdl_state);
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) pad_host_release(&s_sdl_state[i]);
     memset(s_rumble, 0, sizeof s_rumble);
     memset(s_sdl_rumble_new, 0, sizeof s_sdl_rumble_new);
     if (s_sdl_thread) return;
@@ -812,84 +1031,12 @@ static void pad_sdl_shutdown(void)
 #endif /* PAD_BACKEND_SDL2 */
 
 
-/* Keyboard fallback for port 0.
+/* The keyboard fallback on macOS (the other hosts' is above the backends).
  *
- * On a machine with no controller plugged in a title gets a pad that is
- * reported present and never presses anything -- it can be watched but not
- * played. That is what The Simpsons Arcade Game hit: it reached its attract
- * loop and no input existed to start a game.
- *
- * Only fills in for port 0, only when the backend found nothing there, so a
- * real controller always wins and nothing changes for a port that has one.
- * Keys are read only while a window of THIS process is in the foreground, so
- * typing in another application does not drive the game. Set
- * PAD_NO_KEYBOARD=1 to disable it entirely.
- *
- * Arrows = d-pad, Z/X/A/S = cross/circle/square/triangle, Q/W = L1/R1,
- * 1/2 = L2/R2, Enter = START, Tab = SELECT. The left stick mirrors the d-pad
- * so a title that reads the stick instead is playable too.
- *
- * macOS has the same fallback (plus Space = cross) when SDL2 found no pad on
- * port 0, fed by the Metal backend's key monitor rather than a poll of the
- * system keyboard, so it needs no Input Monitoring permission. */
-#ifdef _WIN32
-static int pad_host_window_focused(void)
-{
-    HWND fg = GetForegroundWindow();
-    if (!fg) return 0;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
-    return pid == GetCurrentProcessId();
-}
-
-static void pad_poll_keyboard(void)
-{
-    static int off = -1;
-    if (off < 0) off = getenv("PAD_NO_KEYBOARD") ? 1 : 0;
-    if (off) return;
-
-    PadHostState* hs = &s_host_state[0];
-    if (!pad_host_window_focused()) {
-        /* Release everything on focus loss, or a key held while alt-tabbing
-         * would stay down forever. */
-        hs->buttons = 0;
-        hs->analog_lx = hs->analog_ly = 128;
-        hs->analog_rx = hs->analog_ry = 128;
-        hs->connected = 1;
-        return;
-    }
-
-    static const struct { int vk; u16 btn; } map[] = {
-        { VK_UP,     CELL_PAD_CTRL_UP },      { VK_DOWN,  CELL_PAD_CTRL_DOWN },
-        { VK_LEFT,   CELL_PAD_CTRL_LEFT },    { VK_RIGHT, CELL_PAD_CTRL_RIGHT },
-        { 'Z',       CELL_PAD_CTRL_CROSS },   { 'X',      CELL_PAD_CTRL_CIRCLE },
-        { 'A',       CELL_PAD_CTRL_SQUARE },  { 'S',      CELL_PAD_CTRL_TRIANGLE },
-        { 'Q',       CELL_PAD_CTRL_L1 },      { 'W',      CELL_PAD_CTRL_R1 },
-        { '1',       CELL_PAD_CTRL_L2 },      { '2',      CELL_PAD_CTRL_R2 },
-        { VK_RETURN, CELL_PAD_CTRL_START },   { VK_TAB,   CELL_PAD_CTRL_SELECT },
-    };
-
-    u16 btns = 0;
-    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
-        if (GetAsyncKeyState(map[i].vk) & 0x8000) btns |= map[i].btn;
-
-    hs->buttons   = btns;
-    hs->connected = 1;
-    hs->analog_lx = (u8)((btns & CELL_PAD_CTRL_LEFT) ? 0 :
-                         (btns & CELL_PAD_CTRL_RIGHT) ? 255 : 128);
-    hs->analog_ly = (u8)((btns & CELL_PAD_CTRL_UP) ? 0 :
-                         (btns & CELL_PAD_CTRL_DOWN) ? 255 : 128);
-    hs->analog_rx = hs->analog_ry = 128;
-    hs->trigger_l2 = (u8)((btns & CELL_PAD_CTRL_L2) ? 255 : 0);
-    hs->trigger_r2 = (u8)((btns & CELL_PAD_CTRL_R2) ? 255 : 0);
-
-    { static int said = 0;
-      if (!said && btns) { said = 1;
-          printf("[cellPad] keyboard fallback active on port 0 (no controller)\n");
-          fflush(stdout); } }
-}
-#endif /* _WIN32 */
-
+ * The same fallback, fed by the Metal backend's key monitor rather than a
+ * poll of the system keyboard, so it needs no Input Monitoring permission,
+ * and with a key table of its own: the arrows are the left stick, T F G H
+ * the d-pad, I J K L the right stick, Space a second cross. */
 #if defined(__APPLE__)
 /* Keys come from the Metal backend's NSEvent monitor (rsx_metal_backend.m),
  * which only sees events while the game window is key, so typing elsewhere
@@ -898,6 +1045,7 @@ static void pad_poll_keyboard(void)
 extern int rsx_metal_backend_key_down(unsigned keycode) __attribute__((weak));
 extern int rsx_metal_backend_window_focused(void) __attribute__((weak));
 
+#if PAD_KEYBOARD_METAL
 static void pad_poll_keyboard(void)
 {
     static int off = -1;
@@ -953,6 +1101,7 @@ static void pad_poll_keyboard(void)
           printf("[cellPad] keyboard fallback active on port 0 (no SDL2 pad)\n");
           fflush(stdout); } }
 }
+#endif /* PAD_KEYBOARD_METAL */
 #endif /* __APPLE__ */
 
 /* ---------------------------------------------------------------------------
@@ -1212,9 +1361,7 @@ static void pad_poll_sweep(void)
         pad_poll_host_input();
         return;
     }
-#if defined(_WIN32) || defined(__APPLE__)
     if (!s_host_state[0].connected) pad_poll_keyboard();
-#endif
 }
 
 /* ---------------------------------------------------------------------------
@@ -1299,8 +1446,15 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
     if (!s_pad_initialized)
         return CELL_PAD_ERROR_NOT_OPENED;
 
-    if (port_no >= s_max_connect || !data_guest)
+    /* libio (FW 4.93) cellPadGetData: port_no > 126 (unsigned) or data == NULL
+     * is INVALID_PARAMETER; a port whose connection byte is not set is
+     * NO_DEVICE. libio has no comparison with max_connect, the byte is simply
+     * never set for a port the connect handler refused, and a port at or past
+     * max_connect is such a port. RPCS3 cellPad.cpp agrees. */
+    if (port_no >= CELL_MAX_PADS || !data_guest)
         return CELL_PAD_ERROR_INVALID_PARAMETER;
+    if (port_no >= s_max_connect)
+        return CELL_PAD_ERROR_NO_DEVICE;
 
     /* Build in a local host struct, then copy to guest memory big-endian. */
     CellPadData _d; CellPadData* data = &_d;
@@ -1973,8 +2127,12 @@ s32 cellPadClearBuf(u32 port_no)
     if (!s_pad_initialized)
         return CELL_PAD_ERROR_NOT_OPENED;
 
-    if (port_no >= CELL_PAD_MAX_PORT_NUM)
+    /* libio (FW 4.93) cellPadClearBuf: port_no > 126 -> INVALID_PARAMETER, a
+     * port that is not connected -> NO_DEVICE, as for cellPadGetData. */
+    if (port_no >= CELL_MAX_PADS)
         return CELL_PAD_ERROR_INVALID_PARAMETER;
+    if (port_no >= s_max_connect)
+        return CELL_PAD_ERROR_NO_DEVICE;
 
     /* Nothing to clear in our implementation -- state is polled fresh */
     return CELL_OK;

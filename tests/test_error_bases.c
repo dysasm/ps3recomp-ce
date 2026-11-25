@@ -60,6 +60,7 @@
 #include "../libs/network/sceNpSns.h"
 #include "../libs/network/sceNpTus.h"
 #include "../libs/network/sceNpUtil.h"
+#include "../libs/input/cellPad.h"
 
 static int fails;
 #define EXPECT(name, value) do { if ((uint32_t)(name) != (uint32_t)(value)) { \
@@ -170,6 +171,8 @@ int main(void)
     EXPECT(CELL_SYNC_ERROR_ALIGN,                     0x80410110u);
     EXPECT(CELL_SYNC_ERROR_NULL_POINTER,              0x80410111u);
     EXPECT(CELL_SYNC_ERROR_STAT,                      0x8041010Fu);
+    EXPECT(CELL_PAD_ERROR_NO_DEVICE,         0x80121107u);   /* 0x80121105 is RESOURCE_ALLOCATION_FAILED */
+    EXPECT(CELL_MAX_PADS,                    127u);
     if (fails) return 1;
     puts("PASS: all verified PS3 module error bases match console/RPCS3");
     return 0;
