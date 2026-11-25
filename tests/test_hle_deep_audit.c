@@ -24,8 +24,15 @@
 #include "cellMouse.h"
 #include "cellVideoOut.h"
 #include "cellSync.h"
+#include "cellSync2.h"
+#include "cellDaisy.h"
+#include "cellSpursJq.h"
+#include "cellL10n.h"
+#include "cellUserInfo.h"
 #include "cellPamf.h"
 #include "cellSail.h"
+#include "spu/spu_workload.h"
+#include "spu/spu_interp.h"
 
 /* Minimal guest memory arena and runtime stubs for standalone compilation. */
 static uint8_t s_guest_mem[0x10000];
@@ -53,6 +60,22 @@ void sail_movie_fps(const void* m, unsigned* num, unsigned* den) {
 long long sail_movie_duration_us(const void* m) { return m ? s_mock_dur_us : 0; }
 int sail_movie_video_at(void* m, long long t_us, const unsigned char** nv12) { (void)m; (void)t_us; (void)nv12; return -1; }
 const float* sail_movie_audio(const void* m, unsigned* frames) { (void)m; if (frames) *frames = 0; return NULL; }
+static u32 s_sysutil_cb_opd = 0;
+static u64 s_sysutil_cb_args[8];
+s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8]) {
+    s_sysutil_cb_opd = opd;
+    if (args) memcpy(s_sysutil_cb_args, args, sizeof(s_sysutil_cb_args));
+    return 0;
+}
+uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa) {
+    (void)ctx; (void)start_lsa; (void)stop_lsa; return 0;
+}
+int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id, uint32_t job_ea, uint32_t job_desc_size) {
+    (void)entry; (void)image_id; (void)job_ea; (void)job_desc_size; return 0;
+}
+int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size, uint32_t job_ea, uint32_t job_desc_size) {
+    (void)image; (void)image_size; (void)job_ea; (void)job_desc_size; return 0;
+}
 
 static int fails = 0;
 #define CHECK(cond, msg) do { \
@@ -592,6 +615,257 @@ static void test_pamf_audit(void)
           "CellPamfAvcInfo horizontalSize/verticalSize written big-endian");
 }
 
+static void test_sync2_daisy_userinfo_audit(void)
+{
+    /* 1. cellSync2: error base 0x80410C00, guest EAs, BE attributes, zero host pointers in guest mem. */
+    const u32 mattr_ea = 0x3400;
+    const u32 mtx_ea   = 0x3480;
+    const u32 cattr_ea = 0x3500;
+    const u32 cnd_ea   = 0x3580;
+    const u32 sattr_ea = 0x3600;
+    const u32 sem_ea   = 0x3680;
+    const u32 sval_ea  = 0x3984;
+    const u32 qattr_ea = 0x3700;
+    const u32 q_ea     = 0x3780;
+    const u32 qbuf_ea  = 0x3880;
+    const u32 qin_ea   = 0x3900;
+    const u32 qout_ea  = 0x3940;
+    const u32 qsz_ea   = 0x3980;
+
+    CHECK(sizeof(CellSync2MutexAttribute) == 128 &&
+          sizeof(CellSync2CondAttribute) == 128 &&
+          sizeof(CellSync2SemaphoreAttribute) == 128 &&
+          sizeof(CellSync2QueueAttribute) == 128,
+          "all 4 CellSync2*Attribute structs are 128 bytes");
+
+    CHECK((u32)cellSync2MutexAttributeInitialize(NULL) == 0x80410C11u,
+          "cellSync2MutexAttributeInitialize(NULL) == 0x80410C11");
+    CHECK(cellSync2MutexAttributeInitialize((CellSync2MutexAttribute*)(uintptr_t)mattr_ea) == CELL_OK,
+          "cellSync2MutexAttributeInitialize succeeds");
+    CHECK(vm_read16(mattr_ea + 4) == 0x010Fu && vm_read16(mattr_ea + 6) == 15,
+          "CellSync2MutexAttribute writes BE threadTypes=0x010F and maxWaiters=15");
+    CHECK(cellSync2MutexInit((CellSync2Mutex*)(uintptr_t)mtx_ea,
+                             (const CellSync2MutexAttribute*)(uintptr_t)mattr_ea) == CELL_OK,
+          "cellSync2MutexInit succeeds");
+    CHECK(cellSync2MutexTryLock((CellSync2Mutex*)(uintptr_t)mtx_ea) == CELL_OK,
+          "cellSync2MutexTryLock succeeds");
+    CHECK(cellSync2MutexUnlock((CellSync2Mutex*)(uintptr_t)mtx_ea) == CELL_OK,
+          "cellSync2MutexUnlock succeeds");
+
+    CHECK(cellSync2CondAttributeInitialize((CellSync2CondAttribute*)(uintptr_t)cattr_ea) == CELL_OK,
+          "cellSync2CondAttributeInitialize succeeds");
+    CHECK(vm_read16(cattr_ea + 4) == 15, "CellSync2CondAttribute writes BE maxWaiters=15");
+    CHECK(cellSync2CondInit((CellSync2Cond*)(uintptr_t)cnd_ea,
+                            (CellSync2Mutex*)(uintptr_t)mtx_ea,
+                            (const CellSync2CondAttribute*)(uintptr_t)cattr_ea) == CELL_OK,
+          "cellSync2CondInit succeeds");
+    CHECK(cellSync2CondSignal((CellSync2Cond*)(uintptr_t)cnd_ea) == CELL_OK,
+          "cellSync2CondSignal succeeds");
+
+    CHECK(cellSync2SemaphoreAttributeInitialize((CellSync2SemaphoreAttribute*)(uintptr_t)sattr_ea) == CELL_OK,
+          "cellSync2SemaphoreAttributeInitialize succeeds");
+    CHECK(vm_read16(sattr_ea + 6) == 1, "CellSync2SemaphoreAttribute writes BE maxWaiters=1");
+    CHECK(cellSync2SemaphoreInit((CellSync2Semaphore*)(uintptr_t)sem_ea, 2,
+                                 (const CellSync2SemaphoreAttribute*)(uintptr_t)sattr_ea) == CELL_OK,
+          "cellSync2SemaphoreInit(2) succeeds");
+    CHECK(cellSync2SemaphoreTryAcquire((CellSync2Semaphore*)(uintptr_t)sem_ea, 1) == CELL_OK,
+          "cellSync2SemaphoreTryAcquire(1) succeeds");
+    CHECK(cellSync2SemaphoreGetValue((const CellSync2Semaphore*)(uintptr_t)sem_ea,
+                                     (s32*)(uintptr_t)sval_ea) == CELL_OK,
+          "cellSync2SemaphoreGetValue succeeds");
+    CHECK((s32)vm_read32(sval_ea) == 1, "cellSync2SemaphoreGetValue writes BE 1");
+    CHECK(cellSync2SemaphoreRelease((CellSync2Semaphore*)(uintptr_t)sem_ea, 1) == CELL_OK,
+          "cellSync2SemaphoreRelease(1) succeeds");
+
+    CHECK(cellSync2QueueAttributeInitialize((CellSync2QueueAttribute*)(uintptr_t)qattr_ea) == CELL_OK,
+          "cellSync2QueueAttributeInitialize succeeds");
+    CHECK(vm_read32(qattr_ea + 8) == 16 && vm_read32(qattr_ea + 12) == 1024,
+          "CellSync2QueueAttribute writes BE elementSize=16, depth=1024");
+    vm_write32(qattr_ea + 12, 4); /* depth = 4 */
+    CHECK(cellSync2QueueInit((CellSync2Queue*)(uintptr_t)q_ea, (void*)(uintptr_t)qbuf_ea,
+                             16, 4, (const CellSync2QueueAttribute*)(uintptr_t)qattr_ea) == CELL_OK,
+          "cellSync2QueueInit succeeds");
+    vm_write32(qin_ea, 0xCAFEBABEu);
+    CHECK(cellSync2QueueTryPush((CellSync2Queue*)(uintptr_t)q_ea, (const void*)(uintptr_t)qin_ea) == CELL_OK,
+          "cellSync2QueueTryPush succeeds");
+    CHECK(cellSync2QueueSize((const CellSync2Queue*)(uintptr_t)q_ea, (u32*)(uintptr_t)qsz_ea) == CELL_OK,
+          "cellSync2QueueSize succeeds");
+    CHECK(vm_read32(qsz_ea) == 1, "cellSync2QueueSize writes BE 1");
+    CHECK(cellSync2QueueTryPop((CellSync2Queue*)(uintptr_t)q_ea, (void*)(uintptr_t)qout_ea) == CELL_OK,
+          "cellSync2QueueTryPop succeeds");
+    CHECK(vm_read32(qout_ea) == 0xCAFEBABEu, "cellSync2QueueTryPop roundtrips payload");
+
+    /* 2. cellDaisy: no double-GUEST_PTR crash, BE slot handles across slots 0 & 1. */
+    const u32 dattr_ea = 0x3A00;
+    const u32 p0_ea    = 0x3A40;
+    const u32 p1_ea    = 0x3A44;
+    const u32 din_ea   = 0x3A60;
+    const u32 dout_ea  = 0x3A80;
+    const u32 dcnt_ea  = 0x3AA0;
+    const u32 dfree_ea = 0x3AA4;
+    CHECK(cellDaisyPipeAttributeInitialize((CellDaisyPipeAttribute*)(uintptr_t)dattr_ea,
+                                           CELL_DAISY_DIRECTION_PPU_TO_SPU, 16, 4) == CELL_OK,
+          "cellDaisyPipeAttributeInitialize succeeds");
+    CHECK(vm_read32(dattr_ea + 0) == CELL_DAISY_DIRECTION_PPU_TO_SPU &&
+          vm_read32(dattr_ea + 4) == 16 && vm_read32(dattr_ea + 8) == 4,
+          "CellDaisyPipeAttribute writes BE direction, entrySize=16, depth=4");
+    CHECK(cellDaisyCreatePipe(NULL, (CellDaisyPipe*)(uintptr_t)p0_ea,
+                              (const CellDaisyPipeAttribute*)(uintptr_t)dattr_ea, NULL, 0) == CELL_OK,
+          "cellDaisyCreatePipe slot 0 succeeds");
+    CHECK(cellDaisyCreatePipe(NULL, (CellDaisyPipe*)(uintptr_t)p1_ea,
+                              (const CellDaisyPipeAttribute*)(uintptr_t)dattr_ea, NULL, 0) == CELL_OK,
+          "cellDaisyCreatePipe slot 1 succeeds");
+    CHECK(vm_read32(p1_ea) == 1u, "cellDaisyCreatePipe writes BE slot 1");
+    vm_write32(din_ea, 0xDEADC0DEu);
+    CHECK(cellDaisyPipePush((CellDaisyPipe*)(uintptr_t)p1_ea, (const void*)(uintptr_t)din_ea) == CELL_OK,
+          "cellDaisyPipePush on slot 1 succeeds");
+    CHECK(cellDaisyPipeGetCount((CellDaisyPipe*)(uintptr_t)p1_ea, (u32*)(uintptr_t)dcnt_ea) == CELL_OK &&
+          vm_read32(dcnt_ea) == 1u, "cellDaisyPipeGetCount writes BE 1");
+    CHECK(cellDaisyPipeGetFreeCount((CellDaisyPipe*)(uintptr_t)p1_ea, (u32*)(uintptr_t)dfree_ea) == CELL_OK &&
+          vm_read32(dfree_ea) == 3u, "cellDaisyPipeGetFreeCount writes BE 3");
+    CHECK(cellDaisyPipePop((CellDaisyPipe*)(uintptr_t)p1_ea, (void*)(uintptr_t)dout_ea) == CELL_OK &&
+          vm_read32(dout_ea) == 0xDEADC0DEu, "cellDaisyPipePop roundtrips payload");
+    CHECK(cellDaisyDestroyPipe((CellDaisyPipe*)(uintptr_t)p0_ea) == CELL_OK, "DestroyPipe slot 0");
+    CHECK(cellDaisyDestroyPipe((CellDaisyPipe*)(uintptr_t)p1_ea) == CELL_OK, "DestroyPipe slot 1");
+
+    /* 3. cellUserInfo: SelectUser_ListSet queues guest OPD via sysutil instead of calling host ptr. */
+    s_sysutil_cb_opd = 0;
+    memset(s_sysutil_cb_args, 0, sizeof(s_sysutil_cb_args));
+    CHECK(cellUserInfoSelectUser_ListSet(0, NULL,
+                                         (CellUserInfoFinishCallback)(uintptr_t)0x00709990u,
+                                         (void*)(uintptr_t)0x12345678u) == CELL_OK,
+          "cellUserInfoSelectUser_ListSet succeeds without crashing host");
+    CHECK(s_sysutil_cb_opd == 0x00709990u &&
+          s_sysutil_cb_args[0] == 0 &&
+          s_sysutil_cb_args[1] == CELL_USERINFO_DEFAULT_USER_ID &&
+          s_sysutil_cb_args[2] == 0x12345678u,
+          "cellUserInfoSelectUser_ListSet queued guest OPD + args via sysutil");
+}
+
+static void test_l10n_spursjq_audit(void)
+{
+    /* 1. cellL10n: UTF-8/16/32/UCS-2 string & single-char converters against BE guest memory. */
+    const u32 src_ea   = 0x3C00;
+    const u32 slen_ea  = 0x3C40;
+    const u32 dst_ea   = 0x3C80;
+    const u32 dlen_ea  = 0x3CC0;
+    const u32 tmp_ea   = 0x3D00;
+    const u32 tlen_ea  = 0x3D40;
+
+    /* "A\xE3\x81\x82" = 'A' (U+0041) + hiragana A (U+3042) */
+    s_guest_mem[src_ea + 0] = 'A';
+    s_guest_mem[src_ea + 1] = 0xE3;
+    s_guest_mem[src_ea + 2] = 0x81;
+    s_guest_mem[src_ea + 3] = 0x82;
+
+    /* dst == NULL size query */
+    vm_write32(slen_ea, 4);
+    vm_write32(dlen_ea, 0);
+    CHECK(UTF8stoUTF16s((const u8*)(uintptr_t)src_ea, (u32*)(uintptr_t)slen_ea,
+                        NULL, (u32*)(uintptr_t)dlen_ea) == CELL_L10N_CONVERSION_OK,
+          "UTF8stoUTF16s size query (dst==NULL) returns ConversionOK (0)");
+    CHECK(vm_read32(slen_ea) == 4 && vm_read32(dlen_ea) == 2,
+          "UTF8stoUTF16s size query writes BE src_len=4, dst_len=2");
+
+    /* Full UTF-8 -> UTF-16BE conversion (no extra NUL past converted units) */
+    memset(s_guest_mem + dst_ea, 0xAA, 16);
+    vm_write32(slen_ea, 4);
+    vm_write32(dlen_ea, 8);
+    CHECK(UTF8stoUTF16s((const u8*)(uintptr_t)src_ea, (u32*)(uintptr_t)slen_ea,
+                        (u16*)(uintptr_t)dst_ea, (u32*)(uintptr_t)dlen_ea) == CELL_L10N_CONVERSION_OK,
+          "UTF8stoUTF16s convert returns ConversionOK");
+    CHECK(vm_read16(dst_ea + 0) == 0x0041u && vm_read16(dst_ea + 2) == 0x3042u,
+          "UTF8stoUTF16s writes BE 0041 3042");
+    CHECK(vm_read16(dst_ea + 4) == 0xAAAAu, "UTF8stoUTF16s leaves bytes past converted units untouched");
+
+    /* Buffer too small -> DSTExhausted == 2 */
+    vm_write32(slen_ea, 4);
+    vm_write32(dlen_ea, 1);
+    CHECK(UTF8stoUTF16s((const u8*)(uintptr_t)src_ea, (u32*)(uintptr_t)slen_ea,
+                        (u16*)(uintptr_t)dst_ea, (u32*)(uintptr_t)dlen_ea) == CELL_L10N_DST_EXHAUSTED,
+          "UTF8stoUTF16s short dst returns DSTExhausted (2)");
+
+    /* UTF-8 -> UTF-32BE -> UTF-8 roundtrip */
+    vm_write32(slen_ea, 4);
+    vm_write32(dlen_ea, 8);
+    CHECK(UTF8stoUTF32s((const u8*)(uintptr_t)src_ea, (u32*)(uintptr_t)slen_ea,
+                        (u32*)(uintptr_t)dst_ea, (u32*)(uintptr_t)dlen_ea) == CELL_L10N_CONVERSION_OK,
+          "UTF8stoUTF32s succeeds");
+    CHECK(vm_read32(dst_ea + 0) == 0x00000041u && vm_read32(dst_ea + 4) == 0x00003042u,
+          "UTF8stoUTF32s writes BE 00000041 00003042");
+    vm_write32(dlen_ea, 2);
+    vm_write32(tlen_ea, 16);
+    CHECK(UTF32stoUTF8s((const u32*)(uintptr_t)dst_ea, (u32*)(uintptr_t)dlen_ea,
+                        (u8*)(uintptr_t)tmp_ea, (u32*)(uintptr_t)tlen_ea) == CELL_L10N_CONVERSION_OK,
+          "UTF32stoUTF8s succeeds");
+    CHECK(vm_read32(tlen_ea) == 4 && memcmp(s_guest_mem + tmp_ea, s_guest_mem + src_ea, 4) == 0,
+          "UTF32stoUTF8s roundtrips exact UTF-8 bytes");
+
+    /* Single-character converters (live RPCS3 libl10n.sprx ABI) */
+    CHECK(UTF8toUTF16((const u8*)(uintptr_t)(src_ea + 1),
+                      (u16*)(uintptr_t)dst_ea, (u32*)(uintptr_t)dlen_ea) == 3,
+          "UTF8toUTF16(U+3042) returns 3 UTF-8 bytes consumed");
+    CHECK(vm_read16(dst_ea) == 0x3042u && vm_read32(dlen_ea) == 1u,
+          "UTF8toUTF16 writes BE 0x3042 and BE len=1");
+    CHECK(UTF16toUTF8((const u16*)(uintptr_t)dst_ea,
+                      (u8*)(uintptr_t)tmp_ea, (u32*)(uintptr_t)tlen_ea) == 1,
+          "UTF16toUTF8(U+3042) returns 1 UTF-16 unit consumed");
+    CHECK(vm_read32(tlen_ea) == 3u &&
+          s_guest_mem[tmp_ea] == 0xE3 && s_guest_mem[tmp_ea + 1] == 0x81 && s_guest_mem[tmp_ea + 2] == 0x82,
+          "UTF16toUTF8 writes E3 81 82 and BE len=3");
+    CHECK(UTF8toUCS2((const u8*)(uintptr_t)(src_ea + 1), (u16*)(uintptr_t)dst_ea) == 3 &&
+          vm_read16(dst_ea) == 0x3042u, "UTF8toUCS2 returns 3 and writes BE 0x3042");
+    memset(s_guest_mem + tmp_ea, 0, 8);
+    CHECK(UCS2toUTF8(0x3042u, (u8*)(uintptr_t)tmp_ea) == 3 &&
+          s_guest_mem[tmp_ea] == 0xE3 && s_guest_mem[tmp_ea + 1] == 0x81 && s_guest_mem[tmp_ea + 2] == 0x82,
+          "UCS2toUTF8(0x3042) returns 3 and writes E3 81 82");
+    CHECK(UTF8Len((const u8*)(uintptr_t)(src_ea + 1)) == 3, "UTF8Len(guest EA) == 3");
+    CHECK(UTF16Len((const u16*)(uintptr_t)dst_ea) == 1, "UTF16Len(guest EA) == 1");
+
+    /* 2. cellSpursJq: real error codes 0x80410Axx, BE attr & slot handles across slots 0 & 1. */
+    const u32 jqattr_ea = 0x3E00;
+    const u32 jq0_ea    = 0x3E40;
+    const u32 jq1_ea    = 0x3E80;
+    const u32 port1_ea  = 0x3F00; /* 128-byte aligned */
+    const u32 jid_ea    = 0x3F80;
+    const u32 jcnt_ea   = 0x3F84;
+
+    CHECK((u32)cellSpursJobQueueAttributeInitialize(NULL) == 0x80410A11u,
+          "cellSpursJobQueueAttributeInitialize(NULL) == 0x80410A11");
+    CHECK(cellSpursJobQueueAttributeInitialize((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea) == CELL_OK,
+          "cellSpursJobQueueAttributeInitialize succeeds");
+    CHECK(vm_read32(jqattr_ea + 0) == 64 && vm_read32(jqattr_ea + 4) == 1,
+          "CellSpursJobQueueAttribute writes BE maxJobs=64, maxGrab=1");
+    CHECK((u32)cellSpursJobQueueAttributeSetMaxGrab((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, 0) == 0x80410A02u,
+          "cellSpursJobQueueAttributeSetMaxGrab(0) == 0x80410A02");
+    CHECK(cellSpursJobQueueAttributeSetMaxGrab((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, 4) == CELL_OK &&
+          vm_read32(jqattr_ea + 4) == 4, "SetMaxGrab(4) writes BE 4");
+    CHECK((u32)cellSpursJobQueuePort2Create(NULL, NULL) == 0x80410A11u,
+          "cellSpursJobQueuePort2Create(NULL,NULL) == 0x80410A11");
+
+    CHECK(cellSpursCreateJobQueue(NULL, (CellSpursJobQueue*)(uintptr_t)jq0_ea,
+                                  (const CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, NULL, 0) == CELL_OK,
+          "CreateJobQueue slot 0 succeeds");
+    CHECK(cellSpursCreateJobQueue(NULL, (CellSpursJobQueue*)(uintptr_t)jq1_ea,
+                                  (const CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, NULL, 0) == CELL_OK,
+          "CreateJobQueue slot 1 succeeds");
+    CHECK(vm_read32(jq1_ea) == 1u, "CreateJobQueue stores BE slot 1 (consistent with _cellSpursCreateJobQueue)");
+    CHECK(cellSpursJobQueuePort2Create((CellSpursJobQueuePort*)(uintptr_t)port1_ea,
+                                       (CellSpursJobQueue*)(uintptr_t)jq1_ea) == CELL_OK &&
+          vm_read32(port1_ea) == 1u, "Port2Create copies BE slot 1");
+    CHECK(cellSpursJobQueuePort2PushSync((CellSpursJobQueuePort*)(uintptr_t)port1_ea,
+                                         NULL, 0, 0, (CellSpursJobId*)(uintptr_t)jid_ea) == CELL_OK,
+          "Port2PushSync on slot 1 succeeds");
+    u32 jid = vm_read32(jid_ea);
+    CHECK(jid == 1u, "Port2PushSync writes BE jobId == 1");
+    CHECK(cellSpursJobQueueWait((CellSpursJobQueue*)(uintptr_t)jq1_ea, jid) == CELL_OK,
+          "JobQueueWait on slot 1 succeeds");
+    CHECK(cellSpursJobQueueGetCount((CellSpursJobQueue*)(uintptr_t)jq1_ea, (u32*)(uintptr_t)jcnt_ea) == CELL_OK &&
+          vm_read32(jcnt_ea) == 0u, "JobQueueGetCount writes BE 0");
+    CHECK(cellSpursDestroyJobQueue((CellSpursJobQueue*)(uintptr_t)jq0_ea) == CELL_OK, "DestroyJobQueue slot 0");
+    CHECK(cellSpursDestroyJobQueue((CellSpursJobQueue*)(uintptr_t)jq1_ea) == CELL_OK, "DestroyJobQueue slot 1");
+}
+
 int main(void)
 {
     test_audio_out_state();
@@ -604,10 +878,12 @@ int main(void)
     test_sync_barrier_rwm_audit();
     test_device_info_layouts_audit();
     test_pamf_audit();
+    test_sync2_daisy_userinfo_audit();
+    test_l10n_spursjq_audit();
     if (fails) {
         fprintf(stderr, "FAILED: %d check(s)\n", fails);
         return 1;
     }
-    puts("PASS: all post-boot HLE audit checks (audioOut, pad, kb, mouse, videoOut, sync, pamf, sail)");
+    puts("PASS: all post-boot HLE audit checks (audioOut, pad, kb, mouse, videoOut, sync, sync2, daisy, spursJq, l10n, userInfo, pamf, sail)");
     return 0;
 }
