@@ -691,6 +691,7 @@ _Static_assert(offsetof(CellSyncLFQueue, size_be) == 0x10 &&
 static inline u32 lfq_depth(const CellSyncLFQueue* q) { return ps3_bswap32(q->depth_be); }
 static inline u32 lfq_size(const CellSyncLFQueue* q)  { return ps3_bswap32(q->size_be); }
 static inline u32 lfq_buf(const CellSyncLFQueue* q)   { return (u32)ps3_bswap64(q->buffer_be); }
+static inline u32 lfq_direction(const CellSyncLFQueue* q) { return ps3_bswap32(q->direction_be); }
 
 s32 cellSyncLFQueueInitialize(CellSyncLFQueue* queue, void* buffer,
                                u32 size, u32 depth, u32 direction,
@@ -857,7 +858,7 @@ s32 cellSyncLFQueueGetDirection(const CellSyncLFQueue* queue, u32* dir)
     if (!queue || !dir)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    *dir = queue->direction_be;   /* already BE */
+    *dir = ps3_bswap32(lfq_direction(queue));            /* host dir -> BE out-param */
     return CELL_OK;
 }
 
@@ -868,7 +869,7 @@ s32 cellSyncLFQueueDepth(const CellSyncLFQueue* queue, u32* depth)
     if (!queue || !depth)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    *depth = queue->depth_be;     /* already BE */
+    *depth = ps3_bswap32(lfq_depth(queue));              /* host depth -> BE out-param */
     return CELL_OK;
 }
 
