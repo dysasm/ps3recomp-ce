@@ -405,11 +405,59 @@ Closed (2026-11-25, Round 2 — deep post-boot audit & 3-repo pipeline):
      tags (`1, 2, 3...`, matching RPCS3 & graphics adapter), and `UpdateAvSync`
      uses the 3-argument `(pSelf, tag, timeStamp)` ABI.
 
+**Round 3 (input, video-out, sync, and codec ABI audit, 2026-11-25).**
+Capturing in-menu (`port8_ingame.jsonl`, 794k calls) and Story Ch. 1
+(`port9_stage1.jsonl`, 368k calls) traces, running `hle_diff.py
+--no-default-volatile` against `rpcs3_gdb12_deep.jsonl`, and running a targeted
+local RPCS3 GDB capture with `Mouse: "Null"` and `Keyboard: "Null"`
+(`rpcs3_null_mouse_io.jsonl`, 52 calls) exposed a class of bugs previously
+masked by `DEFAULT_VOLATILE` plus static ABI bugs in `cellVideoOut`, `cellSync`,
+and `cellPamf`:
+
+- **Toolkit upgrade (`tools/hle_diff.py`):** Even for `DEFAULT_VOLATILE`
+  functions (input polls, timestamps), if both traces return CELL error codes
+  (`is_error(ra) and is_error(rb)`) that disagree (`ra != rb`), `hle_diff.py`
+  now reports the return-code divergence (tested in `test_hle_diff.py`
+  `test_volatile_error_mismatch`). On the pre-fix `port7_sail_fixed.jsonl`
+  trace this automatically catches `cellKbRead` (`0x80121205 vs 0x80121007`).
+- **Fixes verified (`port_audit_20261125_043352.jsonl` vs `rpcs3_gdb12_deep.jsonl`
+  and `rpcs3_null_mouse_io.jsonl`, 0 unresolved imports, 0 unclassified
+  host/value divergences):**
+  1. `CELL_ERROR_BASE_KB` / `CELL_KB_ERROR_*` (`include/ps3emu/error_codes.h`,
+     `libs/input/cellKb.h/.c`): fixed base `0x80121200` → `0x80121000` and
+     `CELL_KB_ERROR_NO_DEVICE` `| 0x05` (`0x80121205`) → `| 0x07` (`0x80121007`,
+     verified directly in RPCS3 GDB), and stopped zeroing guest `CellKbData` on
+     `NO_DEVICE` (RPCS3 `wr: []`).
+  2. `CELL_ERROR_BASE_MOUSE` / `CELL_MOUSE_ERROR_*` / 6-byte `CellMouseData`
+     (`include/ps3emu/error_codes.h`, `libs/input/cellMouse.h/.c`): fixed base
+     `0x80121300` → `0x80121200` and `CELL_MOUSE_ERROR_NO_DEVICE` `0x80121305` →
+     `0x80121207` (verified directly in RPCS3 Null-mouse GDB capture); stopped
+     zeroing guest buffers on `NO_DEVICE`; fixed `mouse_write_data()` writing 8
+     bytes instead of 6 (`sizeof(CellMouseData) == 6`; RPCS3 GDB proved bytes
+     `+6..+7` remain untouched); fixed `cellMouseGetDataList()` stride `8` → `6`;
+     and raised `CELL_MOUSE_MAX_MICE` `2` → `127` (PS3 `CELL_MAX_MICE`).
+  3. `CELL_ERROR_BASE_VIDEO` / `CELL_VIDEO_OUT_ERROR_*` & `cellVideoOutGetState`
+     (`include/ps3emu/error_codes.h`, `libs/video/cellVideoOut.h/.c`): fixed
+     base `0x8002B100` (`| 0x01..0x08`) → `0x8002B220` (`| 0x00..0x08`,
+     matching PS3 `sysutil_video.h`), and fixed secondary output state `0`
+     (`ENABLED`) → `1` (`DISABLED`).
+  4. `cellSyncLFQueue*` (`libs/sync/cellSync.c`): replaced recursive calls in
+     `cellSyncLFQueuePush`/`Pop` (which re-applied `GUEST_PTR` to already
+     host-translated pointers on contention) with retry loops, and fixed
+     `cellSyncLFQueueGetDirection`/`Depth`/`Size` to write big-endian guest
+     `u32` values (`ps3_bswap32`).
+  5. `cellPamf` (`libs/codec/cellPamf.c`): fixed missing `GUEST_PTR` in
+     `cellPamfStreamTypeToEsFilterId`, added `!reader->pamfAddr` NULL guards in
+     `GetPresentationStartTime`/`EndTime`/`GetMuxRateBound`/`get_stream_desc_raw`
+     /`GetNumberOfEp`/`GetEp`, and fixed big-endian guest writes in
+     `cellPamfReaderGetStreamInfo`.
+
 ## Status (2026-11-25)
 
-All pieces run end to end on a PhyreEngine title through the title screen:
-port trace (monotonic tids, 4-byte word-aligned written runs), RPCS3 GDB deep
-capture (`--max-per-site 12`, 6.5 min boot-to-title-screen), `check_capture.py`,
-`hle_diff.py` (`--rank first`, `--addr-map`, `--baseline`, `--coverage`,
-`--fail-on-new`), and C/Python regression tests (`test_hle_diff.py` 21/21,
-`test_error_bases.c`, `test_hle_deep_audit.c`).
+All pieces run end to end on a PhyreEngine title through the title screen
+and into Story Ch. 1: port trace (monotonic tids, 4-byte word-aligned written
+runs), RPCS3 GDB captures (`--max-per-site 12` boot-to-title-screen + targeted
+Null-mouse IO capture), `check_capture.py`, `hle_diff.py` (`--rank first`,
+`--addr-map`, `--baseline`, `--coverage`, `--fail-on-new`, volatile error-code
+mismatch checks), and C/Python regression tests (`test_hle_diff.py` 22/22,
+`test_error_bases.c`, `test_hle_deep_audit.c`, `test_gcm_io_alloc.c`).

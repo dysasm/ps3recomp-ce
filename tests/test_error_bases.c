@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include "ps3emu/error_codes.h"
 #include "../libs/spurs/cellSpurs.h"
+#include "../libs/input/cellKb.h"
+#include "../libs/input/cellMouse.h"
+#include "../libs/video/cellVideoOut.h"
 
 static int fails;
 #define EXPECT(name, value) do { if ((uint32_t)(name) != (uint32_t)(value)) { \
@@ -20,9 +23,17 @@ int main(void)
     EXPECT(CELL_SPURS_TASK_ERROR_NOENT,      0x80410906u);
     EXPECT(CELL_SPURS_TASK_ERROR_NULL_POINTER, 0x80410911u);
     EXPECT(CELL_AUDIO_ERROR_ALREADY_INIT,    0x80310701u);
+    EXPECT(CELL_KB_ERROR_FATAL,              0x80121001u);
+    EXPECT(CELL_KB_ERROR_NO_DEVICE,          0x80121007u);
     EXPECT(CELL_PAD_ERROR_FATAL,             0x80121101u);
     EXPECT(CELL_PAD_ERROR_NO_DEVICE,         0x80121107u);
+    EXPECT(CELL_MOUSE_ERROR_FATAL,           0x80121201u);
+    EXPECT(CELL_MOUSE_ERROR_NO_DEVICE,       0x80121207u);
+    EXPECT(CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED,       0x8002B220u);
+    EXPECT(CELL_VIDEO_OUT_ERROR_ILLEGAL_CONFIGURATION, 0x8002B221u);
+    EXPECT(CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER,     0x8002B222u);
+    EXPECT(CELL_VIDEO_OUT_ERROR_UNSUPPORTED_VIDEO_OUT, 0x8002B225u);
     if (fails) return 1;
-    puts("PASS: GCM, SPURS core and task, audio and pad error bases");
+    puts("PASS: GCM, SPURS core/task, audio, kb, pad, mouse, and videoOut error bases");
     return 0;
 }

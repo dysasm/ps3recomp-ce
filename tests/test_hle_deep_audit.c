@@ -20,6 +20,11 @@
 #include "ppu/ppu_memory.h"
 #include "cellAvconfExt.h"
 #include "cellPad.h"
+#include "cellKb.h"
+#include "cellMouse.h"
+#include "cellVideoOut.h"
+#include "cellSync.h"
+#include "cellPamf.h"
 #include "cellSail.h"
 
 /* Minimal guest memory arena and runtime stubs for standalone compilation. */
@@ -27,12 +32,12 @@ static uint8_t s_guest_mem[0x10000];
 uint8_t* vm_base = s_guest_mem;
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+int  spu_coh_is_reserved(uint32_t ea) { (void)ea; return 0; }
 void spu_coh_notify_write(uint32_t ea) { (void)ea; }
 unsigned cellGcm_flip_request_count(void) { return 0; }
 void (*g_ps3_guest_caller)(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) = NULL;
 int cellfs_translate_path(const char* ps3_path, char* out, size_t cap) { (void)ps3_path; (void)out; (void)cap; return -1; }
 uint64_t ps3_ms_now(void) { return 0; }
-int ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(void*)) { (void)nid; (void)name; (void)fn; return 0; }
 static int s_mock_movie_open = 0;
 static int s_mock_w = 1280, s_mock_h = 720;
 static unsigned s_mock_fps_num = 30000, s_mock_fps_den = 1001;
@@ -46,10 +51,6 @@ void sail_movie_fps(const void* m, unsigned* num, unsigned* den) {
     if (den) *den = m ? s_mock_fps_den : 0;
 }
 long long sail_movie_duration_us(const void* m) { return m ? s_mock_dur_us : 0; }
-uint32_t g_ww_lo = 0, g_ww_hi = 0;
-void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
-int g_resv_store_active = 0;
-void ppu_resv_break_store(uint64_t ea) { (void)ea; }
 int sail_movie_video_at(void* m, long long t_us, const unsigned char** nv12) { (void)m; (void)t_us; (void)nv12; return -1; }
 const float* sail_movie_audio(const void* m, unsigned* frames) { (void)m; if (frames) *frames = 0; return NULL; }
 
@@ -305,16 +306,195 @@ static void test_sail_playback_audit(void)
     g_ps3_guest_caller = NULL;
 }
 
+static void test_kb_mouse_audit(void)
+{
+    /* 1. cellKb: real PS3 base 0x80121000, NO_DEVICE == 0x80121007, buffer untouched. */
+    CHECK((u32)CELL_KB_ERROR_NO_DEVICE == 0x80121007u, "CELL_KB_ERROR_NO_DEVICE == 0x80121007");
+    CHECK(cellKbInit(7) == CELL_OK, "cellKbInit(7) succeeds");
+    const u32 kb_ea = 0x2000;
+    memset(s_guest_mem + kb_ea, 0xA5, 32);
+    s32 krc = cellKbRead(1, (CellKbData*)(uintptr_t)kb_ea);
+    CHECK((u32)krc == 0x80121007u, "cellKbRead(disconnected) == 0x80121007");
+    CHECK(vm_read32(kb_ea) == 0xA5A5A5A5u && vm_read32(kb_ea + 8) == 0xA5A5A5A5u,
+          "cellKbRead(disconnected) leaves guest buffer untouched");
+    CHECK(cellKbEnd() == CELL_OK, "cellKbEnd succeeds");
+
+    /* 2. cellMouse: MAX_MICE == 127, NO_DEVICE == 0x80121207, 6-byte CellMouseData layout. */
+    CHECK((u32)CELL_MOUSE_ERROR_NO_DEVICE == 0x80121207u, "CELL_MOUSE_ERROR_NO_DEVICE == 0x80121207");
+    CHECK(CELL_MOUSE_MAX_MICE == 127, "CELL_MOUSE_MAX_MICE == 127");
+    CHECK(cellMouseInit(7) == CELL_OK, "cellMouseInit(7) succeeds");
+
+    const u32 ms_ea = 0x2100;
+    memset(s_guest_mem + ms_ea, 0x5A, 16);
+    s32 mrc = cellMouseGetData(0, (CellMouseData*)(uintptr_t)ms_ea);
+    CHECK((u32)mrc == 0x80121207u, "cellMouseGetData(disconnected) == 0x80121207");
+    CHECK(vm_read32(ms_ea) == 0x5A5A5A5Au && vm_read32(ms_ea + 4) == 0x5A5A5A5Au,
+          "cellMouseGetData(disconnected) leaves guest buffer untouched");
+
+    /* Connected mouse: writes exact 6 bytes (+0..+5), leaving +6..+7 (0x52, 0x24) untouched. */
+    cellMouse_moveEvent(0, 10, -5);
+    cellMouse_buttonEvent(0, CELL_MOUSE_BUTTON_1, 1);
+    cellMouse_wheelEvent(0, 2);
+    vm_write8(ms_ea + 6, 0x52);
+    vm_write8(ms_ea + 7, 0x24);
+    CHECK(cellMouseGetData(0, (CellMouseData*)(uintptr_t)ms_ea) == CELL_OK,
+          "cellMouseGetData(connected) returns CELL_OK");
+    CHECK(vm_read8(ms_ea + 0) == 1, "CellMouseData.update == 1");
+    CHECK(vm_read8(ms_ea + 1) == CELL_MOUSE_BUTTON_1, "CellMouseData.buttons == BUTTON_1");
+    CHECK((s8)vm_read8(ms_ea + 2) == 10, "CellMouseData.x_axis == 10");
+    CHECK((s8)vm_read8(ms_ea + 3) == -5, "CellMouseData.y_axis == -5");
+    CHECK((s8)vm_read8(ms_ea + 4) == 2, "CellMouseData.wheel == 2");
+    CHECK(vm_read8(ms_ea + 5) == 0, "CellMouseData.tilt == 0");
+    CHECK(vm_read8(ms_ea + 6) == 0x52 && vm_read8(ms_ea + 7) == 0x24,
+          "cellMouseGetData does NOT overwrite bytes +6..+7 past sizeof(CellMouseData)==6");
+
+    /* Disconnected GetDataList leaves guest buffer untouched. */
+    const u32 list_ea = 0x2140;
+    vm_write32(list_ea, 0xDEADBEEFu);
+    CHECK((u32)cellMouseGetDataList(1, (CellMouseDataList*)(uintptr_t)list_ea) == 0x80121207u,
+          "cellMouseGetDataList(disconnected) == 0x80121207");
+    CHECK(vm_read32(list_ea) == 0xDEADBEEFu,
+          "cellMouseGetDataList(disconnected) leaves guest buffer untouched");
+
+    /* Connected GetDataList packs entries at stride 6. */
+    memset(s_guest_mem + list_ea, 0xEE, 64);
+    cellMouse_moveEvent(0, 3, 4);
+    CHECK(cellMouseGetDataList(0, (CellMouseDataList*)(uintptr_t)list_ea) == CELL_OK,
+          "cellMouseGetDataList(connected) returns CELL_OK");
+    CHECK(vm_read32(list_ea) == 1, "CellMouseDataList.list_num == 1");
+    CHECK((s8)vm_read8(list_ea + 4 + 2) == 3 && (s8)vm_read8(list_ea + 4 + 3) == 4,
+          "CellMouseDataList.list[0] written at +4");
+    CHECK(vm_read8(list_ea + 4 + 6) == 0xEE,
+          "CellMouseDataList stride 6 leaves byte +10 untouched");
+    CHECK(cellMouseEnd() == CELL_OK, "cellMouseEnd succeeds");
+}
+
+static void test_video_out_audit(void)
+{
+    CHECK((u32)CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED == 0x8002B220u,
+          "CELL_VIDEO_OUT_ERROR_NOT_IMPLEMENTED == 0x8002B220");
+    CHECK((u32)CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER == 0x8002B222u,
+          "CELL_VIDEO_OUT_ERROR_ILLEGAL_PARAMETER == 0x8002B222");
+    CHECK((u32)cellVideoOutGetState(CELL_VIDEO_OUT_PRIMARY, 0, NULL) == 0x8002B222u,
+          "cellVideoOutGetState(NULL) == 0x8002B222");
+
+    const u32 st_ea = 0x2200;
+    CHECK(cellVideoOutGetState(CELL_VIDEO_OUT_PRIMARY, 0, (CellVideoOutState*)(uintptr_t)st_ea) == CELL_OK,
+          "cellVideoOutGetState(PRIMARY) succeeds");
+    CHECK(vm_read8(st_ea + 0) == 0, "PRIMARY state == ENABLED (0)");
+    CHECK(cellVideoOutGetState(CELL_VIDEO_OUT_SECONDARY, 0, (CellVideoOutState*)(uintptr_t)st_ea) == CELL_OK,
+          "cellVideoOutGetState(SECONDARY) succeeds");
+    CHECK(vm_read8(st_ea + 0) == 1, "SECONDARY state == DISABLED (1)");
+}
+
+static void test_sync_lfqueue_audit(void)
+{
+    const u32 q_ea    = 0x2300;
+    const u32 buf_ea  = 0x2400;
+    const u32 in_ea   = 0x2500;
+    const u32 out_ea  = 0x2540;
+    const u32 dir_ea  = 0x2580;
+    const u32 dep_ea  = 0x2584;
+    const u32 sz_ea   = 0x2588;
+
+    CHECK(cellSyncLFQueueInitialize((CellSyncLFQueue*)(uintptr_t)q_ea,
+                                    (void*)(uintptr_t)buf_ea,
+                                    16, 4, CELL_SYNC_LFQUEUE_DIR_POP, NULL) == CELL_OK,
+          "cellSyncLFQueueInitialize succeeds");
+
+    vm_write32(in_ea, 0x11223344u);
+    CHECK(cellSyncLFQueuePush((CellSyncLFQueue*)(uintptr_t)q_ea, (const void*)(uintptr_t)in_ea) == CELL_OK,
+          "cellSyncLFQueuePush succeeds");
+
+    /* GetDirection, Depth, and Size must write BIG-ENDIAN guest u32s. */
+    CHECK(cellSyncLFQueueGetDirection((const CellSyncLFQueue*)(uintptr_t)q_ea, (u32*)(uintptr_t)dir_ea) == CELL_OK,
+          "cellSyncLFQueueGetDirection succeeds");
+    CHECK(cellSyncLFQueueDepth((const CellSyncLFQueue*)(uintptr_t)q_ea, (u32*)(uintptr_t)dep_ea) == CELL_OK,
+          "cellSyncLFQueueDepth succeeds");
+    CHECK(cellSyncLFQueueSize((CellSyncLFQueue*)(uintptr_t)q_ea, (u32*)(uintptr_t)sz_ea) == CELL_OK,
+          "cellSyncLFQueueSize succeeds");
+    CHECK(vm_read32(dir_ea) == CELL_SYNC_LFQUEUE_DIR_POP, "LFQueueGetDirection writes BE u32");
+    CHECK(vm_read32(dep_ea) == 4u, "LFQueueDepth writes BE u32");
+    CHECK(vm_read32(sz_ea) == 1u, "LFQueueSize writes BE u32");
+
+    CHECK(cellSyncLFQueuePop((CellSyncLFQueue*)(uintptr_t)q_ea, (void*)(uintptr_t)out_ea) == CELL_OK,
+          "cellSyncLFQueuePop succeeds");
+    CHECK(vm_read32(out_ea) == 0x11223344u, "LFQueuePop returns pushed payload");
+}
+
+static void test_pamf_audit(void)
+{
+    /* 1. Uninitialized reader must not NULL-dereference pamfAddr. */
+    const u32 uninit_r = 0x2600;
+    const u32 ts_ea    = 0x2640;
+    const u32 nep_ea   = 0x2648;
+    const u32 ep_ea    = 0x2650;
+    CHECK((u32)cellPamfReaderGetPresentationStartTime((CellPamfReader*)(uintptr_t)uninit_r,
+                                                      (u64*)(uintptr_t)ts_ea) == CELL_PAMF_ERROR_INVALID_ARG,
+          "Pamf GetPresentationStartTime(uninit) returns INVALID_ARG");
+    CHECK((u32)cellPamfReaderGetPresentationEndTime((CellPamfReader*)(uintptr_t)uninit_r,
+                                                    (u64*)(uintptr_t)ts_ea) == CELL_PAMF_ERROR_INVALID_ARG,
+          "Pamf GetPresentationEndTime(uninit) returns INVALID_ARG");
+    CHECK(cellPamfReaderGetMuxRateBound((CellPamfReader*)(uintptr_t)uninit_r) == 0,
+          "Pamf GetMuxRateBound(uninit) returns 0");
+    CHECK((u32)cellPamfReaderGetNumberOfEp((CellPamfReader*)(uintptr_t)uninit_r,
+                                           (s32*)(uintptr_t)nep_ea) == CELL_PAMF_ERROR_INVALID_ARG,
+          "Pamf GetNumberOfEp(uninit) returns INVALID_ARG");
+    CHECK((u32)cellPamfReaderGetEp((CellPamfReader*)(uintptr_t)uninit_r, 0,
+                                   (CellPamfEp*)(uintptr_t)ep_ea) == CELL_PAMF_ERROR_INVALID_ARG,
+          "Pamf GetEp(uninit) returns INVALID_ARG");
+
+    /* 2. cellPamfStreamTypeToEsFilterId translates guest EA safely. */
+    const u32 flt_ea = 0x2660;
+    vm_write32(flt_ea, 0);
+    CHECK(cellPamfStreamTypeToEsFilterId(CELL_PAMF_STREAM_TYPE_AVC, 2, (void*)(uintptr_t)flt_ea) == CELL_OK,
+          "cellPamfStreamTypeToEsFilterId succeeds with guest EA");
+    CHECK(vm_read8(flt_ea + 0) == CELL_PAMF_STREAM_TYPE_AVC && vm_read8(flt_ea + 1) == 2,
+          "cellPamfStreamTypeToEsFilterId writes guest memory");
+
+    /* 3. cellPamfReaderGetStreamInfo writes big-endian u16/u32 fields. */
+    const u32 pamf_ea = 0x2700;
+    const u32 r_ea    = 0x2800;
+    const u32 info_ea = 0x2840;
+    memset(s_guest_mem + pamf_ea, 0, 0x80);
+    vm_write32(pamf_ea + 0x00, CELL_PAMF_MAGIC);
+    vm_write32(pamf_ea + 0x04, CELL_PAMF_VERSION);
+    vm_write32(pamf_ea + 0x08, 0x80);
+    vm_write32(pamf_ea + 0x0C, 0x1000);
+    vm_write32(pamf_ea + 0x10, 0x30); /* streamTableOffset */
+    vm_write16(pamf_ea + 0x14, 1);    /* numStreams = 1 */
+    /* Stream 0: rawType=1 (AVC), 1280x720 */
+    vm_write8 (pamf_ea + 0x30 + 0, 1);    /* AVC */
+    vm_write8 (pamf_ea + 0x30 + 2, 100);  /* High profile */
+    vm_write8 (pamf_ea + 0x30 + 3, 41);   /* level 4.1 */
+    vm_write16(pamf_ea + 0x30 + 6, 1);    /* sarWidth */
+    vm_write16(pamf_ea + 0x30 + 8, 1);    /* sarHeight */
+    vm_write16(pamf_ea + 0x30 + 14, 1280);
+    vm_write16(pamf_ea + 0x30 + 16, 720);
+    CHECK(cellPamfReaderInitialize((CellPamfReader*)(uintptr_t)r_ea,
+                                   (void*)(uintptr_t)pamf_ea, 0x80, 0) == CELL_OK,
+          "cellPamfReaderInitialize succeeds");
+    CHECK(cellPamfReaderGetStreamInfo((CellPamfReader*)(uintptr_t)r_ea,
+                                      (void*)(uintptr_t)info_ea, sizeof(CellPamfAvcInfo)) == CELL_OK,
+          "cellPamfReaderGetStreamInfo(AVC) succeeds");
+    CHECK(vm_read16(info_ea + 2) == 1280 && vm_read16(info_ea + 4) == 720,
+          "CellPamfAvcInfo horizontalSize/verticalSize written big-endian");
+}
+
 int main(void)
 {
     test_audio_out_state();
     test_pad_no_device();
     test_sail_fixes();
     test_sail_playback_audit();
+    test_kb_mouse_audit();
+    test_video_out_audit();
+    test_sync_lfqueue_audit();
+    test_pamf_audit();
     if (fails) {
         fprintf(stderr, "FAILED: %d check(s)\n", fails);
         return 1;
     }
-    puts("PASS: all post-boot HLE audit checks (audioOut, pad, sail, sail-playback)");
+    puts("PASS: all post-boot HLE audit checks (audioOut, pad, kb, mouse, videoOut, sync, pamf, sail)");
     return 0;
 }
