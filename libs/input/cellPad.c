@@ -1354,7 +1354,9 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
 skip_inject: ;
 
     if (port_no >= PAD_MAX_HOST_PORTS || (!s_host_state[port_no].connected && port_no != 0)) {
-        goto emit;   /* data stays zeroed -> len=0 */
+        /* Real libpad / RPCS3 return CELL_PAD_ERROR_NO_DEVICE (0x80121107)
+         * without touching the output buffer for disconnected ports. */
+        return CELL_PAD_ERROR_NO_DEVICE;
     }
     /* port 0 is always a valid (virtual) pad; s_host_state[0] is neutral if no
      * physical device, which yields no-buttons-pressed data below. */
@@ -1936,13 +1938,15 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
     param = GUEST_PTR(param, CellPadActParam*);
 
     if (port_no >= PAD_MAX_HOST_PORTS)
-        return CELL_OK;
+        return CELL_PAD_ERROR_NO_DEVICE;
 
-    /* Merged pads: port 0's motors are the active pad's; 1-3 have none. */
+    /* Merged pads: port 0's motors are the active pad's; 1-3 are disconnected. */
     int host = (int)port_no;
     if (s_pad_merge) {
-        if (port_no != 0) return CELL_OK;
+        if (port_no != 0) return CELL_PAD_ERROR_NO_DEVICE;
         host = s_pad_active;
+    } else if (port_no != 0 && !s_host_state[host].connected) {
+        return CELL_PAD_ERROR_NO_DEVICE;
     }
 
     u16 lo, hi;

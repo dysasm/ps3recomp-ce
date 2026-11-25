@@ -44,10 +44,28 @@ class CallTraceTest(unittest.TestCase):
         pre = bytes(64)
         post = bytearray(64)
         post[0] = 1
-        post[5] = 2          # 4-byte gap: merged with the first run
-        post[40] = 3         # far: its own run
+        post[5] = 2          # adjacent 4-byte words [0..4) and [4..8): merged
+        post[12] = 4         # 4-byte gap [8..12) < 8: merged
+        post[40] = 3         # far: its own 4-byte aligned run [40..44)
         self.assertEqual(calltrace.written_runs(pre, bytes(post)),
-                         [(0, 6, "010000000002"), (40, 1, "03")])
+                         [(0, 16, "01000000000200000000000004000000"), (40, 4, "03000000")])
+
+    def test_written_runs_word_aligned_ids(self):
+        # 64-bit thread id written into zeroed memory: port writes byte +7 (0x02),
+        # RPCS3 writes bytes +4..+7 (0x01000001). Word-aligned runs align at +4 len 4
+        # so hle_diff's cmp_words binds 2 <-> 0x01000001 cleanly.
+        pre = bytes(16)
+        post_a = bytearray(16)
+        post_a[7] = 2
+        post_b = bytearray(16)
+        post_b[4:8] = b"\x01\x00\x00\x01"
+        ra = calltrace.written_runs(pre, bytes(post_a))
+        rb = calltrace.written_runs(pre, bytes(post_b))
+        self.assertEqual(ra, [(4, 4, "00000002")])
+        self.assertEqual(rb, [(4, 4, "01000001")])
+        m = hle_diff.Mapper()
+        self.assertTrue(hle_diff.cmp_words(ra[0][2], rb[0][2], m))
+        self.assertEqual(m.same(2, 0x01000001), "map")
 
     def test_written_runs_hash(self):
         pre = bytes(64)
@@ -185,6 +203,21 @@ class DiffTest(unittest.TestCase):
         # the first three map; the last is outside the 16 MB region given
         self.assertEqual((f["a"]["seq"], f["diffs"][0][0]), (3, "mem"))
         self.assertEqual(r["addr_map"], [["0x40000000", "0x30000000", "0x1000000"]])
+
+    def test_baseline_triage(self):
+        d = tempfile.mkdtemp()
+        bp = os.path.join(d, "base.json")
+        with open(bp, "w") as f:
+            json.dump({"entries": {
+                "cellKnown": {"class": "benign", "reason": "void r3", "kinds": ["value"]},
+                "cellFixed": {"class": "open", "reason": "previously broken"},
+            }}, f)
+        a = [call(1, 0, "cellKnown", 1), call(1, 1, "cellNewBug", 0x7FF600001000), call(1, 2, "cellFixed", 0)]
+        b = [call(0x1000000, 0, "cellKnown", 2), call(0x1000000, 1, "cellNewBug", 0x30001000), call(0x1000000, 2, "cellFixed", 0)]
+        out, r = self.run_diff(a, b, ["--baseline", bp])
+        self.assertEqual(r["new_unclassified"], ["cellNewBug"])
+        self.assertEqual(r["resolved_baseline"], ["cellFixed"])
+        self.assertIn("Triage vs baseline", out)
 
 
 class LogConvertTest(unittest.TestCase):
@@ -461,6 +494,30 @@ class GdbRigTest(unittest.TestCase):
                 got.setdefault(r["tid"], []).append((r["kind"], None if r.get("ret") is None else int(r["ret"], 16)))
             self.assertEqual(got, expect, "seed %d, %d threads" % (seed, nthreads))
             self.assertGreater(tr.parked_found, 0)        # the case that needs a sweep did occur
+
+    def test_max_per_site_retires_cleanly(self):
+        """--max-per-site N retires hot entry breakpoints after N hits without
+        losing in-flight returns or stalling parked threads."""
+        import io
+        import rpcs3_calltrace
+        for seed in range(1, 9):
+            scripts, stubs, sc, expect = sim_scripts(nthreads=4, ncalls=16, seed=seed)
+            stub = FakeStub(scripts, seed=seed)
+            out = io.StringIO()
+            tr = rpcs3_calltrace.Tracer(stub, out, 16, stubs, sc, {}, {}, 0, max_per_site=3)
+            with contextlib.redirect_stdout(io.StringIO()):
+                tr.run(20, quiet=0.01)
+            calls = [json.loads(x) for x in out.getvalue().splitlines() if json.loads(x)["type"] == "call"]
+            # No call lost its return value.
+            self.assertTrue(all(c.get("ret") is not None and not c.get("open") for c in calls), "seed %d" % seed)
+            # Every stub/sc site hit >= 3 times was retired and its breakpoint removed.
+            self.assertGreater(len(tr.retired), 0)
+            for pc in tr.retired:
+                self.assertNotIn(pc, stub.bps)
+            # Total recorded calls is strictly less than the un-retired total (4*16=64).
+            self.assertLess(len(calls), 64)
+            # Every thread still finished its entire script (no thread left debug-paused).
+            self.assertTrue(all(v["i"] >= len(v["script"]) for v in stub.th.values()), "seed %d" % seed)
 
     def test_check_capture_against_log(self):
         """check_capture.py: one run seen by the GDB capture and by the log."""

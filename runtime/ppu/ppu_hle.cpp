@@ -569,7 +569,7 @@ uint8_t      s_ct_nid_ok[4096];
 enum { CT_MAX_DEPTH = 16 };
 struct CtThread { uint64_t seq = 0; int depth = 0; uint8_t* pool = nullptr; unsigned tid = ~0u; };
 thread_local CtThread tl_ct;
-uint8_t      s_ct_named[1024];   /* thread record written for this tid */
+std::atomic<uint32_t> s_ct_next_tid{1};
 
 uint64_t ct_now_us()
 {
@@ -769,19 +769,21 @@ extern "C" void ps3_ct_leave(ps3_ct_call* c, ppu_context* ctx)
 {
     CtThread& t = tl_ct;
     t.depth = c->depth;
-    const unsigned tid = (unsigned)ctx->thread_id;
+    const unsigned slot = (unsigned)ctx->thread_id;
     std::string o;
     o.reserve(512);
-    /* First record from a thread: name it, so the diff can pair threads by
-     * name and creation order (thread ids are not comparable across sides). */
-    if (tid < 1024 && !s_ct_named[tid]) {
-        s_ct_named[tid] = 1;
+    /* First record from this OS thread: assign a unique monotonic calltrace
+     * tid and emit its name. Using a monotonic tid instead of ctx->thread_id
+     * avoids merging records when a thread slot is recycled after exit. */
+    if (t.tid == ~0u) {
+        t.tid = s_ct_next_tid.fetch_add(1, std::memory_order_relaxed);
         unsigned t2 = 0, cia = 0; const char* tn = nullptr;
-        if (tid >= 1) ppu_prof_snapshot((int)tid - 1, &t2, &cia, &tn);
-        ct_put(o, "{\"type\":\"thread\",\"tid\":%u,\"name\":", tid);
-        ct_json_str(o, tn ? tn : (tid == 1 ? "main" : ""));
+        if (slot >= 1) ppu_prof_snapshot((int)slot - 1, &t2, &cia, &tn);
+        ct_put(o, "{\"type\":\"thread\",\"tid\":%u,\"name\":", t.tid);
+        ct_json_str(o, tn ? tn : (slot == 1 ? "main" : ""));
         o += "}\n";
     }
+    const unsigned tid = t.tid;
     ct_put(o, "{\"type\":\"call\",\"tid\":%u,\"seq\":%llu,\"depth\":%d,\"t_us\":%llu,\"frame\":%u,",
            tid, (unsigned long long)c->seq, c->depth, (unsigned long long)c->t0_us, c->frame);
     if (c->kind == PS3_CT_HLE) {
@@ -795,11 +797,11 @@ extern "C" void ps3_ct_leave(ps3_ct_call* c, ppu_context* ctx)
     ct_put(o, "\"lr\":\"0x%08X\",\"args\":[", c->lr);
     for (int i = 0; i < 8; i++) ct_put(o, "%s\"0x%llX\"", i ? "," : "", (unsigned long long)c->args[i]);
     ct_put(o, "],\"ret\":\"0x%llX\",\"wr\":[", (unsigned long long)ctx->gpr[3]);
-    /* Written memory: per pointer argument, the runs of bytes that changed
-     * across the call inside its window, as [arg, offset, length, data] with
-     * data in hex up to 32 bytes and "#<fnv1a64>" beyond. Runs closer than 8
-     * bytes are merged. Two arguments pointing into one buffer report it twice;
-     * the diff keys on (arg, offset). */
+    /* Written memory: per pointer argument, the runs of 4-byte words whose
+     * bytes changed across the call inside its window, as [arg, offset,
+     * length, data] with data in hex up to 32 bytes and "#<fnv1a64>" beyond.
+     * Word-aligning runs keeps 32-bit ids/handles/addresses intact even when
+     * only some bytes differed from zero. Runs closer than 8 bytes are merged. */
     int nw = 0;
     if (c->snap) {
         for (int i = 0; i < 8; i++) {
@@ -808,13 +810,19 @@ extern "C" void ps3_ct_leave(ps3_ct_call* c, ppu_context* ctx)
             if (!n) continue;
             const uint8_t* pre = c->snap + (size_t)i * s_ct_win;
             const uint8_t* post = vm_base + ea;
+            auto word_diff = [&](uint32_t w) {
+                uint32_t lim = (w + 4 < n) ? (w + 4) : n;
+                for (uint32_t b = w; b < lim; b++) if (pre[b] != post[b]) return 1;
+                return 0;
+            };
             uint32_t k = 0;
             while (k < n) {
-                if (pre[k] == post[k]) { k++; continue; }
-                uint32_t s = k, e = k + 1, gap = 0;
-                for (uint32_t j = k + 1; j < n; j++) {
-                    if (pre[j] != post[j]) { e = j + 1; gap = 0; }
-                    else if (++gap >= 8) break;
+                if (!word_diff(k)) { k += 4; continue; }
+                uint32_t s = k, e = (k + 4 < n) ? (k + 4) : n, gap = 0;
+                for (uint32_t j = e; j < n; j += 4) {
+                    uint32_t je = (j + 4 < n) ? (j + 4) : n;
+                    if (word_diff(j)) { e = je; gap = 0; }
+                    else { gap += (je - j); if (gap >= 8) break; }
                 }
                 ct_put(o, "%s[%d,%u,%u,\"", nw++ ? "," : "", i, s, e - s);
                 if (e - s <= 32) for (uint32_t j = s; j < e; j++) ct_put(o, "%02x", post[j]);
