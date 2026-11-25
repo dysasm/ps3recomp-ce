@@ -36,6 +36,17 @@
 #include "../libs/misc/cellSheap.h"
 #include "../libs/misc/cellSubdisplay.h"
 #include "../libs/misc/cellVideoExport.h"
+#include "../libs/misc/cellBGDL.h"
+#include "../libs/misc/cellImeJp.h"
+#include "../libs/misc/cellMusicDecode.h"
+#include "../libs/misc/cellMusicDecode2.h"
+#include "../libs/misc/cellPhotoExport.h"
+#include "../libs/misc/cellPrint.h"
+#include "../libs/misc/cellVideoUpload.h"
+#include "../libs/hardware/cellGem.h"
+#include "../libs/network/cellHttps.h"
+#include "../libs/font/cellFontFT.h"
+#include "../libs/sync/cellSync.h"
 #include "../libs/hardware/cellCamera.h"
 #include "../libs/hardware/cellUsbd.h"
 #include "../libs/network/cellHttp.h"
@@ -143,6 +154,22 @@ int main(void)
     EXPECT(SCE_NP_SNS_FB_ERROR_NOT_INITIALIZED,    0x80024512u);
     EXPECT(SCE_NP_SNS_ERROR_NOT_INITIALIZED,       0x80024512u);
     EXPECT(SCE_NP_UTIL_ERROR_NOT_INITIALIZED,      0x8002AA01u);
+    /* Round 8: Sony firmware 4.93 LLE SPRX returns under stock RPCS3. */
+    EXPECT(CELL_BGDL_ERROR_NO_MEMORY,                 0x8002B006u);
+    EXPECT(CELL_IMEJP_ERROR_CONTEXT,                  0x8002BF11u);
+    EXPECT(CELL_IMEJP_ERROR_PARAM,                    0x8002BF41u);
+    EXPECT(CELL_MUSIC_DECODE_ERROR_PARAM,             0x8002C102u);
+    EXPECT(CELL_MUSIC_DECODE2_ERROR_PARAM,            0x8002C102u);
+    EXPECT(CELL_PHOTO_EXPORT_ERROR_INVALID_ARGUMENT,  0x8002C203u);
+    EXPECT(CELL_PRINT_ERROR_INVALID_PARAM,            0x8002C404u);
+    EXPECT(CELL_VIDEO_UPLOAD_ERROR_PARAM,             0x8002D022u);
+    EXPECT(CELL_GEM_ERROR_NOT_INITIALIZED,            0x80121803u);
+    EXPECT(CELL_GEM_ERROR_INVALID_PARAMETER,          0x80121804u);
+    EXPECT(CELL_HTTPS_ERROR_NOT_INITIALIZED,          0x80710002u);
+    EXPECT(CELL_FONTFT_ERROR_INVALID_PARAMETER,       0x80540002u);
+    EXPECT(CELL_SYNC_ERROR_ALIGN,                     0x80410110u);
+    EXPECT(CELL_SYNC_ERROR_NULL_POINTER,              0x80410111u);
+    EXPECT(CELL_SYNC_ERROR_STAT,                      0x8041010Fu);
     if (fails) return 1;
     puts("PASS: all verified PS3 module error bases match console/RPCS3");
     return 0;

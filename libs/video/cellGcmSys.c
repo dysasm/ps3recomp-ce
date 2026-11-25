@@ -4049,11 +4049,30 @@ s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
     return (s32)slot;
 }
 
+/* Guest mirror of the display-buffer table. libgcm hands out a GUEST pointer
+ * to its own CellGcmDisplayInfo array (16 bytes each, big-endian
+ * offset/pitch/width/height; Sony fw 4.93 returned an EA inside libgcm_sys's
+ * data for cellGcmGetDisplayInfo). Returning &s_display_buffers[] leaked a
+ * host pointer: r3 kept only its low 32 bits. Lives in the HLE inject page
+ * past the offset tables (0x3000..0x6FFF). */
+#define GCM_DISPLAY_INFO_GUEST (VM_HLE_INJECT_BASE + 0x7000u)
+
+static u32 gcm_display_info_publish(u32 id)
+{
+    const u32 ea = GCM_DISPLAY_INFO_GUEST + id * 16u;
+    vm_write32(ea + 0x0, s_display_buffers[id].offset);
+    vm_write32(ea + 0x4, s_display_buffers[id].pitch);
+    vm_write32(ea + 0x8, s_display_buffers[id].width);
+    vm_write32(ea + 0xC, s_display_buffers[id].height);
+    return ea;
+}
+
 /* NID: 0x1BFAB6EE */
 CellGcmDisplayInfo* cellGcmGetDisplayBufferByFlipIndex(u32 index)
 {
     u32 id = s_prepare_used ? (u32)s_flip_queue_buf[index & 7u] : (index % CELL_GCM_MAX_DISPLAY_BUFFER_NUM);
-    return &s_display_buffers[id];
+    id %= CELL_GCM_MAX_DISPLAY_BUFFER_NUM;
+    return (CellGcmDisplayInfo*)(uintptr_t)gcm_display_info_publish(id);
 }
 
 /* NID: 0x8BADE8BE */
@@ -4999,7 +5018,7 @@ CellGcmDisplayInfo* cellGcmGetDisplayInfo(u32 index)
         printf("[cellGcmSys] WARNING: GetDisplayInfo index %u out of range\n", index);
         return NULL;
     }
-    return &s_display_buffers[index];
+    return (CellGcmDisplayInfo*)(uintptr_t)gcm_display_info_publish(index);
 }
 
 /* Set default FIFO mode (before init) */
