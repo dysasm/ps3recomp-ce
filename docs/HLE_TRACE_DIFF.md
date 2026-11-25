@@ -578,6 +578,60 @@ ABIs across five remaining high-suspect modules:
   exited `0` (`test_hle_diff.py` 22/22, `port_audit_20261125_055039.jsonl`:
   430,181 calls, 0 unresolved imports, 0 unclassified `host`/`value` divergences).
 
+**Round 6 (static guest-pointer/entry-call/OPD-callback sweep + second error-base probe, 2026-11-25).**
+Running `audit_guest_ptrs.py`, `audit_entry_calls.py`, a full `libs/` guest-OPD
+callback scan, and a 24-module clean-room PPU probe ELF against stock local RPCS3
+(firmware 4.93) closed every remaining static guest-pointer / entry-call / direct
+callback defect across `ps3recomp/libs/` and fixed 9 more PS3 SDK error bases:
+
+- **Direct guest OPD callback fixes (4 host segfault fixes):**
+  - `libs/misc/cellMusicExport.c`, `libs/misc/cellPhotoExport.c`,
+    `libs/misc/cellPhotoImport.c`, and `libs/misc/cellVideoExport.c`: replaced
+    direct host C function-pointer invocations of guest OPD `callback(...)` with
+    `cellSysutilQueueGuestCallbackArgs((u32)(uintptr_t)callback, ev)`.
+- **Static guest-pointer & entry-point call cleanups (`0` suspects / `0` worth-a-look):**
+  - `libs/system/cellRtc.c`: extracted static host helpers `rtc_tick_to_dt_host`
+    and `rtc_dt_to_tick_host` so `cellRtcTickAddYears` and `cellRtcTickAddMonths`
+    no longer call HLE entry points `cellRtcSetTick`/`cellRtcGetTick` with local
+    host stack addresses (`audit_entry_calls.py` 4 warnings → 0).
+  - `libs/system/cellSaveData.c`: `cellSaveDataAutoSave2` now translates a local
+    `dirName_h` for logging and forwards the raw guest `dirName` EA to
+    `cellSaveDataAutoSave` (`audit_entry_calls.py` 5 → 0 total).
+  - `libs/spurs/cellSpurs.c`: replaced `sizeof(*attr)` with
+    `sizeof(CellSpursTasksetAttribute)` in `cellSpursCreateTasksetWithAttribute`
+    (`audit_guest_ptrs.py` 1 → 0 total).
+- **Live RPCS3-verified PS3 error bases & codes (9 modules):**
+  - `CELL_RTC_ERROR_*` (`include/ps3emu/error_codes.h`, `libs/system/cellRtc.{h,c}`):
+    base `0x80010600` (`INVALID_POINTER = 0x80010602`, `INVALID_YEAR = 0x80010621`,
+    replacing `CELL_EINVAL = 0x80010002` across `cellRtc.c`).
+  - `CELL_K2C_ERROR_*` (`libs/misc/cellKey2char.h`): base `0x80121600` → `0x80121300`
+    (`INVALID_HANDLE = 0x80121302`).
+  - `CELL_CAMERA_ERROR_*` (`libs/hardware/cellCamera.h`): fixed swapped offsets
+    (`ALREADY_INITIALIZED = 0x80140801`, `NOT_INITIALIZED = 0x80140803`,
+    `INVALID_ARGUMENT = 0x80140804`).
+  - `CELL_JPGENC_ERROR_*` / `CELL_PNGENC_ERROR_*` (`libs/codec/cellJpgEnc.h`,
+    `cellPngEnc.h`): moved off `cellJpgDec`/`cellPngDec` collisions (`0x8061110x`/
+    `0x8061120x`) to live-verified `0x8061119x` / `0x8061129x` sub-ranges
+    (`INVALID_ARGUMENT = 0x80611191` / `0x80611291`).
+  - `CELL_PHOTO_IMPORT_ERROR_*` (`libs/misc/cellPhotoImport.h`): base `0x80610900`
+    → `0x8002C700` (`INVALID_ARGUMENT = 0x8002C703`).
+  - `SCE_NP_COMMERCE2_ERROR_*` (`libs/network/sceNpCommerce.h`,
+    `sceNpCommerce2.h`): unified conflicting `0x800243xx`/`0x800244xx` headers
+    onto real base `0x80023000` (`NOT_INITIALIZED = 0x80023001`).
+  - `SCE_NP_CLANS_ERROR_*` (`libs/network/sceNpClans.h`): base `0x80022300` →
+    `0x80022700` (`NOT_INITIALIZED = 0x80022702`).
+  - `SCE_NP_TUS_ERROR_*` (`libs/network/sceNpTus.h`): base `0x80022E00` →
+    `0x8002A100` (`NOT_INITIALIZED = 0x8002A102`, sharing NP Community base).
+  - Also dumped `CellSpursAttribute` from live `_cellSpursAttributeInitialize`
+    (BE `revision @+0`, `sdkVersion @+4`, `nSpus @+8`, `spuPriority @+0x0C`,
+    `ppuPriority @+0x10`, `exitIfNoWork @+0x14`) for Round 7 `cellSpurs` work.
+- **Verification:** `audit_guest_ptrs.py` = 0 suspects, `audit_entry_calls.py` = 0
+  worth-a-look; `test_error_bases.c`, `test_hle_deep_audit.c`, and
+  `test_np_commerce2.c` all pass; `audit_hle.py --rebuild --capture-port --test
+  --diff --sync-patch --check-kb --fail-on-new` exited `0` (`test_hle_diff.py`
+  22/22, `port_audit_20261125_060501.jsonl`: 434,266 calls, 0 unresolved imports,
+  0 unclassified `host`/`value` divergences).
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

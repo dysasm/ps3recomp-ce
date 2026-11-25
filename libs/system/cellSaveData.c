@@ -1267,9 +1267,9 @@ s32 cellSaveDataAutoSave2(u32 version, const char* dirName,
                            CellSaveDataFileCallback funcFile,
                            u32 container, void* userdata)
 {
-    dirName = savedata_host_str(dirName);
+    const char* dirName_h = savedata_host_str(dirName);
     printf("[cellSaveData] AutoSave2(version=%u, dir='%s')\n",
-           version, dirName ? dirName : "<null>");
+           version, dirName_h ? dirName_h : "<null>");
 
     /* Delegate to the non-_2 entry, which marshals. This used to call
      * savedata_execute(), which invokes funcStat as a HOST function pointer
