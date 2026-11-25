@@ -989,7 +989,7 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
     u32 attr_ea = (u32)(uintptr_t)attr;
     if (!attr_ea) return (s32)0x80410911u;
     if (attr_ea & 7u) return (s32)0x80410910u;
-    if (!spurs_guest_range_valid(attr_ea, sizeof(*attr))) return (s32)0x8041090Du;
+    if (!spurs_guest_range_valid(attr_ea, sizeof(CellSpursTasksetAttribute))) return (s32)0x8041090Du;
     const CellSpursTasksetAttribute* a = GUEST_PTR(attr, const CellSpursTasksetAttribute*);
     u32 size = a->tasksetSize;
     if (size != 0x1900u && size != 0x2900u) return (s32)0x80410902u;

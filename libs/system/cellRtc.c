@@ -159,6 +159,31 @@ static void rtc_dt_read(const CellRtcDateTime* p, CellRtcDateTime* v)
     }
 }
 
+static void rtc_tick_to_dt_host(u64 tick, CellRtcDateTime* out)
+{
+    u32 usec = (u32)(tick % USEC_PER_SEC);
+    s64 unix_time = tick_to_time_t(tick);
+    time_t t = (time_t)unix_time;
+    struct tm tm_val;
+#ifdef _WIN32
+    gmtime_s(&tm_val, &t);
+#else
+    gmtime_r(&t, &tm_val);
+#endif
+    tm_to_datetime(&tm_val, usec, out);
+}
+
+static u64 rtc_dt_to_tick_host(const CellRtcDateTime* dt)
+{
+    struct tm t = datetime_to_tm(dt);
+#ifdef _WIN32
+    time_t tt = _mkgmtime(&t);
+#else
+    time_t tt = timegm(&t);
+#endif
+    return time_t_to_tick((s64)tt) + dt->microsecond;
+}
+
 /* ---------------------------------------------------------------------------
  * API implementations
  * -----------------------------------------------------------------------*/
@@ -166,7 +191,7 @@ static void rtc_dt_read(const CellRtcDateTime* p, CellRtcDateTime* v)
 s32 cellRtcGetCurrentTick(CellRtcTick* pTick)
 {
     if (!pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     u64 unix_usec = get_host_time_usec();
     rtc_tick_write(pTick, unix_usec + PS3_UNIX_EPOCH_DIFF * USEC_PER_SEC);
@@ -179,7 +204,7 @@ s32 cellRtcGetCurrentTick(CellRtcTick* pTick)
 s32 cellRtcGetCurrentClock(CellRtcDateTime* pClock, s32 iTimeZone)
 {
     if (!pClock)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     u64 host_usec = get_host_time_usec();
     host_usec += (u64)((s64)iTimeZone * 60 * (s64)USEC_PER_SEC);
@@ -201,7 +226,7 @@ s32 cellRtcGetCurrentClock(CellRtcDateTime* pClock, s32 iTimeZone)
 s32 cellRtcGetCurrentClockLocalTime(CellRtcDateTime* pClock)
 {
     if (!pClock)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     u64 host_usec = get_host_time_usec();
     time_t t = (time_t)(host_usec / USEC_PER_SEC);
@@ -223,7 +248,7 @@ s32 cellRtcGetCurrentClockLocalTime(CellRtcDateTime* pClock)
 s32 cellRtcGetCurrentClockUtc(CellRtcDateTime* pClock)
 {
     if (!pClock)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     u64 host_usec = get_host_time_usec();
     time_t t = (time_t)(host_usec / USEC_PER_SEC);
@@ -245,7 +270,7 @@ s32 cellRtcGetCurrentClockUtc(CellRtcDateTime* pClock)
 s32 cellRtcGetTime_t(const CellRtcTick* pTick, s64* pTime)
 {
     if (!pTick || !pTime)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     {
         s64 t = tick_to_time_t(rtc_tick_read(pTick));
@@ -258,7 +283,7 @@ s32 cellRtcGetTime_t(const CellRtcTick* pTick, s64* pTime)
 s32 cellRtcSetTime_t(CellRtcTick* pTick, s64 iTime)
 {
     if (!pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick, time_t_to_tick(iTime));
     return CELL_OK;
@@ -267,28 +292,28 @@ s32 cellRtcSetTime_t(CellRtcTick* pTick, s64 iTime)
 s32 cellRtcTickAddYears(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
-    /* Convert tick to datetime, add years, convert back */
+    /* Convert tick to datetime, add years, convert back via host helpers */
     CellRtcDateTime dt;
-    cellRtcSetTick(&dt, pTick1);
+    rtc_tick_to_dt_host(rtc_tick_read(pTick1), &dt);
     dt.year = (u16)((s32)dt.year + iAdd);
 
     /* Clamp Feb 29 -> Feb 28 if not leap year */
     if (dt.month == 2 && dt.day == 29 && !is_leap_year(dt.year))
         dt.day = 28;
 
-    cellRtcGetTick(&dt, pTick0);
+    rtc_tick_write(pTick0, rtc_dt_to_tick_host(&dt));
     return CELL_OK;
 }
 
 s32 cellRtcTickAddMonths(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     CellRtcDateTime dt;
-    cellRtcSetTick(&dt, pTick1);
+    rtc_tick_to_dt_host(rtc_tick_read(pTick1), &dt);
 
     s32 total_months = (s32)(dt.year - 1) * 12 + (s32)(dt.month - 1) + iAdd;
     if (total_months < 0) total_months = 0;
@@ -301,14 +326,14 @@ s32 cellRtcTickAddMonths(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAd
     if (dt.day > (u16)max_day)
         dt.day = (u16)max_day;
 
-    cellRtcGetTick(&dt, pTick0);
+    rtc_tick_write(pTick0, rtc_dt_to_tick_host(&dt));
     return CELL_OK;
 }
 
 s32 cellRtcTickAddDays(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick0, rtc_tick_read(pTick1) + (u64)((s64)iAdd * 24LL * 3600LL * USEC_PER_SEC));
     return CELL_OK;
@@ -317,7 +342,7 @@ s32 cellRtcTickAddDays(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 s32 cellRtcTickAddHours(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick0, rtc_tick_read(pTick1) + (u64)((s64)iAdd * 3600LL * USEC_PER_SEC));
     return CELL_OK;
@@ -326,7 +351,7 @@ s32 cellRtcTickAddHours(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd
 s32 cellRtcTickAddMinutes(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick0, rtc_tick_read(pTick1) + (u64)((s64)iAdd * 60LL * USEC_PER_SEC));
     return CELL_OK;
@@ -335,7 +360,7 @@ s32 cellRtcTickAddMinutes(CellRtcTick* pTick0, const CellRtcTick* pTick1, s32 iA
 s32 cellRtcTickAddSeconds(CellRtcTick* pTick0, const CellRtcTick* pTick1, s64 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick0, rtc_tick_read(pTick1) + (u64)(iAdd * (s64)USEC_PER_SEC));
     return CELL_OK;
@@ -344,7 +369,7 @@ s32 cellRtcTickAddSeconds(CellRtcTick* pTick0, const CellRtcTick* pTick1, s64 iA
 s32 cellRtcTickAddMicroseconds(CellRtcTick* pTick0, const CellRtcTick* pTick1, s64 iAdd)
 {
     if (!pTick0 || !pTick1)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     rtc_tick_write(pTick0, rtc_tick_read(pTick1) + (u64)iAdd);
     return CELL_OK;
@@ -353,7 +378,7 @@ s32 cellRtcTickAddMicroseconds(CellRtcTick* pTick0, const CellRtcTick* pTick1, s
 s32 cellRtcConvertLocalTimeToUtc(const CellRtcTick* pLocalTime, CellRtcTick* pUtc)
 {
     if (!pLocalTime || !pUtc)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     /* Get local-to-UTC offset using the C runtime */
     time_t now = time(NULL);
@@ -377,7 +402,7 @@ s32 cellRtcConvertLocalTimeToUtc(const CellRtcTick* pLocalTime, CellRtcTick* pUt
 s32 cellRtcConvertUtcToLocalTime(const CellRtcTick* pUtc, CellRtcTick* pLocalTime)
 {
     if (!pUtc || !pLocalTime)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     time_t now = time(NULL);
     struct tm local_tm, utc_tm;
@@ -400,7 +425,7 @@ s32 cellRtcConvertUtcToLocalTime(const CellRtcTick* pUtc, CellRtcTick* pLocalTim
 s32 cellRtcFormatRfc2822(char* pszDateTime, const CellRtcTick* pTick, s32 iTimeZoneMinutes)
 {
     if (!pszDateTime || !pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     /* Convert tick to time_t, apply timezone offset */
     s64 unix_time = tick_to_time_t(rtc_tick_read(pTick));
@@ -434,7 +459,7 @@ s32 cellRtcFormatRfc2822(char* pszDateTime, const CellRtcTick* pTick, s32 iTimeZ
 s32 cellRtcFormatRfc3339(char* pszDateTime, const CellRtcTick* pTick, s32 iTimeZoneMinutes)
 {
     if (!pszDateTime || !pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     s64 unix_time = tick_to_time_t(rtc_tick_read(pTick));
     unix_time += (s64)iTimeZoneMinutes * 60;
@@ -495,42 +520,21 @@ s32 cellRtcGetDaysInMonth(s32 year, s32 month)
 s32 cellRtcSetTick(CellRtcDateTime* pDateTime, const CellRtcTick* pTick)
 {
     if (!pDateTime || !pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
-    u64 tick = rtc_tick_read(pTick);
-    u32 usec = (u32)(tick % USEC_PER_SEC);
-    s64 unix_time = tick_to_time_t(tick);
-
-    time_t t = (time_t)unix_time;
-    struct tm tm_val;
-#ifdef _WIN32
-    gmtime_s(&tm_val, &t);
-#else
-    gmtime_r(&t, &tm_val);
-#endif
-
-    {
-        CellRtcDateTime dt_s;
-        tm_to_datetime(&tm_val, usec, &dt_s);
-        rtc_dt_write(pDateTime, &dt_s);
-    }
+    CellRtcDateTime dt_s;
+    rtc_tick_to_dt_host(rtc_tick_read(pTick), &dt_s);
+    rtc_dt_write(pDateTime, &dt_s);
     return CELL_OK;
 }
 
 s32 cellRtcGetTick(const CellRtcDateTime* pDateTime, CellRtcTick* pTick)
 {
     if (!pDateTime || !pTick)
-        return CELL_EINVAL;
+        return (s32)CELL_RTC_ERROR_INVALID_POINTER;
 
     CellRtcDateTime dt_g;
     rtc_dt_read(pDateTime, &dt_g);
-    struct tm t = datetime_to_tm(&dt_g);
-#ifdef _WIN32
-    time_t tt = _mkgmtime(&t);
-#else
-    time_t tt = timegm(&t);
-#endif
-
-    rtc_tick_write(pTick, time_t_to_tick((s64)tt) + dt_g.microsecond);
+    rtc_tick_write(pTick, rtc_dt_to_tick_host(&dt_g));
     return CELL_OK;
 }

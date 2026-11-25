@@ -28,7 +28,12 @@
 #include "cellDaisy.h"
 #include "cellSpursJq.h"
 #include "cellL10n.h"
+#include "cellRtc.h"
 #include "cellUserInfo.h"
+#include "cellMusicExport.h"
+#include "cellPhotoExport.h"
+#include "cellPhotoImport.h"
+#include "cellVideoExport.h"
 #include "cellPamf.h"
 #include "cellSail.h"
 #include "spu/spu_workload.h"
@@ -866,6 +871,85 @@ static void test_l10n_spursjq_audit(void)
     CHECK(cellSpursDestroyJobQueue((CellSpursJobQueue*)(uintptr_t)jq1_ea) == CELL_OK, "DestroyJobQueue slot 1");
 }
 
+static void test_rtc_and_export_callbacks_audit(void)
+{
+    /* 1. cellRtc: real error base 0x80010602 + TickAddYears/Months without local-stack entry calls */
+    CHECK((u32)cellRtcGetTick(NULL, NULL) == 0x80010602u,
+          "cellRtcGetTick(NULL, NULL) == CELL_RTC_ERROR_INVALID_POINTER (0x80010602)");
+    CHECK((u32)cellRtcTickAddYears(NULL, NULL, 1) == 0x80010602u,
+          "cellRtcTickAddYears(NULL, NULL, 1) == 0x80010602");
+
+    const u32 dt_ea   = 0x4100;
+    const u32 t0_ea   = 0x4120;
+    const u32 t1_ea   = 0x4128;
+    const u32 dt2_ea  = 0x4140;
+    /* 2024-02-29 12:00:00.000000 UTC -> +1 year clamps to 2025-02-28 */
+    vm_write16(dt_ea + 0, 2024);
+    vm_write16(dt_ea + 2, 2);
+    vm_write16(dt_ea + 4, 29);
+    vm_write16(dt_ea + 6, 12);
+    vm_write16(dt_ea + 8, 0);
+    vm_write16(dt_ea + 10, 0);
+    vm_write32(dt_ea + 12, 0);
+    CHECK(cellRtcGetTick((const CellRtcDateTime*)(uintptr_t)dt_ea,
+                         (CellRtcTick*)(uintptr_t)t0_ea) == CELL_OK,
+          "cellRtcGetTick(2024-02-29) succeeds");
+    CHECK(cellRtcTickAddYears((CellRtcTick*)(uintptr_t)t1_ea,
+                              (const CellRtcTick*)(uintptr_t)t0_ea, 1) == CELL_OK,
+          "cellRtcTickAddYears(+1) succeeds");
+    CHECK(cellRtcSetTick((CellRtcDateTime*)(uintptr_t)dt2_ea,
+                         (const CellRtcTick*)(uintptr_t)t1_ea) == CELL_OK,
+          "cellRtcSetTick succeeds");
+    CHECK(vm_read16(dt2_ea + 0) == 2025 && vm_read16(dt2_ea + 2) == 2 && vm_read16(dt2_ea + 4) == 28,
+          "cellRtcTickAddYears clamps 2024-02-29 + 1y -> 2025-02-28");
+
+    CHECK(cellRtcTickAddMonths((CellRtcTick*)(uintptr_t)t1_ea,
+                               (const CellRtcTick*)(uintptr_t)t0_ea, 2) == CELL_OK,
+          "cellRtcTickAddMonths(+2) succeeds");
+    CHECK(cellRtcSetTick((CellRtcDateTime*)(uintptr_t)dt2_ea,
+                         (const CellRtcTick*)(uintptr_t)t1_ea) == CELL_OK,
+          "cellRtcSetTick after AddMonths succeeds");
+    CHECK(vm_read16(dt2_ea + 0) == 2024 && vm_read16(dt2_ea + 2) == 4 && vm_read16(dt2_ea + 4) == 29,
+          "cellRtcTickAddMonths 2024-02-29 + 2m -> 2024-04-29");
+
+    /* 2. Export/Import utilities queue guest OPD callbacks instead of calling host ptrs */
+    CHECK(cellMusicExportInit() == CELL_OK, "cellMusicExportInit");
+    s_sysutil_cb_opd = 0;
+    CHECK(cellMusicExportStart(NULL, (CellMusicExportCallback)(uintptr_t)0x0070A100u,
+                               (void*)(uintptr_t)0x1111u) == (s32)CELL_MUSIC_EXPORT_ERROR_NOT_SUPPORTED,
+          "cellMusicExportStart returns NOT_SUPPORTED without host crash");
+    CHECK(s_sysutil_cb_opd == 0x0070A100u && s_sysutil_cb_args[1] == 0x1111u,
+          "cellMusicExportStart queued guest OPD callback");
+    CHECK(cellMusicExportEnd() == CELL_OK, "cellMusicExportEnd");
+
+    CHECK(cellPhotoExportInit() == CELL_OK, "cellPhotoExportInit");
+    s_sysutil_cb_opd = 0;
+    CHECK(cellPhotoExportStart(NULL, (CellPhotoExportCallback)(uintptr_t)0x0070A200u,
+                               (void*)(uintptr_t)0x2222u) == (s32)CELL_PHOTO_EXPORT_ERROR_NOT_SUPPORTED,
+          "cellPhotoExportStart returns NOT_SUPPORTED without host crash");
+    CHECK(s_sysutil_cb_opd == 0x0070A200u && s_sysutil_cb_args[1] == 0x2222u,
+          "cellPhotoExportStart queued guest OPD callback");
+    CHECK(cellPhotoExportEnd() == CELL_OK, "cellPhotoExportEnd");
+
+    CHECK(cellPhotoImportInit() == CELL_OK, "cellPhotoImportInit");
+    s_sysutil_cb_opd = 0;
+    CHECK(cellPhotoImportStart((CellPhotoImportCallback)(uintptr_t)0x0070A300u,
+                               (void*)(uintptr_t)0x3333u) == (s32)CELL_PHOTO_IMPORT_ERROR_NOT_SUPPORTED,
+          "cellPhotoImportStart returns NOT_SUPPORTED without host crash");
+    CHECK(s_sysutil_cb_opd == 0x0070A300u && s_sysutil_cb_args[2] == 0x3333u,
+          "cellPhotoImportStart queued guest OPD callback");
+    CHECK(cellPhotoImportEnd() == CELL_OK, "cellPhotoImportEnd");
+
+    CHECK(cellVideoExportInit() == CELL_OK, "cellVideoExportInit");
+    s_sysutil_cb_opd = 0;
+    CHECK(cellVideoExportStart(NULL, (CellVideoExportCallback)(uintptr_t)0x0070A400u,
+                               (void*)(uintptr_t)0x4444u) == (s32)CELL_VIDEO_EXPORT_ERROR_NOT_SUPPORTED,
+          "cellVideoExportStart returns NOT_SUPPORTED without host crash");
+    CHECK(s_sysutil_cb_opd == 0x0070A400u && s_sysutil_cb_args[1] == 0x4444u,
+          "cellVideoExportStart queued guest OPD callback");
+    CHECK(cellVideoExportEnd() == CELL_OK, "cellVideoExportEnd");
+}
+
 int main(void)
 {
     test_audio_out_state();
@@ -880,10 +964,11 @@ int main(void)
     test_pamf_audit();
     test_sync2_daisy_userinfo_audit();
     test_l10n_spursjq_audit();
+    test_rtc_and_export_callbacks_audit();
     if (fails) {
         fprintf(stderr, "FAILED: %d check(s)\n", fails);
         return 1;
     }
-    puts("PASS: all post-boot HLE audit checks (audioOut, pad, kb, mouse, videoOut, sync, sync2, daisy, spursJq, l10n, userInfo, pamf, sail)");
+    puts("PASS: all post-boot HLE audit checks (audioOut, pad, kb, mouse, videoOut, sync, sync2, daisy, spursJq, l10n, userInfo, rtc, exportCbs, pamf, sail)");
     return 0;
 }

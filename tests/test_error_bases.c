@@ -19,16 +19,25 @@
 #include "../libs/codec/cellVpost.h"
 #include "../libs/codec/cellPamf.h"
 #include "../libs/codec/cellJpgDec.h"
+#include "../libs/codec/cellJpgEnc.h"
 #include "../libs/codec/cellPngDec.h"
+#include "../libs/codec/cellPngEnc.h"
 #include "../libs/codec/cellGifDec.h"
 #include "../libs/font/cellFont.h"
 #include "../libs/system/cellMsgDialog.h"
+#include "../libs/system/cellRtc.h"
 #include "../libs/system/cellUserInfo.h"
+#include "../libs/misc/cellKey2char.h"
 #include "../libs/misc/cellOskDialog.h"
+#include "../libs/misc/cellPhotoImport.h"
+#include "../libs/hardware/cellCamera.h"
 #include "../libs/hardware/cellUsbd.h"
 #include "../libs/network/cellHttp.h"
 #include "../libs/network/cellSsl.h"
 #include "../libs/network/sceNpBasic.h"
+#include "../libs/network/sceNpClans.h"
+#include "../libs/network/sceNpCommerce2.h"
+#include "../libs/network/sceNpTus.h"
 
 static int fails;
 #define EXPECT(name, value) do { if ((uint32_t)(name) != (uint32_t)(value)) { \
@@ -95,6 +104,17 @@ int main(void)
     EXPECT(CELL_HTTP_ERROR_NO_CONTENT_LENGTH, 0x80710017u);
     EXPECT(CELL_SSL_ERROR_NOT_INITIALIZED,   0x80740001u);
     EXPECT(CELL_SSL_ERROR_INVALID_ARG,       0x80740004u);
+    EXPECT(CELL_RTC_ERROR_INVALID_POINTER,   0x80010602u);
+    EXPECT(CELL_RTC_ERROR_INVALID_YEAR,      0x80010621u);
+    EXPECT(CELL_K2C_ERROR_INVALID_HANDLE,    0x80121302u);
+    EXPECT(CELL_CAMERA_ERROR_NOT_INITIALIZED, 0x80140803u);
+    EXPECT(CELL_CAMERA_ERROR_INVALID_ARGUMENT, 0x80140804u);
+    EXPECT(CELL_JPGENC_ERROR_INVALID_ARGUMENT, 0x80611191u);
+    EXPECT(CELL_PNGENC_ERROR_INVALID_ARGUMENT, 0x80611291u);
+    EXPECT(CELL_PHOTO_IMPORT_ERROR_INVALID_ARGUMENT, 0x8002C703u);
+    EXPECT(SCE_NP_COMMERCE2_ERROR_NOT_INITIALIZED, 0x80023001u);
+    EXPECT(SCE_NP_CLANS_ERROR_NOT_INITIALIZED,     0x80022702u);
+    EXPECT(SCE_NP_TUS_ERROR_NOT_INITIALIZED,       0x8002A102u);
     if (fails) return 1;
     puts("PASS: all verified PS3 module error bases match console/RPCS3");
     return 0;
