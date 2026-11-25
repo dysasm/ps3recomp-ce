@@ -16,6 +16,7 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+uint64_t ps3_system_time_us(void) { return 0; }
 
 int main(void)
 {

@@ -362,6 +362,48 @@ Closed (2026-11-25, Round 2 — deep post-boot audit & 3-repo pipeline):
      `cellSailDescriptorGetUri`.
   5. `cellGameBootCheck` (`libs/system/cellGame.c`): `sysSizeKB` set to `4`
      matching RPCS3.
+- **Round 2b real `cellSail` / `cellAudio` / `cellGcm` movie playback audit**
+  (`port7_sail_fixed.jsonl` with `SAIL_MOVIES=1 PORT_LOGOS=1` vs
+  `rpcs3_gdb12_deep.jsonl`, hitting all 33/33 `cellSail` and 13/13 `cellAudio`
+  imported functions on both sides) uncovered and verified 6 more real PS3 ABI
+  bugs (`tests/test_hle_deep_audit.c`, `tests/test_gcm_io_alloc.c`, 0 unresolved
+  imports, 0 unclassified host/value divergences):
+  1. `cellGcmGetLastFlipTime` (`libs/video/cellGcmSys.c`) & shared `system_time_t`
+     clock (`runtime/syscalls/sys_timer.h/.c`, `runtime/ppu/ppu_sysprx.cpp`,
+     `libs/audio/cellAudio.c`): `cellGcmGetLastFlipTime()` returned raw QPC
+     nanoseconds (1000x too large) and `cellAudioGetPortTimestamp()` anchored to
+     raw Windows QPC uptime (~3.36 days), whereas PS3 hardware & RPCS3 return
+     boot-relative microseconds (`system_time_t`) across all three APIs
+     (`sys_time_get_system_time`, `cellGcmGetLastFlipTime`,
+     `cellAudioGetPortTimestamp`), which titles feed directly into
+     `cellSail*AdapterUpdateAvSync`. All three now share `ps3_system_time_us()`.
+  2. `cellSailPlayerOpenStream` / `CloseStream` / `Start` / `Stop`
+     (`libs/codec/cellSail.h/.c`): wrong signatures dropped `userParam`
+     (`CellSailFuture*` in `r4` for Open/Close/Stop and `r5` for Start), so
+     `PLAYER_CALL_COMPLETED` received `userParam = 0`, skipping `cellSailFutureSet`
+     and causing two 100 ms `cellSailFutureGet` timeout stalls per movie (which
+     also skipped the first ~172 ms of `logo.AVI`). Now forwarded cleanly;
+     video starts at `pts = 0`.
+  3. `cellSailGraphicsAdapterPtsToTimePosition` &
+     `cellSailSoundAdapterPtsToTimePosition` (`libs/codec/cellSail.c`): now
+     reject `CELL_SAIL_INVALID_PTS` (`0xFFFFFFFFFFFFFFFF`) with `0x80610702`
+     without modifying `*pTime` (matching RPCS3 LLE `libsail`) and use
+     overflow-safe 90 kHz → µs math.
+  4. `cellSailSoundAdapterGetFormat` (`libs/codec/cellSail.c`): `chLayout` @+8
+     fixed to `2` (`CELL_SAIL_AUDIO_CHLAYOUT_2CH`, was `0`) and `+0x0C`/`+0x10`
+     zeroed (were `0xFFFFFFFF`/`~0ULL`); exact byte-for-byte match with RPCS3
+     (`01 02 01 00 00 00 bb 80 00 00 00 02 00 00 00 00`).
+  5. `cellSailGraphicsAdapterGetFormat` & `cellSailAviMovieGetMovieInfo`
+     (`libs/codec/cellSail.c`, `libs/codec/sail_movie.h`,
+     `libs/codec/sail_movie_mf.cpp`): queried `MF_MT_FRAME_RATE` via
+     `sail_movie_fps()`, mapping `30000/1001` → `frameRate = 3` @+3 and
+     `colorMatrix = 0xFF` @+0x10 (exact 32-byte match with RPCS3), and reporting
+     exact `scale`/`rate`/`length` (`1001`/`30000`/`156` → `5205 ms = 0x1455`,
+     matching RPCS3 exactly).
+  6. `cellSailSoundAdapterGetFrame` & `cellSail*AdapterUpdateAvSync`
+     (`libs/codec/cellSail.c`): sound adapter now emits 1-based monotonic frame
+     tags (`1, 2, 3...`, matching RPCS3 & graphics adapter), and `UpdateAvSync`
+     uses the 3-argument `(pSelf, tag, timeStamp)` ABI.
 
 ## Status (2026-11-25)
 

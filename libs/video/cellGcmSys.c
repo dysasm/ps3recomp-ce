@@ -16,6 +16,7 @@
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 int64_t ps3_guest_ticks(int64_t host_ticks);   /* sys_timer.c: still while paused */
+uint64_t ps3_system_time_us(void);             /* sys_timer.c: shared boot-anchored us clock */
 #ifdef __APPLE__
 #include <mach/mach_time.h>
 #endif
@@ -332,7 +333,8 @@ static CellGcmVBlankHandler  s_vblank_handler  = NULL;
 static CellGcmUserHandler    s_user_handler    = NULL;
 static CellGcmSecondVHandler s_second_v_handler = NULL;
 
-/* Flip timing */
+/* Flip timing (microseconds, system_time_t -- same clock as sys_time_get_system_time
+ * and cellAudioGetPortTimestamp, verified against RPCS3 GDB trace). */
 static u64 s_last_flip_time = 0;
 
 /* VBlank counter (incremented on each flip as approximation) */
@@ -666,7 +668,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
     s_vblank_handler = NULL;
     s_user_handler = NULL;
     s_second_v_handler = NULL;
-    s_last_flip_time = get_timestamp_ns();
+    s_last_flip_time = ps3_system_time_us();
     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
     s_flip_mode = CELL_GCM_DISPLAY_VSYNC;
     s_debug_level = CELL_GCM_DEBUG_LEVEL0;
@@ -2427,7 +2429,7 @@ static void gcm_fire_pos_flip(rsx_state* st)
     s_flip_direct_pending = 1;
     FLIP_UNLOCK();
     if (s_pos_flip_prepare) {
-        s_last_flip_time = get_timestamp_ns();
+        s_last_flip_time = ps3_system_time_us();
         __atomic_fetch_or(&s_prepared_mask, 1u << (slot & 7u), __ATOMIC_RELEASE);
     }
     gcm_report_copies_flush();
@@ -2911,7 +2913,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 s_flip_req_seq++;
                 s_flip_direct_pending = 1;
                 FLIP_UNLOCK();
-                s_last_flip_time = get_timestamp_ns();
+                s_last_flip_time = ps3_system_time_us();
                 __atomic_fetch_or(&s_prepared_mask, 1u << ((w >> 4) & 7u), __ATOMIC_RELEASE);
             } else {
                 cellGcmSetFlipCommand(w & 0xFFu);
@@ -3904,7 +3906,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
     s_flip_status = CELL_GCM_FLIP_STATUS_WAITING;
     s_flip_req_seq++;
     FLIP_UNLOCK();
-    s_last_flip_time = get_timestamp_ns();
+    s_last_flip_time = ps3_system_time_us();
     if (PS3_FT_ON()) { const uint64_t t = ps3_ft_now();
                        ps3_ft_span(PS3_FT_FLIP_REQ, 0, bufferId, (uint32_t)in_fifo, t, t); }
 

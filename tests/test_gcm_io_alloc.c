@@ -20,6 +20,8 @@ void spu_lockline_unlock(void) { abort(); }
 void (*g_spu_put_hook)(uint32_t ea, uint32_t size);   /* set by cellGcmInit */
 /* the fork's runtime: guest time is host time (never paused) */
 int64_t ps3_guest_ticks(int64_t host_ticks) { return host_ticks; }
+static uint64_t s_fake_sys_time_us = 12345678ULL;
+uint64_t ps3_system_time_us(void) { return s_fake_sys_time_us; }
 
 #define MB 0x100000u
 #define OUT ((u32*)(uintptr_t)0x100)
@@ -127,6 +129,9 @@ int main(void)
     EXPECT_EQ((u32)cellGcmMapMainMemory(0x70000000u, 2 * MB, OUT), (u32)CELL_GCM_ERROR_NO_IO_PAGE_TABLE);
     EXPECT_EQ((u32)cellGcmUnmapEaIoAddress(0x60000000u + 5 * MB), (u32)CELL_OK);
     EXPECT_EQ(map(0x70000000u, MB), 0x800000u + 5 * MB);   /* the freed page is found again */
+
+    /* cellGcmGetLastFlipTime() uses the shared system_time_t microsecond clock, not nanoseconds. */
+    EXPECT_EQ(cellGcmGetLastFlipTime(), s_fake_sys_time_us);
 
     free(vm_base);
     if (g_fails) { fprintf(stderr, "%d check(s) failed\n", g_fails); return 1; }

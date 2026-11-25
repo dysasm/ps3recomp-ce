@@ -338,53 +338,42 @@ s32 cellSailPlayerBoot(CellSailPlayerHandle handle, u64 userParam)
     return CELL_OK;
 }
 
-s32 cellSailPlayerOpenStream(CellSailPlayerHandle handle, const char* path)
+s32 cellSailPlayerOpenStream(CellSailPlayerHandle handle, u64 userParam)
 {
-    /* path is a GUEST address; printing it as a host char* faulted here the
-     * same way it did in CreateDescriptor. Copy it out of guest memory. */
-    char path_host[512];
-    path_host[0] = '\0';
-    if (path) {
-        u32 ea = (u32)(uintptr_t)path;
-        size_t n = 0;
-        while (n < sizeof(path_host) - 1) {
-            char c = (char)vm_read8(ea + (u32)n);
-            if (!c) break;
-            path_host[n++] = c;
-        }
-        path_host[n] = '\0';
-    }
-    printf("[cellSail] PlayerOpenStream(%u, \"%s\") - stub\n", handle,
-           path ? path_host : "null");
+    printf("[cellSail] PlayerOpenStream(%u, userParam=0x%llX)\n", handle,
+           (unsigned long long)userParam);
     const int _sp = sail_player_slot((u32)handle);
     if (_sp < 0)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    /* The host decodes the file the player's descriptor names (the title
-     * passes "" here and the URI in CreateDescriptor). */
-    sail_movie_open_for(_sp, (path && path_host[0]) ? path_host : sail_desc_uri((u32)handle));
-    sail_call(_sp, SAIL_CALL_OPEN_STREAM, SAIL_ST_OPEN_TRANSITION, SAIL_ST_OPENED, 0);
+    /* PS3 SDK: cellSailPlayerOpenStream(pSelf, userParam) opens the stream
+     * queued by cellSailPlayerAddDescriptor; r4 is the caller's userParam
+     * (typically a CellSailFuture*), forwarded to PLAYER_CALL_COMPLETED. */
+    sail_movie_open_for(_sp, sail_desc_uri((u32)handle));
+    sail_call(_sp, SAIL_CALL_OPEN_STREAM, SAIL_ST_OPEN_TRANSITION, SAIL_ST_OPENED, userParam);
     return CELL_OK;
 }
 
-s32 cellSailPlayerCloseStream(CellSailPlayerHandle handle)
+s32 cellSailPlayerCloseStream(CellSailPlayerHandle handle, u64 userParam)
 {
     const int _sp = sail_player_slot((u32)handle);
     if (_sp < 0)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
-    sail_call(_sp, SAIL_CALL_CLOSE_STREAM, SAIL_ST_CLOSE_TRANSITION, SAIL_ST_CLOSED, 0);
+    sail_call(_sp, SAIL_CALL_CLOSE_STREAM, SAIL_ST_CLOSE_TRANSITION, SAIL_ST_CLOSED, userParam);
     return CELL_OK;
 }
 
-s32 cellSailPlayerStart(CellSailPlayerHandle handle)
+s32 cellSailPlayerStart(CellSailPlayerHandle handle, void* pCommand, u64 userParam)
 {
-    printf("[cellSail] PlayerStart(%u)\n", handle);
+    (void)pCommand;
+    printf("[cellSail] PlayerStart(%u, userParam=0x%llX)\n", handle,
+           (unsigned long long)userParam);
     const int _sp = sail_player_slot((u32)handle);
     if (_sp < 0)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     s_sail_players[_sp].state = CELL_SAIL_PLAYER_STATE_RUNNING;
     /* Immediately signal finished since we don't play anything */
     s_sail_players[_sp].state = CELL_SAIL_PLAYER_STATE_FINISHED;
-    sail_call(_sp, SAIL_CALL_START, SAIL_ST_START_TRANSITION, SAIL_ST_RUNNING, 0);
+    sail_call(_sp, SAIL_CALL_START, SAIL_ST_START_TRANSITION, SAIL_ST_RUNNING, userParam);
     /* A movie the host is playing ends when its length has passed, reported
      * from the title's adapter polls like SAIL_EOS_ON_POLL below. */
     if (s_mv.m && s_mv.slot == _sp) {
@@ -432,15 +421,16 @@ static void sail_eos_poll(void)
     }
 }
 
-s32 cellSailPlayerStop(CellSailPlayerHandle handle)
+s32 cellSailPlayerStop(CellSailPlayerHandle handle, u64 userParam)
 {
-    printf("[cellSail] PlayerStop(%u)\n", handle);
+    printf("[cellSail] PlayerStop(%u, userParam=0x%llX)\n", handle,
+           (unsigned long long)userParam);
     const int _sp = sail_player_slot((u32)handle);
     if (_sp < 0)
         return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
     s_sail_players[_sp].state = CELL_SAIL_PLAYER_STATE_FINISHED;
     if (s_mv.slot == _sp) { s_mv.running = 0; s_sail_eos_at[_sp] = 0; }
-    sail_call(_sp, SAIL_CALL_STOP, SAIL_ST_STOP_TRANSITION, SAIL_ST_OPENED, 0);
+    sail_call(_sp, SAIL_CALL_STOP, SAIL_ST_STOP_TRANSITION, SAIL_ST_OPENED, userParam);
     return CELL_OK;
 }
 
@@ -961,47 +951,80 @@ s32 cellSailSoundAdapterGetFrame(u32 pSelf, u32 samples, u32 pInfo)
         u32 w; memcpy(&w, &f, 4);
         out[i] = (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
     }
-    sail_write_frame_info(pInfo, s_mv.snd_buf, s_mv.snd_pos / samples,
+    /* 1-based monotonic frame tag (matches RPCS3 LLE libsail & graphics adapter). */
+    sail_write_frame_info(pInfo, s_mv.snd_buf, (s_mv.snd_pos / samples) + 1u,
                           (unsigned long long)s_mv.snd_pos * 90000ull / 48000ull);
     s_mv.snd_pos += samples;
     return (s32)samples;
 }
 
-/* pts (90 kHz) -> time position (microseconds). */
-s32 cellSailGraphicsAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime)
+static s32 sail_pts_to_time_position(u32 pSelf, u64 pts, u32 pTime)
 {
-    (void)pSelf;
-    if (pTime) vm_write64(pTime, pts * 100u / 9u);
-    return CELL_OK;
-}
-s32 cellSailSoundAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime)
-{
-    (void)pSelf;
-    if (pTime) vm_write64(pTime, pts * 100u / 9u);
+    if (!pSelf || !pTime)
+        return (s32)CELL_SAIL_ERROR_INVALID_ARGUMENT;
+    /* RPCS3 LLE libsail rejects CELL_SAIL_INVALID_PTS (~0ULL) with 0x80610702
+     * and leaves *pTime untouched. */
+    if (pts == CELL_SAIL_INVALID_PTS)
+        return (s32)CELL_SAIL_ERROR_INVALID_PTS_STATE;
+    vm_write64(pTime, (pts / 9ull) * 100ull + (pts % 9ull) * 100ull / 9ull);
     return CELL_OK;
 }
 
-s32 cellSailGraphicsAdapterUpdateAvSync(u32 pSelf, u64 pts) { (void)pSelf; (void)pts; sail_eos_poll(); return CELL_OK; }
-s32 cellSailSoundAdapterUpdateAvSync(u32 pSelf, u64 pts)    { (void)pSelf; (void)pts; return CELL_OK; }
+/* pts (90 kHz) -> time position (microseconds). */
+s32 cellSailGraphicsAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime)
+{
+    return sail_pts_to_time_position(pSelf, pts, pTime);
+}
+s32 cellSailSoundAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime)
+{
+    return sail_pts_to_time_position(pSelf, pts, pTime);
+}
+
+s32 cellSailGraphicsAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp)
+{ (void)pSelf; (void)tag; (void)timeStamp; sail_eos_poll(); return CELL_OK; }
+s32 cellSailSoundAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp)
+{ (void)pSelf; (void)tag; (void)timeStamp; return CELL_OK; }
+
+static u8 sail_fps_code(unsigned num, unsigned den)
+{
+    if (!num || !den) return CELL_SAIL_VIDEO_FRAME_RATE_UNKNOWN;
+    /* Multiply by 1000 for integer matching with ~0.5% tolerance. */
+    const unsigned mfps = (unsigned)(((unsigned long long)num * 1000ull + den / 2u) / den);
+    if (mfps >= 23900 && mfps <= 23990) return CELL_SAIL_VIDEO_FRAME_RATE_24000_1001;
+    if (mfps >= 23991 && mfps <= 24100) return CELL_SAIL_VIDEO_FRAME_RATE_24;
+    if (mfps >= 24900 && mfps <= 25100) return CELL_SAIL_VIDEO_FRAME_RATE_25;
+    if (mfps >= 29900 && mfps <= 29990) return CELL_SAIL_VIDEO_FRAME_RATE_30000_1001;
+    if (mfps >= 29991 && mfps <= 30100) return CELL_SAIL_VIDEO_FRAME_RATE_30;
+    if (mfps >= 49900 && mfps <= 50100) return CELL_SAIL_VIDEO_FRAME_RATE_50;
+    if (mfps >= 59850 && mfps <= 59980) return CELL_SAIL_VIDEO_FRAME_RATE_60000_1001;
+    if (mfps >= 59981 && mfps <= 60100) return CELL_SAIL_VIDEO_FRAME_RATE_60;
+    return CELL_SAIL_VIDEO_FRAME_RATE_UNKNOWN;
+}
+
 /* CellSailVideoFormat: coding s8 @0, scan @1, bitsPerColor @2, frameRate @3,
- * width s16 @4, height s16 @6, pitch @8, alpha @0xC, colorMatrix @0x10,
- * colorRange @0x11. */
+ * width s16 @4, height s16 @6, pitch @8, alpha @0xC, colorMatrix s8 @0x10,
+ * colorRange s8 @0x11. Verified against RPCS3 GDB trace (32 bytes). */
 s32 cellSailGraphicsAdapterGetFormat(u32 pSelf, u32 pFormat)
 {
     SailGfxAdapter* g = sail_gfx(pSelf);
     if (!pFormat || !g || !g->w) return CELL_OK;
+    unsigned fnum = 0, fden = 0;
+    if (s_mv.m) sail_movie_fps(s_mv.m, &fnum, &fden);
     for (u32 i = 0; i < 0x20; i += 4) vm_write32(pFormat + i, 0);
     vm_write8(pFormat + 0, (u8)g->coding);
     vm_write8(pFormat + 2, 8);
+    vm_write8(pFormat + 3, sail_fps_code(fnum, fden));
     vm_write16(pFormat + 4, (u16)g->w);
     vm_write16(pFormat + 6, (u16)g->h);
     vm_write32(pFormat + 8, g->coding == SAIL_CODING_YUV420 ? (u32)g->w : (u32)g->w * 4u);
     vm_write32(pFormat + 0xC, g->alpha);
+    vm_write8(pFormat + 0x10, 0xFFu);                /* CELL_SAIL_VIDEO_COLOR_MATRIX_UNKNOWN (-1) */
     vm_write8(pFormat + 0x11, 1);
     return CELL_OK;
 }
 /* CellSailAudioFormat: coding s8 @0, chNum s8 @1, sampleNum s16 @2, fs @4,
- * chLayout @8, reserved0 @0xC (-1), reserved1 s64 @0x10 (-1). */
+ * chLayout u32 @8, sampleLayout/reserved0 s32 @0xC, reserved1 s64 @0x10.
+ * Verified against RPCS3 GDB trace: 01 02 0100 0000BB80 00000002 00000000. */
 s32 cellSailSoundAdapterGetFormat(u32 pSelf, u32 pFormat)
 {
     (void)pSelf;
@@ -1010,9 +1033,9 @@ s32 cellSailSoundAdapterGetFormat(u32 pSelf, u32 pFormat)
     vm_write8(pFormat + 1, 2);
     vm_write16(pFormat + 2, (u16)SAIL_SND_SAMPLES);
     vm_write32(pFormat + 4, 48000);
-    vm_write32(pFormat + 8, 0);
-    vm_write32(pFormat + 0xC, 0xFFFFFFFFu);
-    vm_write64(pFormat + 0x10, ~0ull);
+    vm_write32(pFormat + 8, CELL_SAIL_AUDIO_CHLAYOUT_2CH);
+    vm_write32(pFormat + 0xC, 0);
+    vm_write64(pFormat + 0x10, 0);
     return CELL_OK;
 }
 /* The title's free callback gets the frames back here, and the movie closes. */
@@ -1030,18 +1053,29 @@ s32 cellSailSoundAdapterFinalize(u32 pSelf)    { (void)pSelf; return CELL_OK; }
 /* cellSailSoundAdapterSetPreferredFormat -- NID 0x1C9D5E5A (port-registered). */
 s32 cellSailSoundAdapterSetPreferredFormat(u32 pSelf, u32 pFormat) { (void)pSelf; (void)pFormat; return CELL_OK; }
 /* cellSailAviMovieGetMovieInfo -- NID 0x6E83F5C0 (port-registered). Zero, or
- * with a movie open: scale @0x1C, rate @0x20 and length @0x24 in frames, which
- * a PhyreEngine title turns into the length in ms (length * scale * 1000 / rate). */
+ * with a movie open: width @0x14, height @0x18, scale @0x1C, rate @0x20 and
+ * length @0x24 in frames, which a PhyreEngine title turns into the length in ms
+ * (length * scale * 1000 / rate). */
 s32 cellSailAviMovieGetMovieInfo(u32 pSelf, u32 pInfo)
 {
     (void)pSelf;
     if (!pInfo || !s_mv.m) return CELL_OK;
     const long long us = sail_movie_duration_us(s_mv.m);
+    unsigned fnum = 0, fden = 0;
+    sail_movie_fps(s_mv.m, &fnum, &fden);
     vm_write32(pInfo + 0x14, (u32)sail_movie_width(s_mv.m));
     vm_write32(pInfo + 0x18, (u32)sail_movie_height(s_mv.m));
-    vm_write32(pInfo + 0x1C, 1000);
-    vm_write32(pInfo + 0x20, 1000000);
-    vm_write32(pInfo + 0x24, (u32)(us / 1000));     /* in 1 ms "frames" */
+    if (fnum && fden && us > 0) {
+        u32 frames = (u32)(((unsigned long long)us * fnum + (unsigned long long)fden * 500000ull) /
+                           ((unsigned long long)fden * 1000000ull));
+        vm_write32(pInfo + 0x1C, fden);
+        vm_write32(pInfo + 0x20, fnum);
+        vm_write32(pInfo + 0x24, frames);
+    } else {
+        vm_write32(pInfo + 0x1C, 1000);
+        vm_write32(pInfo + 0x20, 1000000);
+        vm_write32(pInfo + 0x24, (u32)(us / 1000)); /* in 1 ms "frames" */
+    }
     return CELL_OK;
 }
 
