@@ -455,9 +455,21 @@ static void test_sync_lfqueue_audit(void)
           "cellSyncLFQueuePop succeeds");
     CHECK(vm_read32(out_ea) == 0x11223344u, "LFQueuePop returns pushed payload");
 
-    /* Verify no 64-bit host pointer (vm_base) was written into guest LFQueue memory. */
-    const CellSyncLFQueue* lfq_h = (const CellSyncLFQueue*)(s_guest_mem + q_ea);
-    CHECK(lfq_h->buffer_ea == buf_ea, "CellSyncLFQueue stores 32-bit guest buffer_ea, not host pointer");
+    /* Guest-visible header matches Sony fw 4.93 libsync.sprx: BE size @+0x10,
+     * depth @+0x14, u64 buffer EA @+0x18 (never a host pointer), dir @+0x24. */
+    CHECK(sizeof(CellSyncLFQueue) == 128, "sizeof(CellSyncLFQueue) == 128");
+    CHECK(vm_read32(q_ea + 0x10) == 16u, "LFQueue size is BE u32 @+0x10");
+    CHECK(vm_read32(q_ea + 0x14) == 4u, "LFQueue depth is BE u32 @+0x14");
+    CHECK(vm_read64(q_ea + 0x18) == (u64)buf_ea, "LFQueue buffer is BE u64 guest EA @+0x18");
+    CHECK(vm_read32(q_ea + 0x24) == CELL_SYNC_LFQUEUE_DIR_POP, "LFQueue direction is BE u32 @+0x24");
+    CHECK(vm_read32(q_ea + 0x00) == 0 && vm_read32(q_ea + 0x0C) == 0, "LFQueue +0x00..+0x0F zero after init");
+
+    /* Sony: an unaligned queue -> CELL_SYNC_ERROR_ALIGN (0x80410110), NULL -> 0x80410111. */
+    CHECK(cellSyncLFQueueInitialize((CellSyncLFQueue*)(uintptr_t)(q_ea + 4), (void*)(uintptr_t)buf_ea,
+                                    16, 4, CELL_SYNC_LFQUEUE_DIR_POP, NULL) == (s32)0x80410110,
+          "LFQueueInitialize(unaligned) -> CELL_SYNC_ERROR_ALIGN");
+    CHECK(cellSyncLFQueueInitialize(NULL, (void*)(uintptr_t)buf_ea, 16, 4, 0, NULL) == (s32)0x80410111,
+          "LFQueueInitialize(NULL) -> CELL_SYNC_ERROR_NULL_POINTER");
 }
 
 static void test_sync_barrier_rwm_audit(void)

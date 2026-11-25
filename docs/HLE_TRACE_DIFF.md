@@ -688,6 +688,43 @@ and `libhttp.sprx`) using clean-room PPU probe ELFs with `0xAA`-sentinel dumps:
   0 unresolved imports, 0 unclassified `host`/`value` divergences, and
   `_cellSpursTasksetAttributeInitialize` resolved out of the diff).
 
+### Round 8: `cellSyncLFQueue` line layout, `cellGifDec`/`cellJpgDec` structs, GCM display-info EA & fourth error-base sweep (2026-11-25)
+
+Clean-room PPU probe ELFs against stock local RPCS3 v0.0.43-20645 with firmware
+4.93 LLE `libsync`, `libgifdec`, `libjpgdec`, `libsysutil_*`, `libgem`,
+`libhttp`, `libfontFT` (`0xAA` sentinel dumps, `r3` via `sys_tty_write`):
+
+- **`CellSyncLFQueue` (`libs/sync/cellSync.{h,c}`):** Sony's init on a zeroed
+  128-byte line writes BE `size @+0x10`, `depth @+0x14`, `u64 buffer @+0x18`,
+  `direction @+0x24` (plus unmodelled `+0x20 = 0xFFFFFFFF`, `+0x2C = 2` for
+  dir 2). The HLE struct was a host-native 32-byte layout; it is now the 128-byte
+  line with that header and private ring state at `+0x40..+0x4F`. NULL →
+  `0x80410111`, queue `+4` → `0x80410110` (`ALIGN`, now enforced), `0xAA`-filled
+  line → `0x8041010F` (`STAT`, not modelled).
+- **`cellGifDec`/`cellJpgDec`:** `CellXxxDecSrc` holds 32-bit `fileName` and
+  `streamPtr` EAs (the HLE read an inline `char[]` and a `u64`, shifting every
+  later field). `CellGifDecInfo` = 8 BE words with `SSizeOfGlobalColorTable =
+  (packed & 7) + 1`; `CellGifDecOutParam` = 32 bytes including `outputBitDepth
+  @+0x14`; `CellJpgDecOutParam` uses `+0x00..+0x23`; `CellJpgDecInParam` is
+  `commandPtr, downScale, method, outputMode, outputColorSpace, u8
+  outputColorAlpha`.
+- **Host-pointer scan:** `cellGcmGetDisplayBufferByFlipIndex` (NID `0x371674CF`,
+  registered) and `cellGcmGetDisplayInfo` returned `&s_display_buffers[]`. They
+  now publish a BE `CellGcmDisplayInfo` mirror at `VM_HLE_INJECT_BASE + 0x7000`
+  and return its EA. `cellGcmGetTileInfo`/`GetZcullInfo` still return host
+  pointers but are not NID-registered.
+- **Error bases:** `CELL_BGDL 0x8002B000`, `CELL_IMEJP 0x8002BF00`,
+  `CELL_MUSIC_DECODE(2) 0x8002C100`, `CELL_PHOTO_EXPORT 0x8002C200`,
+  `CELL_PRINT 0x8002C400`, `CELL_VIDEO_UPLOAD 0x8002D000`, `CELL_GEM 0x80121800`,
+  `CELL_HTTPS` on the shared `0x80710000`, `CELL_FONTFT 0x80540000`.
+- **Remaining `endian_audit.py` HLE suspects are false positives:** `cellPamf`
+  keeps reader state in a host shadow table keyed by the guest EA, and
+  `sceNpGetOnlineId` writes only `char` arrays.
+- **Verification:** `test_error_bases.c`, `test_hle_deep_audit.c`, new
+  `test_imgdec_layouts.c` (expects the Sony-measured words) and
+  `test_gcm_io_alloc.c` pass; the full `audit_hle.py` cycle is recorded in the
+  the port's Round 8 handover.
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

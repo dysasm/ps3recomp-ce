@@ -133,6 +133,21 @@ int main(void)
     /* cellGcmGetLastFlipTime() uses the shared system_time_t microsecond clock, not nanoseconds. */
     EXPECT_EQ(cellGcmGetLastFlipTime(), s_fake_sys_time_us);
 
+    /* cellGcmGetDisplayInfo / GetDisplayBufferByFlipIndex hand the title a 32-bit GUEST pointer to big-endian
+     * CellGcmDisplayInfo (offset, pitch, width, height), never a host pointer into s_display_buffers. */
+    s_display_buffers[1].offset = 0x00400000u; s_display_buffers[1].pitch = 0x1400u;
+    s_display_buffers[1].width  = 1280u;       s_display_buffers[1].height = 720u;
+    {
+        uintptr_t p = (uintptr_t)cellGcmGetDisplayInfo(1);
+        EXPECT_EQ(p, (uintptr_t)(ppu_hle_inject_base + 0x7000u + 16u));
+        EXPECT_EQ(vm_read32((u32)p + 0x0), 0x00400000u);
+        EXPECT_EQ(vm_read32((u32)p + 0x4), 0x1400u);
+        EXPECT_EQ(vm_read32((u32)p + 0x8), 1280u);
+        EXPECT_EQ(vm_read32((u32)p + 0xC), 720u);
+        s_prepare_used = 0;
+        EXPECT_EQ((uintptr_t)cellGcmGetDisplayBufferByFlipIndex(1), p);
+    }
+
     free(vm_base);
     if (g_fails) { fprintf(stderr, "%d check(s) failed\n", g_fails); return 1; }
     puts("PASS: GCM IO first fit, map refused before Init and when IO space is full, Init window kept");
