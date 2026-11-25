@@ -725,6 +725,46 @@ Clean-room PPU probe ELFs against stock local RPCS3 v0.0.43-20645 with firmware
   `test_gcm_io_alloc.c` pass; the full `audit_hle.py` cycle is recorded in the
   the port's Round 8 handover.
 
+### Round 9: `CellSpursJobQueueAttribute` layout, the rest of the `CellSyncLFQueue` line, `cellGemEnd` (2026-11-26)
+
+The boot trace had no new `host`/`value` divergences. Its first real `mem1`
+divergence in a title-used function was `cellSpursJobQueueAttributeInitialize`:
+RPCS3 (LLE `libspurs_jq`) wrote 16 bytes at `arg0+0x04`, the port 32 bytes at
+`arg0+0x00` in a different layout. Clean-room probe ELFs (same rig as Round 8;
+`0xAA`/zero buffers, `r3` and buffer words via `sys_tty_write`) on firmware
+4.93 `libspurs_jq.sprx`, `libsre.sprx` and `libgem.sprx` measured:
+
+- **`CellSpursJobQueueAttribute` (`libs/spurs/cellSpursJq.{h,c}`):**
+  `Initialize` writes `+0x04..+0x13` only (`+0x00` is left as is, no alignment
+  check): BE `maxGrab = 4 @+0x04`, `maxSizeJobDescriptor = 0x100 @+0x08`, four
+  flag bytes `@+0x0C..+0x0F` (`submitWithEntryLock`, `doBusyWaiting`,
+  `isHaltOnError`, `isJobTypeMemoryCheck`, default 0, stored as the low byte of
+  the argument), `maxNumJobsOnASpu = 0xFF @+0x10`. `SetMaxGrab` accepts 1..16,
+  `SetMaxSizeJobDescriptor` 0x100..0x380 in steps of 0x80,
+  `SetGrabParameters(attr, maxNumJobsOnASpu, maxGrab)` 0..0xFF and 1..16; a
+  rejected value returns `0x80410A02` and changes nothing, NULL returns
+  `0x80410A11`. The HLE wrote a made-up `{maxJobs, maxGrab, priorities[8],
+  flags}` layout and had only two of the eight entry points.
+- **`CellSyncLFQueue` (`libs/sync/cellSync.{h,c}`):** per direction, `+0x20` is
+  `0xFFFFFFFF` (dir 0..2) or `0xFFFF0000` (dir 3), `+0x28` is 0 or `0xFFFFFFFF`
+  (dir 3), `+0x2C = 2` always, dir 3 also sets `+0x30`/`+0x50 = 0xFFFF0000` and
+  bit 0 of the buffer EA, and `eaSignal` is a BE `u64 @+0x70` for every
+  direction. A line holding `+0x2C = 2` is treated as initialised: the same
+  arguments return `CELL_OK`, any change `INVAL` (so dir 3 never re-inits); any
+  other non-zero line returns `STAT` untouched. `size` may be 0 but must be a
+  multiple of 16 up to 0x4000; `depth` is 1..0x7FFF; `direction` 0..3; the
+  buffer must be 16-aligned (`ALIGN`). Initialize never touches the buffer (the
+  HLE zeroed `size * depth` bytes of it). `GetEntrySize` was missing;
+  `GetDirection`/`Depth`/`Size`/`Clear` now return `ALIGN` for an unaligned queue.
+- **`cellGem`:** `cellGemEnd` before `cellGemInit` returns `0x80121803`
+  (`NOT_INITIALIZED`); the HLE returned `CELL_OK`. `cellGemGetMemorySize`
+  (1..4 → `0x120000`/`0x120000`/`0x140000`/`0x140000`, 0/5/-1 → `0x80121804`) and
+  the pre-init `GetState`/`GetInfo`/`GetStatusFlags` returns already matched.
+- **Verification:** `test_hle_deep_audit.c` (`test_sync_lfqueue_r9`,
+  `test_spurs_jq_attr_r9`; the LFQueue checks fail against the Round 8 code) and
+  `libs/hardware/tests/test_gem_state.c` pass; full `audit_hle.py` cycle in the
+  KB page `2026-11-26-spursjq-attr-lfqueue-gem-round9-audit.md`.
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

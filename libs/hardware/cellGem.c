@@ -30,6 +30,8 @@ s32 cellGemInit(const CellGemAttribute* attr)
 
 s32 cellGemEnd(void)
 {
+    /* fw 4.93 libgem: cellGemEnd before cellGemInit -> NOT_INITIALIZED. */
+    if (!s_initialized) return (s32)CELL_GEM_ERROR_NOT_INITIALIZED;
     printf("[cellGem] End()\n");
     s_initialized = 0;
     return CELL_OK;

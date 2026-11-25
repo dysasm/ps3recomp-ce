@@ -28,6 +28,8 @@ int main(void)
     vm_write32(0x100 + 4, 2);   /* maxConnect */
 
     assert((u32)cellGemGetState(0, 0, 0, state) == CELL_GEM_ERROR_NOT_INITIALIZED);
+    /* fw 4.93 libgem: cellGemEnd before cellGemInit -> NOT_INITIALIZED. */
+    assert((u32)cellGemEnd() == CELL_GEM_ERROR_NOT_INITIALIZED);
     assert(cellGemInit(attr) == CELL_OK);
     assert((u32)cellGemGetState(0, 0, 0, NULL) == CELL_GEM_ERROR_INVALID_ARGUMENT);
 
@@ -37,6 +39,7 @@ int main(void)
 
     assert(cellGemEnd() == CELL_OK);
     assert((u32)cellGemGetState(0, 0, 0, state) == CELL_GEM_ERROR_NOT_INITIALIZED);
+    assert((u32)cellGemEnd() == CELL_GEM_ERROR_NOT_INITIALIZED);
     free(vm_base);
     puts("cellGemGetState answers CELL_GEM_NOT_CONNECTED for a missing controller");
     return 0;
