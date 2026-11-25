@@ -101,7 +101,7 @@ s32 cellVideoOutGetState(u32 videoOut, u32 deviceIndex, CellVideoOutState* state
         state->displayMode.aspect       = CELL_VIDEO_OUT_ASPECT_16_9;
         state->displayMode.refreshRates = ps3_bswap16(0x0001); /* 59.94Hz flag */
     } else {
-        state->state = 0; /* disabled */
+        state->state = 1; /* CELL_VIDEO_OUT_OUTPUT_STATE_DISABLED */
     }
 
     return CELL_OK;

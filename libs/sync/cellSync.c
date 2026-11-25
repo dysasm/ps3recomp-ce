@@ -621,16 +621,18 @@ s32 cellSyncLFQueuePush(CellSyncLFQueue* queue, const void* data)
     if (!queue || !data)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    int spins = 0;
-    while (atomic_load(&queue->count) >= queue->depth) {
-        if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
-    }
+    for (;;) {
+        int spins = 0;
+        while (atomic_load(&queue->count) >= queue->depth) {
+            if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+        }
 
-    queue_spinlock_acquire(&queue->lock);
+        queue_spinlock_acquire(&queue->lock);
 
-    if (atomic_load(&queue->count) >= queue->depth) {
+        if (atomic_load(&queue->count) < queue->depth)
+            break;
+
         queue_spinlock_release(&queue->lock);
-        return cellSyncLFQueuePush(queue, data);
     }
 
     u32 tail = atomic_load(&queue->tail);
@@ -679,16 +681,18 @@ s32 cellSyncLFQueuePop(CellSyncLFQueue* queue, void* data)
     if (!queue || !data)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    int spins = 0;
-    while (atomic_load(&queue->count) == 0) {
-        if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
-    }
+    for (;;) {
+        int spins = 0;
+        while (atomic_load(&queue->count) == 0) {
+            if (++spins > 1000) { SYNC_YIELD(); spins = 0; }
+        }
 
-    queue_spinlock_acquire(&queue->lock);
+        queue_spinlock_acquire(&queue->lock);
 
-    if (atomic_load(&queue->count) == 0) {
+        if (atomic_load(&queue->count) > 0)
+            break;
+
         queue_spinlock_release(&queue->lock);
-        return cellSyncLFQueuePop(queue, data);
     }
 
     u32 head = atomic_load(&queue->head);
@@ -737,7 +741,7 @@ s32 cellSyncLFQueueGetDirection(const CellSyncLFQueue* queue, u32* dir)
     if (!queue || !dir)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    *dir = queue->direction;
+    *dir = ps3_bswap32(queue->direction);
     return CELL_OK;
 }
 
@@ -748,7 +752,7 @@ s32 cellSyncLFQueueDepth(const CellSyncLFQueue* queue, u32* depth)
     if (!queue || !depth)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    *depth = queue->depth;
+    *depth = ps3_bswap32(queue->depth);
     return CELL_OK;
 }
 
@@ -759,7 +763,7 @@ s32 cellSyncLFQueueSize(CellSyncLFQueue* queue, u32* size)
     if (!queue || !size)
         return CELL_SYNC_ERROR_NULL_POINTER;
 
-    *size = atomic_load(&queue->count);
+    *size = ps3_bswap32(atomic_load(&queue->count));
     return CELL_OK;
 }
 

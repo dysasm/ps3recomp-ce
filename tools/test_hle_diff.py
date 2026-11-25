@@ -219,6 +219,21 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(r["resolved_baseline"], ["cellFixed"])
         self.assertIn("Triage vs baseline", out)
 
+    def test_volatile_error_mismatch(self):
+        # cellKbRead is in DEFAULT_VOLATILE, so 0 vs NO_DEVICE (setup diff) and
+        # matching NO_DEVICE vs NO_DEVICE are ignored, while disagreeing error
+        # codes (wrong error base 0x80121205 vs real 0x80121007) are caught.
+        a = [call(1, 0, "cellKbRead", 0, args=[0, 0x1000] + [0] * 6, argc=2),
+             call(1, 1, "cellKbRead", 0x80121007, args=[1, 0x1000] + [0] * 6, argc=2),
+             call(1, 2, "cellKbRead", 0x80121205, args=[2, 0x1000] + [0] * 6, argc=2)]
+        b = [call(0x1000000, 0, "cellKbRead", 0x80121007, args=[0, 0x1000] + [0] * 6, argc=2),
+             call(0x1000000, 1, "cellKbRead", 0x80121007, args=[1, 0x1000] + [0] * 6, argc=2),
+             call(0x1000000, 2, "cellKbRead", 0x80121007, args=[2, 0x1000] + [0] * 6, argc=2)]
+        _, r = self.run_diff(a, b)
+        self.assertEqual(r["first"][0]["a"]["seq"], 2)
+        self.assertEqual(r["first"][0]["diffs"][0][0], "ret")
+        self.assertIn("0x80121205 vs 0x80121007", r["first"][0]["diffs"][0][1])
+
 
 class LogConvertTest(unittest.TestCase):
     """rpcs3_probe/rpcs3_log2calltrace.py on lines in RPCS3's log formats."""

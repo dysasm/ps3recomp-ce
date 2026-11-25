@@ -15,14 +15,17 @@ extern "C" {
 #endif
 
 /* ---------------------------------------------------------------------------
- * Error codes
+ * Error codes (PS3 sys/keyboard.h; verified against RPCS3 GDB trace)
  * -----------------------------------------------------------------------*/
 
-#define CELL_KB_ERROR_FATAL                 (CELL_ERROR_BASE_KB | 0x01)
-#define CELL_KB_ERROR_INVALID_PARAMETER     (CELL_ERROR_BASE_KB | 0x02)
-#define CELL_KB_ERROR_ALREADY_INITIALIZED   (CELL_ERROR_BASE_KB | 0x03)
-#define CELL_KB_ERROR_UNINITIALIZED         (CELL_ERROR_BASE_KB | 0x04)
-#define CELL_KB_ERROR_NO_DEVICE             (CELL_ERROR_BASE_KB | 0x05)
+#define CELL_KB_ERROR_FATAL                         (CELL_ERROR_BASE_KB | 0x01)
+#define CELL_KB_ERROR_INVALID_PARAMETER             (CELL_ERROR_BASE_KB | 0x02)
+#define CELL_KB_ERROR_ALREADY_INITIALIZED           (CELL_ERROR_BASE_KB | 0x03)
+#define CELL_KB_ERROR_UNINITIALIZED                 (CELL_ERROR_BASE_KB | 0x04)
+#define CELL_KB_ERROR_RESOURCE_ALLOCATION_FAILED    (CELL_ERROR_BASE_KB | 0x05)
+#define CELL_KB_ERROR_READ_FAILED                   (CELL_ERROR_BASE_KB | 0x06)
+#define CELL_KB_ERROR_NO_DEVICE                     (CELL_ERROR_BASE_KB | 0x07)
+#define CELL_KB_ERROR_SYS_SETTING_FAILED            (CELL_ERROR_BASE_KB | 0x08)
 
 /* ---------------------------------------------------------------------------
  * Constants
@@ -148,6 +151,7 @@ typedef struct CellKbInfo {
 s32 cellKbInit(u32 max_connect);
 s32 cellKbEnd(void);
 s32 cellKbGetData(u32 port_no, CellKbData* data);
+s32 cellKbRead(u32 port_no, CellKbData* data);
 s32 cellKbGetInfo(CellKbInfo* info);
 s32 cellKbSetReadMode(u32 port_no, u32 rmode);
 s32 cellKbSetCodeType(u32 port_no, u32 codetype);

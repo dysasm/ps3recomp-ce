@@ -335,8 +335,16 @@ def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
     out = []
     key = key_of(ca)
     argc = ca.get("argc", cb.get("argc", arity.get(key)))
-    if not volatile:
-        ra, rb = u(ca.get("ret")), u(cb.get("ret"))
+    ra, rb = u(ca.get("ret")), u(cb.get("ret"))
+    if volatile:
+        # Even on volatile functions (input polls, timestamps), if both sides
+        # return a CELL error code and the codes disagree, that is an ABI bug
+        # (e.g. wrong error base 0x80121205 vs 0x80121007), never timing noise.
+        if ra is not None and rb is not None:
+            ra32, rb32 = ra & 0xFFFFFFFF, rb & 0xFFFFFFFF
+            if is_error(ra32) and is_error(rb32) and ra32 != rb32:
+                out.append(("ret", "ret 0x%08X vs 0x%08X" % (ra32, rb32)))
+    else:
         if ra is not None and rb is not None and high_word(ra) != high_word(rb):
             # a 64-bit value where the other side has a 32-bit one: typically
             # a host pointer handed to the guest (guest addresses are 32-bit)

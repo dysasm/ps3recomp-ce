@@ -176,12 +176,8 @@ s32 cellKbGetData(u32 port_no, CellKbData* data)
 
     KbPortState* kb = &s_kb_ports[port_no];
 
-    if (!kb->connected) {
-        vm_write32(ea + 0x00, 0);
-        vm_write32(ea + 0x04, 0);
-        vm_write32(ea + 0x08, 0);
+    if (!kb->connected)
         return CELL_KB_ERROR_NO_DEVICE;
-    }
 
     vm_write32(ea + 0x00, kb->led);
     vm_write32(ea + 0x04, kb->mkey);
