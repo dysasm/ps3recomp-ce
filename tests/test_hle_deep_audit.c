@@ -472,6 +472,158 @@ static void test_sync_lfqueue_audit(void)
           "LFQueueInitialize(NULL) -> CELL_SYNC_ERROR_NULL_POINTER");
 }
 
+/* Round 9: the rest of the CellSyncLFQueue line and its argument checks,
+ * as measured on firmware 4.93 libsync (libsre.sprx) with 0xAA/zero lines. */
+static void test_sync_lfqueue_r9(void)
+{
+    const u32 buf_ea = 0xC000;   /* 16-aligned, 256 bytes */
+    const u32 sig_ea = 0xC100;
+    const u32 out_ea = 0xC180;
+    const u32 q0 = 0xC200, q2 = 0xC280, q3 = 0xC300, qd = 0xC380, qm = 0xC400, qe = 0xC480;
+#define LFQ(ea) ((CellSyncLFQueue*)(uintptr_t)(ea))
+#define LFQBUF(ea) ((void*)(uintptr_t)(ea))
+
+    /* Initialize leaves the data buffer alone. */
+    memset(s_guest_mem + buf_ea, 0xAA, 256);
+    CHECK(cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 16, 8, 0, NULL) == CELL_OK,
+          "LFQ r9: dir 0 init");
+    CHECK(s_guest_mem[buf_ea] == 0xAA && s_guest_mem[buf_ea + 127] == 0xAA,
+          "LFQ r9: Initialize does not clear the data buffer");
+    CHECK(vm_read32(q0 + 0x20) == 0xFFFFFFFFu && vm_read32(q0 + 0x28) == 0 &&
+          vm_read32(q0 + 0x2C) == 2u && vm_read64(q0 + 0x18) == (u64)buf_ea,
+          "LFQ r9: dir 0 line +0x20=FFFFFFFF +0x28=0 +0x2C=2, buffer EA as given");
+
+    CHECK(cellSyncLFQueueInitialize(LFQ(q2), LFQBUF(buf_ea), 16, 8, 2, LFQBUF(sig_ea)) == CELL_OK,
+          "LFQ r9: dir 2 init with eaSignal");
+    CHECK(vm_read64(q2 + 0x70) == (u64)sig_ea && vm_read32(q2 + 0x24) == 2u &&
+          vm_read32(q2 + 0x30) == 0 && vm_read32(q2 + 0x50) == 0,
+          "LFQ r9: dir 2 eaSignal BE u64 @+0x70, +0x30/+0x50 zero");
+
+    CHECK(cellSyncLFQueueInitialize(LFQ(q3), LFQBUF(buf_ea), 16, 8, 3, NULL) == CELL_OK,
+          "LFQ r9: dir 3 init");
+    CHECK(vm_read64(q3 + 0x18) == ((u64)buf_ea | 1u) && vm_read32(q3 + 0x20) == 0xFFFF0000u &&
+          vm_read32(q3 + 0x28) == 0xFFFFFFFFu && vm_read32(q3 + 0x2C) == 2u &&
+          vm_read32(q3 + 0x30) == 0xFFFF0000u && vm_read32(q3 + 0x50) == 0xFFFF0000u,
+          "LFQ r9: dir 3 line (buffer|1, +0x20=FFFF0000, +0x28=FFFFFFFF, +0x30/+0x50=FFFF0000)");
+    CHECK(cellSyncLFQueueInitialize(LFQ(q3), LFQBUF(buf_ea), 16, 8, 3, NULL) == (s32)CELL_SYNC_ERROR_INVAL,
+          "LFQ r9: dir 3 re-init with the same args -> INVAL");
+    vm_write32(out_ea, 0x5A5A5A5Au);
+    CHECK(cellSyncLFQueuePush(LFQ(q3), LFQBUF(out_ea)) == CELL_OK &&
+          vm_read32(buf_ea) == 0x5A5A5A5Au, "LFQ r9: dir 3 push lands at the buffer, bit 0 masked");
+
+    /* Re-init of an initialised line: same args OK, any change INVAL. */
+    CHECK(cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 16, 8, 0, NULL) == CELL_OK,
+          "LFQ r9: re-init with the same args -> OK");
+    CHECK(cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 16, 4, 0, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 16, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea + 16), 16, 8, 0, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 32, 8, 0, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(q0), LFQBUF(buf_ea), 16, 8, 0, LFQBUF(sig_ea)) == (s32)CELL_SYNC_ERROR_INVAL,
+          "LFQ r9: re-init with a different depth/dir/buffer/size/eaSignal -> INVAL");
+
+    /* A non-zero line without the +0x2C marker -> STAT and untouched; a line
+     * with only the marker compares (and differs) -> INVAL. */
+    memset(s_guest_mem + qd, 0, 128);
+    vm_write32(qd + 0x40, 1);
+    CHECK(cellSyncLFQueueInitialize(LFQ(qd), LFQBUF(buf_ea), 16, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_STAT &&
+          vm_read32(qd + 0x10) == 0, "LFQ r9: dirty line -> STAT, header untouched");
+    memset(s_guest_mem + qm, 0, 128);
+    vm_write32(qm + 0x2C, 2);
+    CHECK(cellSyncLFQueueInitialize(LFQ(qm), LFQBUF(buf_ea), 16, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL,
+          "LFQ r9: line with only +0x2C=2 -> INVAL");
+
+    /* Argument checks. */
+    memset(s_guest_mem + qe, 0, 128);
+    CHECK(cellSyncLFQueueInitialize(LFQ(qe), NULL, 16, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER,
+          "LFQ r9: NULL buffer -> NULL_POINTER");
+    CHECK(cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea + 4), 16, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_ALIGN,
+          "LFQ r9: buffer+4 -> ALIGN");
+    CHECK(cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 17, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 4, 8, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 0x4010, 1, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 16, 0, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 0, 0x8000, 1, NULL) == (s32)CELL_SYNC_ERROR_INVAL &&
+          cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 16, 8, 4, NULL) == (s32)CELL_SYNC_ERROR_INVAL,
+          "LFQ r9: size 17/4/0x4010, depth 0/0x8000, dir 4 -> INVAL");
+    CHECK(vm_read32(qe + 0x2C) == 0, "LFQ r9: rejected args leave the line zero");
+    CHECK(cellSyncLFQueueInitialize(LFQ(qe), LFQBUF(buf_ea), 0, 0x7FFF, 1, NULL) == CELL_OK,
+          "LFQ r9: size 0, depth 0x7FFF accepted");
+
+    /* Getters: entry size; NULL -> NULL_POINTER; queue+4 -> ALIGN. */
+    CHECK(cellSyncLFQueueGetEntrySize(LFQ(q2), (u32*)(uintptr_t)out_ea) == CELL_OK &&
+          vm_read32(out_ea) == 16u, "LFQ r9: GetEntrySize writes BE 16");
+    CHECK(cellSyncLFQueueGetEntrySize(NULL, (u32*)(uintptr_t)out_ea) == (s32)CELL_SYNC_ERROR_NULL_POINTER &&
+          cellSyncLFQueueGetEntrySize(LFQ(q2), NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER &&
+          cellSyncLFQueueGetEntrySize(LFQ(q2 + 4), (u32*)(uintptr_t)out_ea) == (s32)CELL_SYNC_ERROR_ALIGN,
+          "LFQ r9: GetEntrySize NULL/unaligned");
+    CHECK(cellSyncLFQueueGetDirection(LFQ(q2 + 4), (u32*)(uintptr_t)out_ea) == (s32)CELL_SYNC_ERROR_ALIGN &&
+          cellSyncLFQueueDepth(LFQ(q2 + 4), (u32*)(uintptr_t)out_ea) == (s32)CELL_SYNC_ERROR_ALIGN &&
+          cellSyncLFQueueSize(LFQ(q2 + 4), (u32*)(uintptr_t)out_ea) == (s32)CELL_SYNC_ERROR_ALIGN &&
+          cellSyncLFQueueClear(LFQ(q2 + 4)) == (s32)CELL_SYNC_ERROR_ALIGN,
+          "LFQ r9: GetDirection/Depth/Size/Clear on queue+4 -> ALIGN");
+    CHECK(cellSyncLFQueueGetDirection(LFQ(q2), NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER &&
+          cellSyncLFQueueDepth(LFQ(q2), NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER &&
+          cellSyncLFQueueSize(LFQ(q2), NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER &&
+          cellSyncLFQueueClear(NULL) == (s32)CELL_SYNC_ERROR_NULL_POINTER,
+          "LFQ r9: getters/Clear NULL -> NULL_POINTER");
+#undef LFQ
+#undef LFQBUF
+}
+
+/* Round 9: CellSpursJobQueueAttribute as firmware 4.93 libspurs_jq.sprx
+ * writes it (0xAA-filled buffer; the game's RPCS3 trace writes the same
+ * 16 bytes at +0x04). */
+static void test_spurs_jq_attr_r9(void)
+{
+    const u32 a = 0xC600;
+#define JQA ((CellSpursJobQueueAttribute*)(uintptr_t)a)
+    memset(s_guest_mem + a, 0xAA, 0x40);
+    CHECK(cellSpursJobQueueAttributeInitialize(JQA) == CELL_OK, "JQ attr r9: Initialize");
+    CHECK(vm_read32(a + 0x00) == 0xAAAAAAAAu && vm_read32(a + 0x04) == 4u &&
+          vm_read32(a + 0x08) == 0x100u && vm_read32(a + 0x0C) == 0 &&
+          vm_read32(a + 0x10) == 0xFFu && vm_read32(a + 0x14) == 0xAAAAAAAAu,
+          "JQ attr r9: +0x00 untouched, maxGrab 4, maxSizeJobDescriptor 0x100, flags 0, maxNumJobsOnASpu 0xFF");
+    CHECK(cellSpursJobQueueAttributeInitialize((CellSpursJobQueueAttribute*)(uintptr_t)(a + 0x24)) == CELL_OK,
+          "JQ attr r9: Initialize does not check alignment");
+
+    CHECK(cellSpursJobQueueAttributeSetMaxGrab(JQA, 16) == CELL_OK && vm_read32(a + 4) == 16u,
+          "JQ attr r9: SetMaxGrab(16)");
+    CHECK(cellSpursJobQueueAttributeSetMaxGrab(JQA, 0) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          cellSpursJobQueueAttributeSetMaxGrab(JQA, 17) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          vm_read32(a + 4) == 16u, "JQ attr r9: SetMaxGrab 0/17 -> INVAL, unchanged");
+
+    CHECK(cellSpursJobQueueAttributeSetSubmitWithEntryLock(JQA, 2) == CELL_OK &&
+          cellSpursJobQueueAttributeSetDoBusyWaiting(JQA, 1) == CELL_OK &&
+          cellSpursJobQueueAttributeSetIsHaltOnError(JQA, 0x1FF) == CELL_OK &&
+          cellSpursJobQueueAttributeSetIsJobTypeMemoryCheck(JQA, 3) == CELL_OK &&
+          vm_read32(a + 0x0C) == 0x0201FF03u,
+          "JQ attr r9: flag setters store the low byte at +0x0C..+0x0F");
+
+    CHECK(cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(JQA, 0x380) == CELL_OK && vm_read32(a + 8) == 0x380u,
+          "JQ attr r9: SetMaxSizeJobDescriptor(0x380)");
+    CHECK(cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(JQA, 0xC0) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(JQA, 0x140) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(JQA, 0x400) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          vm_read32(a + 8) == 0x380u, "JQ attr r9: SetMaxSizeJobDescriptor 0xC0/0x140/0x400 -> INVAL");
+
+    CHECK(cellSpursJobQueueAttributeSetGrabParameters(JQA, 2, 7) == CELL_OK &&
+          vm_read32(a + 0x10) == 2u && vm_read32(a + 0x04) == 7u,
+          "JQ attr r9: SetGrabParameters(maxNumJobsOnASpu=2, maxGrab=7)");
+    CHECK(cellSpursJobQueueAttributeSetGrabParameters(JQA, 0, 1) == CELL_OK && vm_read32(a + 0x10) == 0,
+          "JQ attr r9: SetGrabParameters accepts maxNumJobsOnASpu 0");
+    CHECK(cellSpursJobQueueAttributeSetGrabParameters(JQA, 0x100, 1) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          cellSpursJobQueueAttributeSetGrabParameters(JQA, 1, 0) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          cellSpursJobQueueAttributeSetGrabParameters(JQA, 1, 17) == (s32)CELL_SPURS_JQ_ERROR_INVAL &&
+          vm_read32(a + 0x10) == 0 && vm_read32(a + 0x04) == 1u,
+          "JQ attr r9: SetGrabParameters 0x100/maxGrab 0/17 -> INVAL, unchanged");
+
+    CHECK(cellSpursJobQueueAttributeSetDoBusyWaiting(NULL, 1) == (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER &&
+          cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(NULL, 0x100) == (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER &&
+          cellSpursJobQueueAttributeSetGrabParameters(NULL, 1, 1) == (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER,
+          "JQ attr r9: setters NULL -> 0x80410A11");
+#undef JQA
+}
+
 static void test_sync_barrier_rwm_audit(void)
 {
     /* 1. CellSyncBarrier: exact 4-byte BE state machine {u16 value, u16 count}
@@ -857,8 +1009,8 @@ static void test_l10n_spursjq_audit(void)
           "cellSpursJobQueueAttributeInitialize(NULL) == 0x80410A11");
     CHECK(cellSpursJobQueueAttributeInitialize((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea) == CELL_OK,
           "cellSpursJobQueueAttributeInitialize succeeds");
-    CHECK(vm_read32(jqattr_ea + 0) == 64 && vm_read32(jqattr_ea + 4) == 1,
-          "CellSpursJobQueueAttribute writes BE maxJobs=64, maxGrab=1");
+    CHECK(vm_read32(jqattr_ea + 4) == 4 && vm_read32(jqattr_ea + 0x10) == 0xFF,
+          "CellSpursJobQueueAttribute writes BE maxGrab=4 @+4, maxNumJobsOnASpu=0xFF @+0x10");
     CHECK((u32)cellSpursJobQueueAttributeSetMaxGrab((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, 0) == 0x80410A02u,
           "cellSpursJobQueueAttributeSetMaxGrab(0) == 0x80410A02");
     CHECK(cellSpursJobQueueAttributeSetMaxGrab((CellSpursJobQueueAttribute*)(uintptr_t)jqattr_ea, 4) == CELL_OK &&
@@ -1001,6 +1153,8 @@ int main(void)
     test_kb_mouse_audit();
     test_video_out_audit();
     test_sync_lfqueue_audit();
+    test_sync_lfqueue_r9();
+    test_spurs_jq_attr_r9();
     test_sync_barrier_rwm_audit();
     test_device_info_layouts_audit();
     test_pamf_audit();

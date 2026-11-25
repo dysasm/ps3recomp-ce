@@ -72,14 +72,33 @@ typedef struct CellSpursJob128 {
     u32 reserved;
 } CellSpursJob128;
 
-/* Job queue attributes */
+/* Job queue attributes. Guest layout measured on firmware 4.93
+ * libspurs_jq.sprx (cellSpursJobQueueAttributeInitialize on a 0xAA-filled
+ * buffer writes +0x04..+0x13 only, and the game-side GDB trace agrees):
+ *   +0x00 u32  not written by Initialize or any setter
+ *   +0x04 u32  maxGrab               (default 4,     1..16)
+ *   +0x08 u32  maxSizeJobDescriptor  (default 0x100, 0x100..0x380, step 0x80)
+ *   +0x0C u8   submitWithEntryLock   (default 0, stored as the low byte)
+ *   +0x0D u8   doBusyWaiting         (default 0)
+ *   +0x0E u8   isHaltOnError         (default 0)
+ *   +0x0F u8   isJobTypeMemoryCheck  (default 0)
+ *   +0x10 u32  maxNumJobsOnASpu      (default 0xFF,  0..0xFF)
+ * All fields big-endian. Initialize does not check alignment. */
 typedef struct CellSpursJobQueueAttribute {
-    u32 maxJobs;
+    u32 unk00;
     u32 maxGrab;
-    u8  priorities[8]; /* per-SPU priority */
-    u32 flags;
-    u32 reserved[4];
+    u32 maxSizeJobDescriptor;
+    u8  submitWithEntryLock;
+    u8  doBusyWaiting;
+    u8  isHaltOnError;
+    u8  isJobTypeMemoryCheck;
+    u32 maxNumJobsOnASpu;
 } CellSpursJobQueueAttribute;
+
+#define CELL_SPURS_JQ_ATTR_DEFAULT_MAX_GRAB        4u
+#define CELL_SPURS_JQ_ATTR_MAX_GRAB_LIMIT          16u
+#define CELL_SPURS_JQ_ATTR_DEFAULT_MAX_DESC_SIZE   0x100u
+#define CELL_SPURS_JQ_ATTR_DEFAULT_MAX_JOBS_ON_SPU 0xFFu
 
 /* Job queue port (for connecting event queues) */
 typedef u32 CellSpursJobQueuePort;
@@ -87,6 +106,12 @@ typedef u32 CellSpursJobQueuePort;
 /* Functions */
 s32 cellSpursJobQueueAttributeInitialize(CellSpursJobQueueAttribute* attr);
 s32 cellSpursJobQueueAttributeSetMaxGrab(CellSpursJobQueueAttribute* attr, u32 maxGrab);
+s32 cellSpursJobQueueAttributeSetSubmitWithEntryLock(CellSpursJobQueueAttribute* attr, u32 submitWithEntryLock);
+s32 cellSpursJobQueueAttributeSetDoBusyWaiting(CellSpursJobQueueAttribute* attr, u32 doBusyWaiting);
+s32 cellSpursJobQueueAttributeSetIsHaltOnError(CellSpursJobQueueAttribute* attr, u32 isHaltOnError);
+s32 cellSpursJobQueueAttributeSetIsJobTypeMemoryCheck(CellSpursJobQueueAttribute* attr, u32 isJobTypeMemoryCheck);
+s32 cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(CellSpursJobQueueAttribute* attr, u32 maxSizeJobDescriptor);
+s32 cellSpursJobQueueAttributeSetGrabParameters(CellSpursJobQueueAttribute* attr, u32 maxNumJobsOnASpu, u32 maxGrab);
 
 s32 cellSpursCreateJobQueue(void* spurs, CellSpursJobQueue* jq,
                             const CellSpursJobQueueAttribute* attr,

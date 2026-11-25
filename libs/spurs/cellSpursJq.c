@@ -12,6 +12,7 @@
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_read*, vm_write* */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 
 /* Internal state */
 
@@ -65,27 +66,79 @@ static int jq_alloc(void)
 
 /* API */
 
+/* Attribute layout and limits: see CellSpursJobQueueAttribute in the header
+ * (measured on firmware 4.93 libspurs_jq.sprx). Fields are written through
+ * the guest EA; a failed setter leaves the attribute untouched. */
+_Static_assert(offsetof(CellSpursJobQueueAttribute, maxGrab) == 0x04 &&
+               offsetof(CellSpursJobQueueAttribute, maxSizeJobDescriptor) == 0x08 &&
+               offsetof(CellSpursJobQueueAttribute, submitWithEntryLock) == 0x0C &&
+               offsetof(CellSpursJobQueueAttribute, isJobTypeMemoryCheck) == 0x0F &&
+               offsetof(CellSpursJobQueueAttribute, maxNumJobsOnASpu) == 0x10,
+               "CellSpursJobQueueAttribute guest offsets");
+
 s32 cellSpursJobQueueAttributeInitialize(CellSpursJobQueueAttribute* attr)
 {
-    attr = GUEST_PTR(attr, CellSpursJobQueueAttribute*);
-    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    const u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
 
-    memset(attr, 0, sizeof(*attr));
-    attr->maxJobs = ps3_bswap32(64);
-    attr->maxGrab = ps3_bswap32(1);
-    /* Default priority: normal on all SPUs */
-    for (int i = 0; i < 8; i++)
-        attr->priorities[i] = CELL_SPURS_JQ_PRIORITY_NORMAL;
-
+    /* +0x00 is left as is. */
+    vm_write32(ea + 0x04, CELL_SPURS_JQ_ATTR_DEFAULT_MAX_GRAB);
+    vm_write32(ea + 0x08, CELL_SPURS_JQ_ATTR_DEFAULT_MAX_DESC_SIZE);
+    vm_write32(ea + 0x0C, 0);  /* four flag bytes */
+    vm_write32(ea + 0x10, CELL_SPURS_JQ_ATTR_DEFAULT_MAX_JOBS_ON_SPU);
     return CELL_OK;
+}
+
+static int jq_attr_max_grab_ok(u32 maxGrab)
+{
+    return maxGrab >= 1 && maxGrab <= CELL_SPURS_JQ_ATTR_MAX_GRAB_LIMIT;
 }
 
 s32 cellSpursJobQueueAttributeSetMaxGrab(CellSpursJobQueueAttribute* attr, u32 maxGrab)
 {
-    attr = GUEST_PTR(attr, CellSpursJobQueueAttribute*);
-    if (!attr) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
-    if (maxGrab == 0) return (s32)CELL_SPURS_JQ_ERROR_INVAL;
-    attr->maxGrab = ps3_bswap32(maxGrab);
+    const u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    if (!jq_attr_max_grab_ok(maxGrab)) return (s32)CELL_SPURS_JQ_ERROR_INVAL;
+    vm_write32(ea + 0x04, maxGrab);
+    return CELL_OK;
+}
+
+static s32 jq_attr_set_flag(CellSpursJobQueueAttribute* attr, u32 off, u32 value)
+{
+    const u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    vm_write8(ea + off, (u8)value);   /* low byte as given, not normalised */
+    return CELL_OK;
+}
+
+s32 cellSpursJobQueueAttributeSetSubmitWithEntryLock(CellSpursJobQueueAttribute* attr, u32 v)
+{ return jq_attr_set_flag(attr, 0x0C, v); }
+s32 cellSpursJobQueueAttributeSetDoBusyWaiting(CellSpursJobQueueAttribute* attr, u32 v)
+{ return jq_attr_set_flag(attr, 0x0D, v); }
+s32 cellSpursJobQueueAttributeSetIsHaltOnError(CellSpursJobQueueAttribute* attr, u32 v)
+{ return jq_attr_set_flag(attr, 0x0E, v); }
+s32 cellSpursJobQueueAttributeSetIsJobTypeMemoryCheck(CellSpursJobQueueAttribute* attr, u32 v)
+{ return jq_attr_set_flag(attr, 0x0F, v); }
+
+s32 cellSpursJobQueueAttributeSetMaxSizeJobDescriptor(CellSpursJobQueueAttribute* attr, u32 size)
+{
+    const u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    if (size < 0x100u || size > 0x380u || (size & 0x7Fu))
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
+    vm_write32(ea + 0x08, size);
+    return CELL_OK;
+}
+
+s32 cellSpursJobQueueAttributeSetGrabParameters(CellSpursJobQueueAttribute* attr,
+                                                u32 maxNumJobsOnASpu, u32 maxGrab)
+{
+    const u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return (s32)CELL_SPURS_JQ_ERROR_NULL_POINTER;
+    if (maxNumJobsOnASpu > 0xFFu || !jq_attr_max_grab_ok(maxGrab))
+        return (s32)CELL_SPURS_JQ_ERROR_INVAL;
+    vm_write32(ea + 0x10, maxNumJobsOnASpu);
+    vm_write32(ea + 0x04, maxGrab);
     return CELL_OK;
 }
 
@@ -103,8 +156,8 @@ s32 cellSpursCreateJobQueue(void* spurs, CellSpursJobQueue* jq,
     int slot = jq_alloc();
     if (slot < 0) return (s32)CELL_SPURS_JQ_ERROR_OUT_OF_MEMORY;
 
-    u32 maxJobs = ps3_bswap32(attr->maxJobs);
-    if (maxJobs == 0) maxJobs = 64;
+    /* The attribute carries no queue depth; the HLE queue holds up to 64. */
+    const u32 maxJobs = 64;
 
     memset(&s_queues[slot], 0, sizeof(JqState));
     s_queues[slot].in_use = 1;

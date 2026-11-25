@@ -697,13 +697,18 @@ _Static_assert(offsetof(CellSyncLFQueue, size_be) == 0x10 &&
                offsetof(CellSyncLFQueue, depth_be) == 0x14 &&
                offsetof(CellSyncLFQueue, buffer_be) == 0x18 &&
                offsetof(CellSyncLFQueue, direction_be) == 0x24 &&
+               offsetof(CellSyncLFQueue, init_be) == 0x2C &&
                offsetof(CellSyncLFQueue, head) == 0x40 &&
                offsetof(CellSyncLFQueue, eaSignal_be) == 0x70,
                "CellSyncLFQueue guest offsets");
 
 static inline u32 lfq_depth(const CellSyncLFQueue* q) { return ps3_bswap32(q->depth_be); }
 static inline u32 lfq_size(const CellSyncLFQueue* q)  { return ps3_bswap32(q->size_be); }
-static inline u32 lfq_buf(const CellSyncLFQueue* q)   { return (u32)ps3_bswap64(q->buffer_be); }
+/* Bit 0 of the stored buffer EA is set for direction 3. */
+static inline u32 lfq_buf(const CellSyncLFQueue* q)
+{
+    return (u32)ps3_bswap64(q->buffer_be) & ~(CELL_SYNC_LFQUEUE_BUFFER_ALIGN - 1u);
+}
 static inline u32 lfq_direction(const CellSyncLFQueue* q) { return ps3_bswap32(q->direction_be); }
 
 s32 cellSyncLFQueueInitialize(CellSyncLFQueue* queue, void* buffer,
@@ -716,28 +721,51 @@ s32 cellSyncLFQueueInitialize(CellSyncLFQueue* queue, void* buffer,
 
     if (!q_ea || !buf_ea)
         return CELL_SYNC_ERROR_NULL_POINTER;
-    /* Sony libsync.sprx (fw 4.93): queue+4 -> CELL_SYNC_ERROR_ALIGN. */
-    if (q_ea & (CELL_SYNC_LFQUEUE_ALIGN - 1u))
+    /* Sony libsync (fw 4.93): queue+4 and buffer+4 -> CELL_SYNC_ERROR_ALIGN. */
+    if ((q_ea & (CELL_SYNC_LFQUEUE_ALIGN - 1u)) ||
+        (buf_ea & (CELL_SYNC_LFQUEUE_BUFFER_ALIGN - 1u)))
         return CELL_SYNC_ERROR_ALIGN;
-    if (size == 0 || depth == 0)
+    /* size 0 is accepted; 4, 17 and 0x4010 are not. depth 0 and 0x8000 and
+     * direction 4 are rejected. */
+    if ((size & 0xFu) || size > CELL_SYNC_LFQUEUE_MAX_SIZE ||
+        depth == 0 || depth > CELL_SYNC_LFQUEUE_MAX_DEPTH || direction > 3)
         return CELL_SYNC_ERROR_INVAL;
 
-    queue  = GUEST_PTR(queue, CellSyncLFQueue*);
-    buffer = GUEST_PTR(buffer, void*);
+    queue = GUEST_PTR(queue, CellSyncLFQueue*);
 
-    /* Zeroed line + big-endian header, as Sony leaves it. */
-    memset(queue, 0, CELL_SYNC_LFQUEUE_SIZE);
+    if (ps3_bswap32(queue->init_be) == CELL_SYNC_LFQUEUE_INIT_MARK) {
+        /* Already initialised: the same parameters are accepted and change
+         * nothing. For direction 3 the stored EA carries bit 0, so a second
+         * Initialize never matches (measured: INVAL). */
+        if (lfq_size(queue) == size && lfq_depth(queue) == depth &&
+            ps3_bswap64(queue->buffer_be) == (u64)buf_ea &&
+            lfq_direction(queue) == direction &&
+            ps3_bswap64(queue->eaSignal_be) == (u64)sig_ea)
+            return CELL_OK;
+        return CELL_SYNC_ERROR_INVAL;
+    }
+    for (u32 i = 0; i < CELL_SYNC_LFQUEUE_SIZE; i++)
+        if (((const u8*)queue)[i])
+            return CELL_SYNC_ERROR_STAT;
+
+    /* Zeroed line + big-endian header, as Sony leaves it. The data buffer
+     * is not touched. */
     queue->size_be      = ps3_bswap32(size);
     queue->depth_be     = ps3_bswap32(depth);
-    queue->buffer_be    = ps3_bswap64((u64)buf_ea);
+    queue->buffer_be    = ps3_bswap64((u64)buf_ea | (direction == 3 ? 1u : 0u));
+    queue->sony_20      = ps3_bswap32(direction == 3 ? 0xFFFF0000u : 0xFFFFFFFFu);
     queue->direction_be = ps3_bswap32(direction);
+    queue->sony_28      = ps3_bswap32(direction == 3 ? 0xFFFFFFFFu : 0u);
+    queue->init_be      = ps3_bswap32(CELL_SYNC_LFQUEUE_INIT_MARK);
+    if (direction == 3) {
+        vm_write32(q_ea + 0x30, 0xFFFF0000u);
+        vm_write32(q_ea + 0x50, 0xFFFF0000u);
+    }
     queue->eaSignal_be  = ps3_bswap64((u64)sig_ea);
     atomic_store(&queue->head, 0);
     atomic_store(&queue->tail, 0);
     atomic_store(&queue->count, 0);
     atomic_store(&queue->lock, 0);
-
-    memset(buffer, 0, (size_t)size * depth);
 
     printf("[cellSync] LFQueueInitialize(size=%u, depth=%u, dir=%u)\n",
            size, depth, direction);
@@ -864,12 +892,22 @@ s32 cellSyncLFQueueTryPop(CellSyncLFQueue* queue, void* data)
     return CELL_OK;
 }
 
+/* Queue-pointer checks shared by the getters and Clear (fw 4.93: NULL queue
+ * or out-param -> NULL_POINTER, queue not 128-aligned -> ALIGN). */
+static s32 lfq_check(const void* queue, int out_ok)
+{
+    const u32 q_ea = (u32)(uintptr_t)queue;
+    if (!q_ea || !out_ok) return CELL_SYNC_ERROR_NULL_POINTER;
+    if (q_ea & (CELL_SYNC_LFQUEUE_ALIGN - 1u)) return CELL_SYNC_ERROR_ALIGN;
+    return CELL_OK;
+}
+
 s32 cellSyncLFQueueGetDirection(const CellSyncLFQueue* queue, u32* dir)
 {
+    s32 rc = lfq_check(queue, dir != NULL);
+    if (rc != CELL_OK) return rc;
     queue = GUEST_PTR(queue, const CellSyncLFQueue*);
     dir = GUEST_PTR(dir, u32*);
-    if (!queue || !dir)
-        return CELL_SYNC_ERROR_NULL_POINTER;
 
     *dir = ps3_bswap32(lfq_direction(queue));            /* host dir -> BE out-param */
     return CELL_OK;
@@ -877,21 +915,31 @@ s32 cellSyncLFQueueGetDirection(const CellSyncLFQueue* queue, u32* dir)
 
 s32 cellSyncLFQueueDepth(const CellSyncLFQueue* queue, u32* depth)
 {
+    s32 rc = lfq_check(queue, depth != NULL);
+    if (rc != CELL_OK) return rc;
     queue = GUEST_PTR(queue, const CellSyncLFQueue*);
     depth = GUEST_PTR(depth, u32*);
-    if (!queue || !depth)
-        return CELL_SYNC_ERROR_NULL_POINTER;
 
     *depth = ps3_bswap32(lfq_depth(queue));              /* host depth -> BE out-param */
     return CELL_OK;
 }
 
+/* fw 4.93: CELL_OK and the entry size given to Initialize (BE out-param). */
+s32 cellSyncLFQueueGetEntrySize(const CellSyncLFQueue* queue, u32* entry_size)
+{
+    s32 rc = lfq_check(queue, entry_size != NULL);
+    if (rc != CELL_OK) return rc;
+    queue = GUEST_PTR(queue, const CellSyncLFQueue*);
+    vm_write32((u32)(uintptr_t)entry_size, lfq_size(queue));
+    return CELL_OK;
+}
+
 s32 cellSyncLFQueueSize(CellSyncLFQueue* queue, u32* size)
 {
+    s32 rc = lfq_check(queue, size != NULL);
+    if (rc != CELL_OK) return rc;
     queue = GUEST_PTR(queue, CellSyncLFQueue*);
     size = GUEST_PTR(size, u32*);
-    if (!queue || !size)
-        return CELL_SYNC_ERROR_NULL_POINTER;
 
     *size = ps3_bswap32(atomic_load(&queue->count));
     return CELL_OK;
@@ -899,9 +947,9 @@ s32 cellSyncLFQueueSize(CellSyncLFQueue* queue, u32* size)
 
 s32 cellSyncLFQueueClear(CellSyncLFQueue* queue)
 {
+    s32 rc = lfq_check(queue, 1);
+    if (rc != CELL_OK) return rc;
     queue = GUEST_PTR(queue, CellSyncLFQueue*);
-    if (!queue)
-        return CELL_SYNC_ERROR_NULL_POINTER;
 
     queue_spinlock_acquire(&queue->lock);
     atomic_store(&queue->head, 0);
