@@ -632,14 +632,70 @@ callback defect across `ps3recomp/libs/` and fixed 9 more PS3 SDK error bases:
   22/22, `port_audit_20261125_060501.jsonl`: 434,266 calls, 0 unresolved imports,
   0 unclassified `host`/`value` divergences).
 
+### Round 7: `cellSpurs` big-endian attributes, `cellSaveData` list marshalling, `cellSheap` EA fix & third error-base sweep (2026-11-25)
+
+Probed all four `cellSpurs` attribute structs (`CellSpursAttribute`,
+`CellSpursTasksetAttribute`, `CellSpursTaskAttribute`, `CellSpursWorkloadAttribute`)
+and the remaining unprobed `libs/misc/*.h` and `libs/network/*.h` modules live
+against stock local RPCS3 v0.0.43-20645 (firmware 4.93, Sony LLE `libsre.sprx`
+and `libhttp.sprx`) using clean-room PPU probe ELFs with `0xAA`-sentinel dumps:
+
+- **All 8 `cellSpurs` `endian_audit.py` suspects eliminated (`libs/spurs/cellSpurs.{h,c}`):**
+  - `CellSpursAttribute` (512 B): big-endian `revision @+0x00`, `sdkVersion @+0x04`,
+    `nSpus @+0x08`, `spuPriority @+0x0C`, `ppuPriority @+0x10`, `exitIfNoWork @+0x14`,
+    `prefix[15] @+0x15`, `prefixSize @+0x24`, `flags @+0x28` (`0x10000000` for SPU printf).
+  - `CellSpursTasksetAttribute` (512 B): big-endian `revision @+0x00`, `sdkVersion @+0x04`,
+    `args @+0x08`, `priority[8] @+0x10`, `maxContention @+0x18`, `name @+0x1C`,
+    `tasksetSize @+0x20` (default `0x1900`), `enableClearLs @+0x24`. Resolved
+    `_cellSpursTasksetAttributeInitialize` out of the live port vs RPCS3 divergence
+    table completely (0 divergences, dropped from `hle_baseline.json`).
+  - `CellSpursTaskAttribute` (256 B): big-endian `revision @+0x00`, `sdkVersion @+0x04`,
+    `eaElf @+0x08`, `eaContext @+0x10`, `sizeContext @+0x18`, inline 16-byte
+    `lsPattern @+0x20`, inline 16-byte `argument @+0x30` (preserving R8/DESC/LEGACY
+    env compatibility in `_cellSpursTaskAttributeInitialize`).
+  - `CellSpursWorkloadAttribute` (512 B): unified `cellSpursWorkloadAttributeInitialize`
+    onto the live-verified `WKATTR_*` BE layout (`pm @+0x08`, `size @+0x0C`,
+    `data @+0x10`, `priority @+0x18`, `minContention @+0x20`, `maxContention @+0x24`).
+- **`cellSaveData` list callback marshalling (`libs/system/cellSaveData.c`):**
+  - Confirmed `savedata_execute()` already dispatches `funcStat`/`funcFile` via
+    `g_ps3_guest_caller` (cleaned up stale comments).
+  - Fixed `dispatch_func_select()` 8-byte scratch overflow (`SAVEDATA_LISTSET_SIZE = 24u`
+    instead of `SAVEDATA_STATSET_SIZE = 16u`), committed `setBuf->buf` before writing
+    `dirList`, propagated callback-mutated `userdata` from `funcList` to `funcStat`,
+    returned `CELL_OK` on `OK_LAST`/`OK_LAST_NOCONFIRM` in `ListSave2`/`ListLoad2`,
+    and rejected `dirListMax > CELL_SAVEDATA_DIRLIST_MAX` with `CELL_SAVEDATA_ERROR_PARAM`.
+- **`cellSheap` host-pointer leak fix (`libs/misc/cellSheap.c`):**
+  - `cellSheapAllocate()` now returns a 32-bit guest EA (`base_ea + aligned_offset`)
+    instead of leaking a 64-bit host `vm_base + ...` pointer into `r3`, and
+    `cellSheapFree()` matches guest EAs.
+- **9 live RPCS3-verified PS3 error bases/codes (`include/ps3emu/error_codes.h` + headers):**
+  - `CELL_REC_ERROR_*` / `CELL_GAME_REC_ERROR_*` (`cellGameRecording.h`): `0x80610700` → `0x8002C500` (`INVALID_VALUE = 0x8002C503`, `INVALID_STATE = 0x8002C506`).
+  - `CELL_MUSIC_EXPORT_ERROR_*` (`cellMusicExport.h`): `0x80610600` → `0x8002C600` (`INVALID_ARGUMENT = 0x8002C603`).
+  - `CELL_VIDEO_EXPORT_ERROR_*` (`cellVideoExport.h`): `0x80610500` → `0x8002CA00` (`INVALID_ARGUMENT = 0x8002CA03`).
+  - `CELL_SUBDISPLAY_ERROR_*` (`cellSubdisplay.h`): `0x80029500` → `0x80029800` (`NOT_INITIALIZED = 0x80029855`).
+  - `CELL_SHEAP_ERROR_*` (`cellSheap.h`): `0x80410400` → `0x80410300` (`INVAL = 0x80410302`, `ALIGN = 0x80410310`).
+  - `SCE_NP_MATCHING2_ERROR_*` (`sceNpMatching2.h`): `0x80022C00` → `0x80022300` (`NOT_INITIALIZED = 0x80022303`).
+  - `SCE_NP_SIGNALING_ERROR_*` (`sceNpSignaling.h`): `0x80022A00` → `0x8002A800` (`NOT_INITIALIZED = 0x8002A801`).
+  - `SCE_NP_SNS_FB_ERROR_NOT_INITIALIZED` (`sceNpSns.h`): `0x80024501` → `0x80024512` (`INVALID_ARGUMENT = 0x80024503` confirmed).
+  - `SCE_NP_UTIL_ERROR_*` (`sceNpUtil.h`): `0x80022500` → `0x8002AA00` (`NOT_INITIALIZED = 0x8002AA01`, shared NP base).
+- **Verification:** `endian_audit.py --module cellSpurs` = **0 suspects** (8 → 0;
+  overall 36 → 28), `audit_guest_ptrs.py` = 0, `audit_entry_calls.py` = 0; all 6
+  standalone C suites pass (`test_error_bases.c`, `test_hle_deep_audit.c`, new
+  `tests/test_spurs_attributes.c`, extended `test_savedata_user_autosave.c`,
+  `test_np_matching2.c`, `test_np_commerce2.c`); full `audit_hle.py --rebuild
+  --capture-port --test --diff --sync-patch --check-kb --fail-on-new` exited `0`
+  (`test_hle_diff.py` 22/22, `port_audit_20261125_063316.jsonl`: 460,123 calls,
+  0 unresolved imports, 0 unclassified `host`/`value` divergences, and
+  `_cellSpursTasksetAttributeInitialize` resolved out of the diff).
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen
 and into Story Ch. 1: port trace (monotonic tids, 4-byte word-aligned written
 runs), RPCS3 GDB captures (`--max-per-site 12` boot-to-title-screen + targeted
-Null-mouse IO capture + clean-room ABI probe ELF), `check_capture.py`,
+Null-mouse IO capture + clean-room ABI probe ELFs), `check_capture.py`,
 `hle_diff.py` (`--rank first`, `--addr-map`, `--baseline`, `--coverage`,
 `--fail-on-new`, volatile error-code mismatch checks), and C/Python regression
 tests (`test_hle_diff.py` 22/22, `test_error_bases.c`, `test_hle_deep_audit.c`,
-`test_gcm_io_alloc.c`, `test_voice_port_control.c`, `test_adec_abi.c`,
-`test_np_basic_after_np_init.c`).
+`test_spurs_attributes.c`, `test_savedata_user_autosave.c`, `test_gcm_io_alloc.c`,
+`test_np_matching2.c`, `test_np_commerce2.c`).

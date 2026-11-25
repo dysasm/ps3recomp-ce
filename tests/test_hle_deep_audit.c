@@ -33,6 +33,7 @@
 #include "cellMusicExport.h"
 #include "cellPhotoExport.h"
 #include "cellPhotoImport.h"
+#include "cellSheap.h"
 #include "cellVideoExport.h"
 #include "cellPamf.h"
 #include "cellSail.h"
@@ -42,6 +43,11 @@
 /* Minimal guest memory arena and runtime stubs for standalone compilation. */
 static uint8_t s_guest_mem[0x10000];
 uint8_t* vm_base = s_guest_mem;
+uint32_t g_ww_lo = 0, g_ww_hi = 0;
+int g_resv_store_active = 0;
+void ppu_resv_break_store(uint64_t ea) { (void)ea; }
+void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
+void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(void*)) { (void)nid; (void)name; (void)fn; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 int  spu_coh_is_reserved(uint32_t ea) { (void)ea; return 0; }
@@ -948,6 +954,30 @@ static void test_rtc_and_export_callbacks_audit(void)
     CHECK(s_sysutil_cb_opd == 0x0070A400u && s_sysutil_cb_args[1] == 0x4444u,
           "cellVideoExportStart queued guest OPD callback");
     CHECK(cellVideoExportEnd() == CELL_OK, "cellVideoExportEnd");
+
+    /* 3. cellSheap: verified error base 0x80410300 & 32-bit guest EA return (no host ptr leak) */
+    const u32 sattr_ea = 0x5200;
+    const u32 shdl_ea  = 0x5240;
+    const u32 sheap_ea = 0x5400;
+    CHECK((u32)cellSheapInitialize(NULL, (CellSheapHandle*)(uintptr_t)shdl_ea) == 0x80410302u,
+          "cellSheapInitialize(NULL) returns CELL_SHEAP_ERROR_INVAL (0x80410302)");
+    vm_write32(sattr_ea + 0, sheap_ea);
+    vm_write32(sattr_ea + 4, 0x400u);
+    vm_write32(sattr_ea + 8, 3u); /* non-power-of-two alignment */
+    CHECK((u32)cellSheapInitialize((const CellSheapAttr*)(uintptr_t)sattr_ea,
+                                   (CellSheapHandle*)(uintptr_t)shdl_ea) == 0x80410310u,
+          "cellSheapInitialize(bad align) returns CELL_SHEAP_ERROR_ALIGN (0x80410310)");
+    vm_write32(sattr_ea + 8, 16u);
+    CHECK(cellSheapInitialize((const CellSheapAttr*)(uintptr_t)sattr_ea,
+                              (CellSheapHandle*)(uintptr_t)shdl_ea) == CELL_OK,
+          "cellSheapInitialize succeeds");
+    u32 shdl = vm_read32(shdl_ea);
+    void* blk = cellSheapAllocate(shdl, 64u);
+    u64 blk_val = (u64)(uintptr_t)blk;
+    CHECK(blk_val == (u64)sheap_ea,
+          "cellSheapAllocate returns 32-bit guest EA (not 64-bit host pointer)");
+    CHECK(cellSheapFree(shdl, blk) == CELL_OK, "cellSheapFree accepts guest EA");
+    CHECK(cellSheapFinalize(shdl) == CELL_OK, "cellSheapFinalize succeeds");
 }
 
 int main(void)

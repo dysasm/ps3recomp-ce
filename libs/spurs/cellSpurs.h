@@ -92,15 +92,10 @@ typedef struct CellSpursWorkloadAttribute CellSpursWorkloadAttribute;
 typedef u32 CellSpursWorkloadId;
 typedef u32 CellSpursTaskId;
 
-/* SPURS attribute -- used to configure a SPURS instance before creation */
+/* SPURS attribute -- 512-byte guest big-endian layout (verified against Sony libsre.sprx).
+ * Accessed via vm_read* / vm_write* in cellSpurs.c. */
 struct CellSpursAttribute {
-    u32  nSpus;
-    s32  spuPriority[CELL_SPURS_MAX_SPU];
-    u8   prefix[16];
-    u32  prefixSize;
-    u32  flags;
-    u32  container;
-    u8   _padding[128];
+    u8   _opaque[512];
 };
 
 /* Main SPURS instance */
@@ -123,14 +118,9 @@ struct CellSpursTaskset {
     u8   _padding[128];
 };
 
+/* Taskset attribute -- 512-byte guest big-endian layout (verified against Sony libsre.sprx). */
 struct CellSpursTasksetAttribute {
-    u32  revision;
-    u32  flags;
-    u64  args;
-    u8   priority[CELL_SPURS_MAX_SPU];
-    u32  maxContention;      /* from _cellSpursTasksetAttributeInitialize */
-    u32  tasksetSize; /* host-layout attribute; retained through creation */
-    u8   _padding[56];
+    u8   _opaque[512];
 };
 
 /* Task -- represents a unit of SPU work */
@@ -144,20 +134,9 @@ struct CellSpursTask {
     u8   _padding[64];
 };
 
+/* Task attribute -- 256-byte guest big-endian layout (verified against Sony libsre.sprx). */
 struct CellSpursTaskAttribute {
-    u32  revision;
-    u32  sizeContext;
-    u64  eaContext;
-    u64  eaElf;        /* SPU task ELF guest EA (set by _cellSpursTaskAttributeInitialize) */
-    /* Guest EAs of the 16-byte CellSpursTaskLsPattern / CellSpursTaskArgument
-     * blocks passed to _cellSpursTaskAttributeInitialize. A wait-capable task
-     * NEEDS both carried into its TaskInfo: the SPU task library validates
-     * argument != 0 and lsPattern-covers-stack before any blocking wait
-     * (else 0x8041090F) -- dropping them kept LBP's binkspu movie-IO task
-     * spinning forever. */
-    u32  lsPattern_ea;
-    u32  argument_ea;
-    u8   _padding[48];
+    u8   _opaque[256];
 };
 
 /* Guest-owned exit container: unlike the legacy host records above, both its
@@ -181,17 +160,9 @@ struct CellSpursEventFlag {
     u8   _padding[64];
 };
 
-/* Workload attribute */
+/* Workload attribute -- 512-byte guest big-endian layout (verified against Sony libsre.sprx). */
 struct CellSpursWorkloadAttribute {
-    u32  revision;
-    u32  sdkVersion;
-    u64  pm;
-    u32  sizePm;
-    u64  data;
-    u8   priority[CELL_SPURS_MAX_SPU];
-    u32  minContention;
-    u32  maxContention;
-    u8   _padding[128];
+    u8   _opaque[512];
 };
 
 /* ---------------------------------------------------------------------------

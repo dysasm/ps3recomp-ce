@@ -636,14 +636,34 @@ s32 cellSpursInitialize(CellSpurs* spurs, s32 nSpus, s32 spuPriority,
     return spurs_initialize_common((u32)(uintptr_t)spurs, (u32)nSpus, NULL);
 }
 
+/* Real (BE) CellSpursAttribute offsets (512 bytes; verified against Sony libsre.sprx). */
+enum {
+    SPURS_ATTR_REVISION     = 0x00, /* be u32 */
+    SPURS_ATTR_SDKVERSION   = 0x04, /* be u32 */
+    SPURS_ATTR_NSPUS        = 0x08, /* be u32 */
+    SPURS_ATTR_SPU_PRIO     = 0x0C, /* be s32 */
+    SPURS_ATTR_PPU_PRIO     = 0x10, /* be s32 */
+    SPURS_ATTR_EXIT_NO_WORK = 0x14, /* u8 */
+    SPURS_ATTR_PREFIX       = 0x15, /* char[15] */
+    SPURS_ATTR_PREFIX_SIZE  = 0x24, /* be u32 */
+    SPURS_ATTR_FLAGS        = 0x28, /* be u32 (0x10000000 = SPU printf) */
+    SPURS_ATTR_SIZE         = 0x200,
+};
+
 s32 cellSpursInitializeWithAttribute(CellSpurs* spurs,
                                      const CellSpursAttribute* attr)
 {
     if (!spurs || !attr)
         return CELL_SPURS_CORE_ERROR_NULL_POINTER;
     u32 spurs_ea = (u32)(uintptr_t)spurs;
-    attr = GUEST_PTR(attr, const CellSpursAttribute*);
-    return spurs_initialize_common(spurs_ea, attr->nSpus, (const char*)attr->prefix);
+    u32 attr_ea  = (u32)(uintptr_t)attr;
+    u32 nspus = vm_read32(attr_ea + SPURS_ATTR_NSPUS);
+    u32 plen  = vm_read32(attr_ea + SPURS_ATTR_PREFIX_SIZE);
+    if (plen > 15u) plen = 15u;
+    char prefix[16];
+    memset(prefix, 0, sizeof(prefix));
+    if (plen) memcpy(prefix, vm_base + attr_ea + SPURS_ATTR_PREFIX, plen);
+    return spurs_initialize_common(spurs_ea, nspus, prefix);
 }
 
 static void spurs_cancel_attached_queues(u32 spurs_ea);  /* defined with the queue table */
@@ -668,57 +688,55 @@ s32 cellSpursFinalize(CellSpurs* spurs)
     return CELL_OK;
 }
 
-s32 cellSpursAttributeInitialize(CellSpursAttribute* attr, s32 nSpus,
-                                 s32 spuPriority, s32 ppuPriority,
-                                 u8 exitIfNoWork)
+/* The SDK's cellSpursAttributeInitialize() is an inline wrapper over this
+ * internal export (NID 0x95180230), whose arguments are (attr, revision,
+ * sdkVersion, nSpus, spuPriority, ppuPriority, exitIfNoWork). Writes the real
+ * 512-byte big-endian guest layout verified against Sony libsre.sprx. */
+s32 _cellSpursAttributeInitialize(CellSpursAttribute* attr, u32 revision,
+                                  u32 sdkVersion, s32 nSpus, s32 spuPriority,
+                                  s32 ppuPriority, u8 exitIfNoWork)
 {
-    (void)ppuPriority; (void)exitIfNoWork;
-
-    if (!attr)
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea)
         return CELL_SPURS_CORE_ERROR_NULL_POINTER;
 
-    /* `attr` is a GUEST address (generic HLE adapter passes r3 raw). */
-    attr = GUEST_PTR(attr, CellSpursAttribute*);
-    memset(attr, 0, sizeof(CellSpursAttribute));
-    attr->nSpus = (nSpus > 0 && nSpus <= CELL_SPURS_MAX_SPU)
-                  ? (u32)nSpus : 1;
-
-    for (int i = 0; i < CELL_SPURS_MAX_SPU; i++)
-        attr->spuPriority[i] = spuPriority;
+    memset(vm_base + ea, 0, SPURS_ATTR_SIZE);
+    u32 clamped_spus = (nSpus > 0 && nSpus <= CELL_SPURS_MAX_SPU)
+                       ? (u32)nSpus : 1u;
+    vm_write32(ea + SPURS_ATTR_REVISION,     revision);
+    vm_write32(ea + SPURS_ATTR_SDKVERSION,   sdkVersion);
+    vm_write32(ea + SPURS_ATTR_NSPUS,        clamped_spus);
+    vm_write32(ea + SPURS_ATTR_SPU_PRIO,     (u32)spuPriority);
+    vm_write32(ea + SPURS_ATTR_PPU_PRIO,     (u32)ppuPriority);
+    vm_write8(ea + SPURS_ATTR_EXIT_NO_WORK,  exitIfNoWork ? 1u : 0u);
 
     printf("[cellSpurs] AttributeInitialize(nSpus=%d)\n", nSpus);
     return CELL_OK;
 }
 
-/* The SDK's cellSpursAttributeInitialize() is an inline wrapper over this
- * internal export (NID 0x95180230), whose arguments are (attr, revision,
- * sdkVersion, nSpus, spuPriority, ppuPriority, exitIfNoWork). Reading them with
- * the public five-argument prototype took the revision (2) as nSpus, the SDK
- * version as spuPriority and the real nSpus as ppuPriority. */
-s32 _cellSpursAttributeInitialize(CellSpursAttribute* attr, u32 revision,
-                                  u32 sdkVersion, s32 nSpus, s32 spuPriority,
-                                  s32 ppuPriority, u8 exitIfNoWork)
+s32 cellSpursAttributeInitialize(CellSpursAttribute* attr, s32 nSpus,
+                                 s32 spuPriority, s32 ppuPriority,
+                                 u8 exitIfNoWork)
 {
-    (void)revision;
-    (void)sdkVersion;
-    return cellSpursAttributeInitialize(attr, nSpus, spuPriority,
-                                        ppuPriority, exitIfNoWork);
+    return _cellSpursAttributeInitialize(attr, 2u, 0x00440001u, nSpus,
+                                         spuPriority, ppuPriority, exitIfNoWork);
 }
 
 s32 cellSpursAttributeSetNamePrefix(CellSpursAttribute* attr,
                                     const char* prefix, u32 size)
 {
-    if (!attr)
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea)
         return CELL_SPURS_CORE_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursAttribute*);
     const char* prefix_h = GUEST_PTR(prefix, const char*);
 
+    memset(vm_base + ea + SPURS_ATTR_PREFIX, 0, 15u);
+    u32 copyLen = 0u;
     if (prefix_h && size > 0) {
-        u32 copyLen = size < sizeof(attr->prefix) ? size : sizeof(attr->prefix) - 1;
-        memcpy(attr->prefix, prefix_h, copyLen);
-        attr->prefix[copyLen] = '\0';
-        attr->prefixSize = copyLen;
+        copyLen = size < 15u ? size : 15u;
+        memcpy(vm_base + ea + SPURS_ATTR_PREFIX, prefix_h, copyLen);
     }
+    vm_write32(ea + SPURS_ATTR_PREFIX_SIZE, copyLen);
 
     return CELL_OK;
 }
@@ -733,7 +751,9 @@ s32 cellSpursAttributeSetSpuThreadGroupType(CellSpursAttribute* attr,
 
 s32 cellSpursAttributeEnableSpuPrintfIfAvailable(CellSpursAttribute* attr)
 {
-    if (!attr) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
+    vm_write32(ea + SPURS_ATTR_FLAGS, vm_read32(ea + SPURS_ATTR_FLAGS) | 0x10000000u);
     return CELL_OK;
 }
 
@@ -982,6 +1002,19 @@ s32 cellSpursCreateTaskset(CellSpurs* spurs, CellSpursTaskset* taskset,
                                 CSTS_STRUCT_END);
 }
 
+/* Real (BE) CellSpursTasksetAttribute offsets (512 bytes; verified against Sony libsre.sprx). */
+enum {
+    TSATTR_REVISION        = 0x00, /* be u32 */
+    TSATTR_SDKVERSION      = 0x04, /* be u32 */
+    TSATTR_ARGS            = 0x08, /* be u64 */
+    TSATTR_PRIORITY        = 0x10, /* u8[8] */
+    TSATTR_MAX_CONTENTION  = 0x18, /* be u32 */
+    TSATTR_NAME            = 0x1C, /* be u32 (const char* EA) */
+    TSATTR_TASKSET_SIZE    = 0x20, /* be u32 (0x1900 or 0x2900) */
+    TSATTR_ENABLE_CLEAR_LS = 0x24, /* be u32 */
+    TSATTR_SIZE            = 0x200,
+};
+
 s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
                                         CellSpursTaskset* taskset,
                                         const CellSpursTasksetAttribute* attr)
@@ -989,20 +1022,22 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
     u32 attr_ea = (u32)(uintptr_t)attr;
     if (!attr_ea) return (s32)0x80410911u;
     if (attr_ea & 7u) return (s32)0x80410910u;
-    if (!spurs_guest_range_valid(attr_ea, sizeof(CellSpursTasksetAttribute))) return (s32)0x8041090Du;
-    const CellSpursTasksetAttribute* a = GUEST_PTR(attr, const CellSpursTasksetAttribute*);
-    u32 size = a->tasksetSize;
+    if (!spurs_guest_range_valid(attr_ea, TSATTR_SIZE)) return (s32)0x8041090Du;
+    u32 size = vm_read32(attr_ea + TSATTR_TASKSET_SIZE);
     if (size != 0x1900u && size != 0x2900u) return (s32)0x80410902u;
+    u64 args = vm_read64(attr_ea + TSATTR_ARGS);
+    u32 maxContention = vm_read32(attr_ea + TSATTR_MAX_CONTENTION);
     uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
-    s32 rc = spurs_create_taskset(spurs, taskset, a->args, NULL, a->maxContention, size);
+    s32 rc = spurs_create_taskset(spurs, taskset, args, NULL, maxContention, size);
     if (rc != CELL_OK) return rc;
     /* One SPU only -- maxContention 1, or a priority on a single SPU -- means
      * the tasks run one at a time in creation order on hardware, and a title
      * may depend on it (see spu_workload.c, spu_taskset_set_serial).
      * SPURS_TASKSET_SERIAL=<hex ea>|all forces it, =off disables. */
     int spus = 0;
-    for (int i = 0; i < CELL_SPURS_MAX_SPU; i++) spus += a->priority[i] != 0;
-    int serial = a->maxContention == 1 || spus == 1;
+    for (int i = 0; i < CELL_SPURS_MAX_SPU; i++)
+        spus += (vm_read8(attr_ea + TSATTR_PRIORITY + (u32)i) != 0);
+    int serial = maxContention == 1 || spus == 1;
     { const char* e = getenv("SPURS_TASKSET_SERIAL");
       if (e && !strcmp(e, "off")) serial = 0;
       else if (e && !strcmp(e, "all")) serial = 1;
@@ -1016,7 +1051,7 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
     else {
         const char* e = getenv("SPURS_TASKSET_CONTENTION");
         if (e && (!strcmp(e, "all") || strtoul(e, 0, 16) == taskset_ea)) {
-            int n = (int)a->maxContention;
+            int n = (int)maxContention;
             if (spus && spus < n) n = spus;
             if (n > 0) spu_taskset_set_contention(taskset_ea, n);
         }
@@ -1057,19 +1092,20 @@ s32 cellSpursJoinTaskset(CellSpursTaskset* taskset)
 
 s32 cellSpursTasksetAttributeInitialize(CellSpursTasksetAttribute* attr)
 {
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursTasksetAttribute*);
-    memset(attr, 0, sizeof(CellSpursTasksetAttribute));
-    attr->revision = 1;
-    attr->tasksetSize = CSTS_STRUCT_END;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    memset(vm_base + ea, 0, TSATTR_SIZE);
+    vm_write32(ea + TSATTR_REVISION, 1u);
+    vm_write32(ea + TSATTR_TASKSET_SIZE, CSTS_STRUCT_END);
     return CELL_OK;
 }
 
 s32 cellSpursTasksetAttributeSetName(CellSpursTasksetAttribute* attr,
                                       const char* name)
 {
-    (void)name;
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    vm_write32(ea + TSATTR_NAME, (u32)(uintptr_t)name);
     return CELL_OK;
 }
 
@@ -1289,142 +1325,126 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
     return CELL_SPURS_TASK_ERROR_NOMEM;
 }
 
-/* The SDK's versioned task-attribute initializer. ABI (8 GPR args):
- *   r3=attr r4=revision r5=sdkVersion r6=eaElf r7=eaContext r8=sizeContext
- *   r9=lsPattern r10=argument
- * Stash the task ELF EA + context so cellSpursCreateTaskWithAttribute can
- * dispatch the SPU job. */
+/* Real (BE) CellSpursTaskAttribute offsets (256 bytes; verified against Sony libsre.sprx). */
+enum {
+    TATTR_REVISION     = 0x00, /* be u32 */
+    TATTR_SDKVERSION   = 0x04, /* be u32 */
+    TATTR_EA_ELF       = 0x08, /* be u64 */
+    TATTR_EA_CONTEXT   = 0x10, /* be u64 */
+    TATTR_SIZE_CONTEXT = 0x18, /* be u32 */
+    TATTR_LS_PATTERN   = 0x20, /* u8[16] inline CellSpursTaskLsPattern (BE) */
+    TATTR_ARGUMENT     = 0x30, /* u8[16] inline CellSpursTaskArgument (BE) */
+    TATTR_SIZE         = 0x100,
+};
+
+/* The SDK's versioned task-attribute initializer. Writes the real 256-byte
+ * big-endian guest layout verified against Sony libsre.sprx (including inline
+ * 16-byte lsPattern @+0x20 and argument @+0x30) while preserving the existing
+ * R8-form / DESC-form / LEGACY env-flag argument decoding. */
 s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision,
                                       u32 sdkVersion, u64 eaElf, u64 eaContext,
                                       u32 sizeContext, const void* lsPattern,
                                       const void* argument)
 {
-    (void)sdkVersion;
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursTaskAttribute*);
-    memset(attr, 0, sizeof(CellSpursTaskAttribute));
-    attr->revision    = revision;
-    attr->sizeContext = sizeContext;
-    attr->eaContext   = eaContext;
-    attr->eaElf       = eaElf;
-    /* lsPattern/argument are guest EAs of 16-byte blocks; carry them so
-     * CreateTaskWithAttribute writes them into the TaskInfo. The SPU task
-     * library refuses blocking waits for a task whose argument is zero or
-     * whose lsPattern doesn't cover its stack (0x8041090F). */
-    attr->lsPattern_ea = (u32)(uintptr_t)lsPattern;
-    attr->argument_ea  = (u32)(uintptr_t)argument;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    memset(vm_base + ea, 0, TATTR_SIZE);
 
-    /* SPURS_TASKATTR_R8: some callers use a SIX-argument form, passing only
-     * r3..r8 -- r9/r10 then hold caller leftovers, not arguments. YDKJ is one:
-     * func_00331DA4 sets r3..r8 and nothing else, so our 8-parameter prototype
-     * reads lsPattern=r9 (a size, 0x0003D400) and argument=r10 (0x2E, the ASCII
-     * terminator its hex-string parser stopped on). r8 is the real 16-byte
-     * CellSpursTaskArgument -- proven by its contents matching the quadword the
-     * SPU task later receives in r3. A zero/garbage argument makes the SPU task
-     * library refuse every blocking wait (0x8041090F), which is exactly how the
-     * CRI tasks end up parked in WAIT_SIGNAL forever.
-     * CONFIRMED by a second, independently lifted title: Jackbox Party Pack
-     * calls the same NID with the same shape -- r3=attr, r4=1, r5=0x00330000,
-     * r6=eaElf, r7=sp+0x180, r8=sp+0x170 (two adjacent 16-byte blocks), and
-     * r9/r10 never written. Two unrelated callers agreeing settles it, so this
-     * is now the default; SPURS_TASKATTR_LEGACY=1 restores the old 8-arg read. */
+    u64 ctx_ea = eaContext;
+    u32 sz_ctx = sizeContext;
+    u32 lsp_ea = (u32)(uintptr_t)lsPattern;
+    u32 arg_ea = (u32)(uintptr_t)argument;
+
+    /* SPURS_TASKATTR_R8 (default unless SPURS_TASKATTR_LEGACY=1): 6-arg form
+     * where r8 is the 16-byte CellSpursTaskArgument EA. */
     { static int s_r8 = -1;
       if (s_r8 < 0) s_r8 = getenv("SPURS_TASKATTR_LEGACY") ? 0 : 1;
       if (s_r8) {
-          attr->argument_ea  = (u32)sizeContext;   /* r8 */
-          attr->lsPattern_ea = 0;                  /* r9 was a leftover */
+          arg_ea = (u32)sizeContext;   /* r8 */
+          lsp_ea = 0;                  /* r9 was a leftover */
           printf("[cellSpurs] TaskAttr R8-form: argument_ea=0x%08X (was 0x%08X)\n",
-                 attr->argument_ea, (u32)(uintptr_t)argument);
+                 arg_ea, (u32)(uintptr_t)argument);
       } }
-    /* SPURS_TASKATTR_DESC: a THIRD caller shape, found in Saints Row 2. Its
-     * taskset builder (func_009F56E0) does not pass eaContext/sizeContext/
-     * lsPattern as separate arguments at all -- r7 points at a 3-word
-     * DESCRIPTOR it fills immediately before the call, and r8 is the argument:
-     *
-     *   009F58D0  addi r7, r1, 128     ; r7 = sp+0x80  -> the descriptor
-     *   009F58D4  addi r8, r1, 176     ; r8 = sp+0xB0  -> CellSpursTaskArgument
-     *   009F58E8  stw  r9,  0x80(r1)   ;   [0] context EA
-     *   009F58EC  stw  r11, 0x84(r1)   ;   [1] context size, straight out of
-     *                                  ;       cellSpursTaskGetContextSaveAreaSize
-     *   009F58F0  stw  r25, 0x88(r1)   ;   [2] CellSpursTaskLsPattern*
-     *
-     * Read the 8-argument way, sizeContext comes out as r8 -- a STACK ADDRESS,
-     * not a size (the log shows szctx=267382952 = 0x0FEFF0A8) -- and lsPattern
-     * comes out of r9, which this caller never sets, so it is 0. Those are
-     * exactly the conditions the SPU task library refuses to run a blocking
-     * task under, and the tasks then park in WAIT_SIGNAL forever doing 0 ms of
-     * work apiece, which is the symptom this title shows. Off by default: the
-     * R8-form above is right for YDKJ and Jackbox and they are unaffected. */
+    /* SPURS_TASKATTR_DESC: r7 points to CellSpursTaskSaveConfig { eaContext,
+     * sizeContext, lsPattern } and r8 is CellSpursTaskArgument*. */
     { static int s_desc = -1;
       if (s_desc < 0) s_desc = getenv("SPURS_TASKATTR_DESC") ? 1 : 0;
       if (s_desc) {
           uint32_t d = (uint32_t)eaContext;          /* r7 */
-          attr->eaContext    = vm_read32(d + 0);
-          attr->sizeContext  = vm_read32(d + 4);
-          attr->lsPattern_ea = vm_read32(d + 8);
-          attr->argument_ea  = (u32)sizeContext;     /* r8 */
+          ctx_ea = d ? vm_read32(d + 0) : 0;
+          sz_ctx = d ? vm_read32(d + 4) : 0;
+          lsp_ea = d ? vm_read32(d + 8) : 0;
+          arg_ea = (u32)sizeContext;                 /* r8 */
           printf("[cellSpurs] TaskAttr DESC-form: desc=0x%08X -> ctx=0x%08X size=%u lsp=0x%08X arg=0x%08X\n",
-                 d, (u32)attr->eaContext, attr->sizeContext,
-                 attr->lsPattern_ea, attr->argument_ea);
+                 d, (u32)ctx_ea, sz_ctx, lsp_ea, arg_ea);
       } }
+
+    vm_write32(ea + TATTR_REVISION,     revision);
+    vm_write32(ea + TATTR_SDKVERSION,   sdkVersion);
+    vm_write64(ea + TATTR_EA_ELF,       eaElf);
+    vm_write64(ea + TATTR_EA_CONTEXT,   ctx_ea);
+    vm_write32(ea + TATTR_SIZE_CONTEXT, sz_ctx);
+    if (lsp_ea && lsp_ea < 0xF0000000u) {
+        for (u32 i = 0; i < 4; i++)
+            vm_write32(ea + TATTR_LS_PATTERN + i * 4u, vm_read32(lsp_ea + i * 4u));
+    }
+    if (arg_ea && arg_ea < 0xF0000000u) {
+        for (u32 i = 0; i < 4; i++)
+            vm_write32(ea + TATTR_ARGUMENT + i * 4u, vm_read32(arg_ea + i * 4u));
+    }
+
     printf("[cellSpurs] _TaskAttributeInitialize(eaElf=0x%08X ctx=0x%08X szctx=%u lsp=0x%08X arg=0x%08X)\n",
-           (u32)eaElf, (u32)eaContext, sizeContext,
-           attr->lsPattern_ea, attr->argument_ea);
+           (u32)eaElf, (u32)ctx_ea, sz_ctx, lsp_ea, arg_ea);
     return CELL_OK;
 }
 
-/* Create a task from a pre-initialized attribute (carries ELF EA + context).
- * Forwards to cellSpursCreateTask, which translates taskset/taskId and runs the
- * SPU image through spu_workload_dispatch. */
+/* Create a task from a pre-initialized BE attribute (carries ELF EA + context
+ * + inline 16-byte lsPattern/argument). Forwards to cellSpursCreateTask. */
 s32 cellSpursCreateTaskWithAttribute(CellSpursTaskset* taskset,
                                      CellSpursTaskId* taskId,
                                      CellSpursTaskAttribute* attr)
 {
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    CellSpursTaskAttribute* attr_h = GUEST_PTR(attr, CellSpursTaskAttribute*);
-    /* Dump the raw attribute: our struct doesn't model lsPattern/argument, and
-     * a wait-capable task NEEDS its context size + ls pattern carried through
-     * (a no-context task may not block -- SPU task-lib waits then fail with
-     * ERROR_STAT). Learn the real field offsets from the bytes. */
-    { uint32_t aea = (uint32_t)(uintptr_t)attr;
-      static int _n = 0; if (PS3_LOG_FIRST(_n, 6)) {
+    u32 aea = (u32)(uintptr_t)attr;
+    if (!aea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    { static int _n = 0; if (PS3_LOG_FIRST(_n, 6)) {
         fprintf(stderr, "[cellSpurs] CreateTaskWithAttr attr=0x%08X raw:", aea);
         for (int o = 0; o < 0x40; o += 4) fprintf(stderr, " %08X", vm_read32(aea + o));
         fprintf(stderr, "\n"); } }
-    /* taskset/taskId forwarded raw (callee translates); elf/context are guest
-     * EAs, as are lsPattern/argument (stored by _cellSpursTaskAttributeInitialize;
-     * dropping them left the TaskInfo with a zero argument + zero lsPattern and
-     * the SPU task library then refuses every blocking wait with 0x8041090F --
-     * LBP's binkspu movie-IO task spun forever on that). */
+    u32 elf_ea = (u32)vm_read64(aea + TATTR_EA_ELF);
+    u32 ctx_ea = (u32)vm_read64(aea + TATTR_EA_CONTEXT);
+    u32 sz_ctx = vm_read32(aea + TATTR_SIZE_CONTEXT);
+    int has_lsp = (vm_read32(aea + TATTR_LS_PATTERN + 0) |
+                   vm_read32(aea + TATTR_LS_PATTERN + 4) |
+                   vm_read32(aea + TATTR_LS_PATTERN + 8) |
+                   vm_read32(aea + TATTR_LS_PATTERN + 12)) != 0;
+    u32 lsp_ea = has_lsp ? (aea + TATTR_LS_PATTERN) : 0u;
+    u32 arg_ea = aea + TATTR_ARGUMENT;
     return cellSpursCreateTask(taskset, taskId,
-                               (void*)(uintptr_t)(u32)attr_h->eaElf,
-                               (void*)(uintptr_t)(u32)attr_h->eaContext,
-                               attr_h->sizeContext,
-                               attr_h->lsPattern_ea, attr_h->argument_ea);
+                               (void*)(uintptr_t)elf_ea,
+                               (void*)(uintptr_t)ctx_ea,
+                               sz_ctx, lsp_ea, arg_ea);
 }
 
-/* The SDK's versioned taskset-attribute initializer. We forward taskset creation
- * through CreateTaskset (which ignores the attribute), so just zero the struct. */
+/* The SDK's versioned taskset-attribute initializer. Writes the real 512-byte
+ * big-endian guest layout verified against Sony libsre.sprx. */
 s32 _cellSpursTasksetAttributeInitialize(CellSpursTasksetAttribute* attr,
                                          u32 revision, u32 sdkVersion, u64 argTaskset,
                                          u64 priority, u32 maxContention)
 {
-    (void)sdkVersion;
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursTasksetAttribute*);
-    memset(attr, 0, sizeof(CellSpursTasksetAttribute));
-    attr->revision = revision ? revision : 1;
-    attr->args = argTaskset;
-    /* priority is `const uint8_t[8]`: a guest EA. Keep it with maxContention;
-     * CreateTasksetWithAttribute decides from them whether the taskset is
-     * single-SPU (its tasks then run strictly in creation order). */
-    attr->maxContention = maxContention;
-    attr->tasksetSize = CSTS_STRUCT_END;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    memset(vm_base + ea, 0, TSATTR_SIZE);
+    vm_write32(ea + TSATTR_REVISION,       revision ? revision : 1u);
+    vm_write32(ea + TSATTR_SDKVERSION,     sdkVersion);
+    vm_write64(ea + TSATTR_ARGS,           argTaskset);
+    vm_write32(ea + TSATTR_MAX_CONTENTION, maxContention);
+    vm_write32(ea + TSATTR_TASKSET_SIZE,   CSTS_STRUCT_END);
     { uint32_t pea = (uint32_t)priority;
-      if (pea && pea < 0xD0000000u) memcpy(attr->priority, vm_base + pea, CELL_SPURS_MAX_SPU); }
+      if (pea && pea < 0xD0000000u)
+          memcpy(vm_base + ea + TSATTR_PRIORITY, vm_base + pea, CELL_SPURS_MAX_SPU); }
+    u8* p = vm_base + ea + TSATTR_PRIORITY;
     printf("[cellSpurs] _TasksetAttributeInitialize(rev=%u prio=%02X%02X%02X%02X%02X%02X%02X%02X maxContention=%u)\n",
-           revision, attr->priority[0], attr->priority[1], attr->priority[2], attr->priority[3],
-           attr->priority[4], attr->priority[5], attr->priority[6], attr->priority[7], maxContention);
+           revision, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], maxContention);
     return CELL_OK;
 }
 
@@ -1469,10 +1489,10 @@ s32 cellSpursSendSignal(CellSpursTaskset* taskset, CellSpursTaskId taskId)
 
 s32 cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr)
 {
-    if (!attr) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursTaskAttribute*);
-    memset(attr, 0, sizeof(CellSpursTaskAttribute));
-    attr->revision = 1;
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    memset(vm_base + ea, 0, TATTR_SIZE);
+    vm_write32(ea + TATTR_REVISION, 1u);
     return CELL_OK;
 }
 
@@ -1706,22 +1726,24 @@ s32 _cellSpursWorkloadAttributeInitialize(u64 attr_ea, u32 revision, u32 sdkVers
                                           u64 prio_ea, u32 minContention)
 {
     if (!attr_ea) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
-    vm_write32((u32)attr_ea + WKATTR_REVISION,   revision);
-    vm_write32((u32)attr_ea + WKATTR_SDKVERSION, sdkVersion);
-    vm_write32((u32)attr_ea + WKATTR_PM,         (u32)pm_ea);
-    vm_write32((u32)attr_ea + WKATTR_SIZE,       size);
-    vm_write64((u32)attr_ea + WKATTR_DATA,       data);
+    u32 ea = (u32)attr_ea;
+    memset(vm_base + ea, 0, 0x200u);
+    vm_write32(ea + WKATTR_REVISION,   revision);
+    vm_write32(ea + WKATTR_SDKVERSION, sdkVersion);
+    vm_write32(ea + WKATTR_PM,         (u32)pm_ea);
+    vm_write32(ea + WKATTR_SIZE,       size);
+    vm_write64(ea + WKATTR_DATA,       data);
     for (int i = 0; i < 8; i++)
-        *(vm_base + (u32)attr_ea + WKATTR_PRIORITY + i) =
+        *(vm_base + ea + WKATTR_PRIORITY + i) =
             prio_ea ? *(vm_base + (u32)prio_ea + i) : 0;
-    vm_write32((u32)attr_ea + WKATTR_MIN_CONT, minContention);
-    vm_write32((u32)attr_ea + WKATTR_MAX_CONT, 1);   /* 9th arg is beyond the 8-GPR adapter */
-    vm_write32((u32)attr_ea + WKATTR_NAME_CLASS, 0);
-    vm_write32((u32)attr_ea + WKATTR_NAME_INST,  0);
-    vm_write32((u32)attr_ea + WKATTR_HOOK,     0);
-    vm_write32((u32)attr_ea + WKATTR_HOOK_ARG, 0);
+    vm_write32(ea + WKATTR_MIN_CONT, minContention);
+    vm_write32(ea + WKATTR_MAX_CONT, 1);   /* 9th arg is beyond the 8-GPR adapter */
+    vm_write32(ea + WKATTR_NAME_CLASS, 0);
+    vm_write32(ea + WKATTR_NAME_INST,  0);
+    vm_write32(ea + WKATTR_HOOK,     0);
+    vm_write32(ea + WKATTR_HOOK_ARG, 0);
     printf("[cellSpurs] _WorkloadAttributeInitialize(attr=0x%08X pm=0x%08X size=%u data=0x%llX minC=%u)\n",
-           (u32)attr_ea, (u32)pm_ea, size, (unsigned long long)data, minContention);
+           ea, (u32)pm_ea, size, (unsigned long long)data, minContention);
     return CELL_OK;
 }
 
@@ -1768,21 +1790,20 @@ s32 cellSpursWorkloadAttributeInitialize(CellSpursWorkloadAttribute* attr,
                                          u32 minContention,
                                          u32 maxContention)
 {
-    if (!attr) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
-    attr = GUEST_PTR(attr, CellSpursWorkloadAttribute*);
+    u32 ea = (u32)(uintptr_t)attr;
+    if (!ea) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
     const u8* priority_h = GUEST_PTR(priority, const u8*);
 
-    memset(attr, 0, sizeof(CellSpursWorkloadAttribute));
-    attr->revision = revision;
-    attr->sdkVersion = sdkVersion;
-    attr->pm = (u64)(uintptr_t)pm;   /* pm kept as guest EA */
-    attr->sizePm = sizePm;
-    attr->data = data;
-    attr->minContention = minContention;
-    attr->maxContention = maxContention;
-
+    memset(vm_base + ea, 0, 0x200u);
+    vm_write32(ea + WKATTR_REVISION,   revision);
+    vm_write32(ea + WKATTR_SDKVERSION, sdkVersion);
+    vm_write32(ea + WKATTR_PM,         (u32)(uintptr_t)pm);
+    vm_write32(ea + WKATTR_SIZE,       sizePm);
+    vm_write64(ea + WKATTR_DATA,       data);
     if (priority_h)
-        memcpy(attr->priority, priority_h, CELL_SPURS_MAX_SPU);
+        memcpy(vm_base + ea + WKATTR_PRIORITY, priority_h, CELL_SPURS_MAX_SPU);
+    vm_write32(ea + WKATTR_MIN_CONT,   minContention);
+    vm_write32(ea + WKATTR_MAX_CONT,   maxContention);
 
     return CELL_OK;
 }
@@ -4227,16 +4248,15 @@ s32 cellSpursGetTasksetInfo(u64 taskset_ea, u64 info_ea)
 }
 
 /* NID 0x8F122EF8: the SDK supports the base and extended taskset sizes.
- * Attributes retain the existing host layout; creation writes guest BE fields. */
+ * Writes the real BE field at TSATTR_TASKSET_SIZE (+0x20). */
 s32 cellSpursTasksetAttributeSetTasksetSize(CellSpursTasksetAttribute* attr, u32 size)
 {
     u32 ea = (u32)(uintptr_t)attr;
     if (!ea) return (s32)0x80410911u;
     if (ea & 7u) return (s32)0x80410910u;
     if (size != 0x1900u && size != 0x2900u) return (s32)0x80410902u;
-    if (!spurs_guest_range_valid(ea, sizeof(*attr))) return (s32)0x8041090Du;
-    attr = GUEST_PTR(attr, CellSpursTasksetAttribute*);
-    attr->tasksetSize = size;
+    if (!spurs_guest_range_valid(ea, TSATTR_SIZE)) return (s32)0x8041090Du;
+    vm_write32(ea + TSATTR_TASKSET_SIZE, size);
     return CELL_OK;
 }
 
