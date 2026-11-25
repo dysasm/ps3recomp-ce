@@ -26,18 +26,29 @@
 #include "../libs/font/cellFont.h"
 #include "../libs/system/cellMsgDialog.h"
 #include "../libs/system/cellRtc.h"
+#include "../libs/system/cellSaveData.h"
 #include "../libs/system/cellUserInfo.h"
+#include "../libs/misc/cellGameRecording.h"
 #include "../libs/misc/cellKey2char.h"
+#include "../libs/misc/cellMusicExport.h"
 #include "../libs/misc/cellOskDialog.h"
 #include "../libs/misc/cellPhotoImport.h"
+#include "../libs/misc/cellSheap.h"
+#include "../libs/misc/cellSubdisplay.h"
+#include "../libs/misc/cellVideoExport.h"
 #include "../libs/hardware/cellCamera.h"
 #include "../libs/hardware/cellUsbd.h"
 #include "../libs/network/cellHttp.h"
+#include "../libs/network/cellHttpUtil.h"
 #include "../libs/network/cellSsl.h"
 #include "../libs/network/sceNpBasic.h"
 #include "../libs/network/sceNpClans.h"
 #include "../libs/network/sceNpCommerce2.h"
+#include "../libs/network/sceNpMatching2.h"
+#include "../libs/network/sceNpSignaling.h"
+#include "../libs/network/sceNpSns.h"
 #include "../libs/network/sceNpTus.h"
+#include "../libs/network/sceNpUtil.h"
 
 static int fails;
 #define EXPECT(name, value) do { if ((uint32_t)(name) != (uint32_t)(value)) { \
@@ -115,6 +126,23 @@ int main(void)
     EXPECT(SCE_NP_COMMERCE2_ERROR_NOT_INITIALIZED, 0x80023001u);
     EXPECT(SCE_NP_CLANS_ERROR_NOT_INITIALIZED,     0x80022702u);
     EXPECT(SCE_NP_TUS_ERROR_NOT_INITIALIZED,       0x8002A102u);
+    EXPECT(CELL_SAVEDATA_ERROR_PARAM,              0x8002B404u);
+    EXPECT(CELL_REC_ERROR_INVALID_VALUE,           0x8002C503u);
+    EXPECT(CELL_REC_ERROR_INVALID_STATE,           0x8002C506u);
+    EXPECT(CELL_GAME_REC_ERROR_INVALID_ARGUMENT,   0x8002C503u);
+    EXPECT(CELL_GAME_REC_ERROR_NOT_INITIALIZED,    0x8002C506u);
+    EXPECT(CELL_MUSIC_EXPORT_ERROR_INVALID_ARGUMENT, 0x8002C603u);
+    EXPECT(CELL_VIDEO_EXPORT_ERROR_INVALID_ARGUMENT, 0x8002CA03u);
+    EXPECT(CELL_SUBDISPLAY_ERROR_NOT_INITIALIZED,  0x80029855u);
+    EXPECT(CELL_SHEAP_ERROR_INVAL,                 0x80410302u);
+    EXPECT(CELL_SHEAP_ERROR_ALIGN,                 0x80410310u);
+    EXPECT(CELL_HTTP_UTIL_ERROR_NO_BUFFER,         0x80711003u);
+    EXPECT(SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED, 0x80022303u);
+    EXPECT(SCE_NP_SIGNALING_ERROR_NOT_INITIALIZED, 0x8002A801u);
+    EXPECT(SCE_NP_SNS_ERROR_INVALID_ARGUMENT,      0x80024503u);
+    EXPECT(SCE_NP_SNS_FB_ERROR_NOT_INITIALIZED,    0x80024512u);
+    EXPECT(SCE_NP_SNS_ERROR_NOT_INITIALIZED,       0x80024512u);
+    EXPECT(SCE_NP_UTIL_ERROR_NOT_INITIALIZED,      0x8002AA01u);
     if (fails) return 1;
     puts("PASS: all verified PS3 module error bases match console/RPCS3");
     return 0;
