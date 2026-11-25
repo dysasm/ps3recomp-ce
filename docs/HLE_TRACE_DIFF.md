@@ -452,12 +452,83 @@ and `cellPamf`:
      /`GetNumberOfEp`/`GetEp`, and fixed big-endian guest writes in
      `cellPamfReaderGetStreamInfo`.
 
+### Round 4 — Error-Base Sweep & Static Endian / Struct-Layout Audit (2026-11-25)
+
+Running `tools/audit_guest_ptrs.py` and `tools/endian_audit.py` across all 196
+files under `libs/`, paired with a clean-room PPU probe ELF executed on stock
+local RPCS3 v0.0.43-20645 (firmware 4.93, including Sony LLE `libsre.sprx`,
+`libjpgdec.sprx`, `libpngdec.sprx`, `libgifdec.sprx`, and `libspurs_jq.sprx`),
+uncovered 13 module error-base/code bugs and 5 high-impact guest-memory struct
+layout / host-pointer bugs:
+
+- **Error bases & module error codes verified live against stock RPCS3**
+  (`include/ps3emu/error_codes.h` + module headers, locked down in
+  `tests/test_error_bases.c`):
+  - `CELL_ERROR_BASE_SYSUTIL`: `0x8002B000` → `0x8002B100` (`VALUE = 0x8002B102`).
+  - `CELL_ERROR_BASE_ADEC`: `0x80610200` → `0x80610000` (`ARG = 0x80610003`);
+    added `CELL_ERROR_BASE_DMUX` (`0x80610200`, `ARG = 0x80610201`).
+  - `CELL_PAMF_ERROR_*` (`libs/codec/cellPamf.h`): fixed `0x806103xx` collision
+    with `cellAtrac` → `0x806105xx` (`INVALID_PAMF = 0x80610502`,
+    `INVALID_ARG = 0x80610503`, `UNKNOWN_TYPE = 0x80610504`).
+  - `CELL_VPOST_ERROR_*` (`libs/codec/cellVpost.h`): fixed `0x806100xx`
+    collision with `cellAdec` → `0x806104xx` (`C_ARG_HDL_INVALID = 0x80610471`).
+  - `CELL_ERROR_BASE_JPG` / `CELL_GIFDEC_ERROR_BASE`: fixed `JPG` `0x80611300` →
+    `0x80611100` (`0x80611103`) and `GIF` `0x80611400` → `0x80611300`
+    (`0x80611303`), keeping `PNG = 0x80611200` (`0x80611203`).
+  - `CELL_ERROR_BASE_FIBER`: `0x80410800` → `0x80760000` (`NULL_POINTER = 0x80760011`).
+  - `CELL_ERROR_BASE_USBD`: `0x80110100` → `0x80110000` (`NOT_INIT = 0x80110001`).
+  - `CELL_ERROR_BASE_HTTP` / `cellHttp.h`: `0x80710100` → `0x80710000`
+    (`NOT_INITIALIZED = 0x80710002`, `NO_CONTENT_LENGTH = 0x80710017`).
+  - `CELL_ERROR_BASE_SSL` / `cellSsl.h`: `0x80720100` → `0x80740000`
+    (`NOT_INITIALIZED = 0x80740001`, `INVALID_ARG = 0x80740004`).
+  - `CELL_USERINFO_ERROR_BASE` (`libs/system/cellUserInfo.h`): `0x8002B200` →
+    `0x8002C300` (`NOUSER = 0x8002C304`).
+  - `CELL_OSK_ERROR_*` (`libs/misc/cellOskDialog.h`): fixed `0x8002B3xx`
+    collision with `cellMsgDialog` → `0x8002B5xx` (`INVALID_PARAMETER = 0x8002B504`).
+  - `CELL_MIC_ERROR_*` (`libs/audio/cellMic.h`): fixed swapped
+    `ALREADY_INITIALIZED = 0x80140101`, `NOT_INITIALIZED = 0x80140103`, and
+    `DEVICE_NOT_FOUND = 0x8014010E`.
+  - `CELL_VOICE_ERROR_*` (`libs/audio/cellVoice.h`): unified
+    `INVALID_ARGUMENT` with `ARGUMENT_INVALID = 0x80310805` and moved
+    `OUT_OF_MEMORY` off the `0x80310805` collision (`0x80310806`).
+  - `CELL_RESC_ERROR_*` (`libs/video/cellResc.h`): fixed `BAD_ARGUMENT`
+    `0x80210303` → `0x80210304` and `BAD_ALIGNMENT` → `0x80210303`.
+  - `SCE_NP_BASIC_ERROR_*` (`libs/network/sceNpBasic.h`): fixed `0x8002AAxx`
+    collision with `sceNp` → `0x8002A66x` (`NOT_INITIALIZED = 0x8002A662`).
+- **Guest-memory struct layout & host-pointer fixes** (verified byte-for-byte
+  against stock RPCS3 and tested in `tests/test_hle_deep_audit.c`):
+  1. `CellSyncBarrier` (`libs/sync/cellSync.{h,c}`): shrunk from 12 bytes to
+     Sony `libsre.sprx`'s exact 4-byte BE state machine (`{u16 value, u16 count}`
+     with bit-15 drain phase `0x8000`), fixing an 8-byte guest memory overwrite.
+  2. `CellSyncRwm` (`libs/sync/cellSync.{h,c}`): fixed to exact 16-byte BE layout
+     (`{u16 readers, u16 writers, u32 size, u64 ea_buffer}`), eliminating both
+     an 8-byte overwrite and a 64-bit host pointer stored in guest RAM, and
+     enforcing the 128-byte size multiple (`CELL_SYNC_ERROR_INVAL`).
+  3. `CellSyncLFQueue` (`libs/sync/cellSync.{h,c}`): replaced host `u8* buffer`
+     field with 32-bit guest `buffer_ea`, eliminating host-pointer storage in
+     guest memory.
+  4. `CellVideoOutDeviceInfo` (`libs/video/cellVideoOut.{h,c}`): added missing
+     20-byte `CellVideoOutColorInfo` at `+0x0C..+0x1F` so `availableModes[32]`
+     sits at PS3 offset `+0x20` (`sizeof == 0x120`), fixed `HDMI = 1`,
+     `state = 1`, BE `latency`, BE `gamma`, and BE `refreshRates = 0x0005`.
+  5. `CellAudioOutDeviceInfo` / `CellAudioOutSoundMode`
+     (`libs/misc/cellAvconfExt.{h,c}`): added missing BE `u16 latency` at `+0x06`
+     and BE `u32 layout` inside each 8-byte mode entry (`availableModes` at
+     `+0x08`, `sizeof == 0x88`), and fixed `state = 1`.
+- **Verification:** `test_error_bases.c`, `test_hle_deep_audit.c`,
+  `libs/audio/tests/test_voice_port_control.c`, `libs/codec/tests/test_adec_abi.c`,
+  `libs/network/tests/test_np_basic_after_np_init.c`, `test_hle_diff.py` (22/22),
+  `endian_audit.py` (62 → 58 suspects), and `port_audit_20261125_051644.jsonl`
+  (490,266 calls, 0 unresolved imports, 0 unclassified `host`/`value` divergences).
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen
 and into Story Ch. 1: port trace (monotonic tids, 4-byte word-aligned written
 runs), RPCS3 GDB captures (`--max-per-site 12` boot-to-title-screen + targeted
-Null-mouse IO capture), `check_capture.py`, `hle_diff.py` (`--rank first`,
-`--addr-map`, `--baseline`, `--coverage`, `--fail-on-new`, volatile error-code
-mismatch checks), and C/Python regression tests (`test_hle_diff.py` 22/22,
-`test_error_bases.c`, `test_hle_deep_audit.c`, `test_gcm_io_alloc.c`).
+Null-mouse IO capture + clean-room ABI probe ELF), `check_capture.py`,
+`hle_diff.py` (`--rank first`, `--addr-map`, `--baseline`, `--coverage`,
+`--fail-on-new`, volatile error-code mismatch checks), and C/Python regression
+tests (`test_hle_diff.py` 22/22, `test_error_bases.c`, `test_hle_deep_audit.c`,
+`test_gcm_io_alloc.c`, `test_voice_port_control.c`, `test_adec_abi.c`,
+`test_np_basic_after_np_init.c`).

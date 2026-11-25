@@ -59,15 +59,17 @@ typedef struct CellAudioOutSoundMode {
     u8  channel;
     u8  fs;
     u8  reserved;
-} CellAudioOutSoundMode;
+    u32 layout;                 /* big-endian in guest memory */
+} CellAudioOutSoundMode;        /* 8 bytes */
 
 typedef struct CellAudioOutDeviceInfo {
     u8  portType;
     u8  availableModeCount;
     u8  state;
     u8  reserved[3];
-    CellAudioOutSoundMode availableModes[16];
-} CellAudioOutDeviceInfo;
+    u16 latency;                /* +0x06, big-endian in guest memory */
+    CellAudioOutSoundMode availableModes[16]; /* +0x08..+0x87 (128 bytes) */
+} CellAudioOutDeviceInfo;       /* 136 bytes (0x88) */
 
 typedef struct CellAudioOutConfiguration {
     u8  channel;
