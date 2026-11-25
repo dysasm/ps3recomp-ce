@@ -14,6 +14,7 @@
 #include "ppu_recomp.h"     /* ppu_context */
 #include "ps3emu/nid.h"     /* ps3_compute_nid */
 extern "C" int64_t ps3_guest_ticks(int64_t host_ticks);   /* sys_timer.c: still while paused */
+extern "C" uint64_t ps3_system_time_us(void);             /* sys_timer.c: shared boot-anchored us clock */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,15 +76,7 @@ static void sys_initialize_tls(ppu_context* ctx)
  * and every frontend animation timed off it crawled. */
 static void sys_time_get_system_time(ppu_context* ctx)
 {
-#ifdef _WIN32
-    static LARGE_INTEGER s_freq, s_base;
-    if (!s_freq.QuadPart) { QueryPerformanceFrequency(&s_freq); QueryPerformanceCounter(&s_base); }
-    LARGE_INTEGER now; QueryPerformanceCounter(&now);
-    const int64_t g = ps3_guest_ticks(now.QuadPart);
-    ctx->gpr[3] = g > s_base.QuadPart ? (uint64_t)((g - s_base.QuadPart) * 1000000ull / (uint64_t)s_freq.QuadPart) : 0;
-#else
-    ctx->gpr[3] = (uint64_t)ps3_guest_ticks((int64_t)host_monotonic_ns()) / 1000ull;
-#endif
+    ctx->gpr[3] = ps3_system_time_us();
 }
 
 /* sys_process_is_stack(u32 addr) -> 1 if addr is in the stack region. We model

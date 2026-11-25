@@ -33,20 +33,25 @@ void (*g_ps3_guest_caller)(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uin
 int cellfs_translate_path(const char* ps3_path, char* out, size_t cap) { (void)ps3_path; (void)out; (void)cap; return -1; }
 uint64_t ps3_ms_now(void) { return 0; }
 int ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(void*)) { (void)nid; (void)name; (void)fn; return 0; }
-void* sail_movie_open(const char* path) { (void)path; return NULL; }
+static int s_mock_movie_open = 0;
+static int s_mock_w = 1280, s_mock_h = 720;
+static unsigned s_mock_fps_num = 30000, s_mock_fps_den = 1001;
+static long long s_mock_dur_us = 5205200;
+void* sail_movie_open(const char* path) { (void)path; return s_mock_movie_open ? (void*)0x1234 : NULL; }
 void sail_movie_close(void* m) { (void)m; }
-int sail_movie_width(void* m) { (void)m; return 0; }
-int sail_movie_height(void* m) { (void)m; return 0; }
-long long sail_movie_duration_us(void* m) { (void)m; return 0; }
+int sail_movie_width(const void* m) { return m ? s_mock_w : 0; }
+int sail_movie_height(const void* m) { return m ? s_mock_h : 0; }
+void sail_movie_fps(const void* m, unsigned* num, unsigned* den) {
+    if (num) *num = m ? s_mock_fps_num : 0;
+    if (den) *den = m ? s_mock_fps_den : 0;
+}
+long long sail_movie_duration_us(const void* m) { return m ? s_mock_dur_us : 0; }
 uint32_t g_ww_lo = 0, g_ww_hi = 0;
 void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
 int g_resv_store_active = 0;
 void ppu_resv_break_store(uint64_t ea) { (void)ea; }
-int sail_movie_video_at(void* m, long long t_us, void* rgba, int stride, long long* pts) { (void)m; (void)t_us; (void)rgba; (void)stride; (void)pts; return -1; }
-int sail_movie_audio(void* m, float* dst, int frames, int ch) { (void)m; (void)dst; (void)frames; (void)ch; return -1; }
-int sail_movie_audio_channels(void* m) { (void)m; return 0; }
-int sail_movie_audio_rate(void* m) { (void)m; return 0; }
-void sail_movie_seek(void* m, long long us) { (void)m; (void)us; }
+int sail_movie_video_at(void* m, long long t_us, const unsigned char** nv12) { (void)m; (void)t_us; (void)nv12; return -1; }
+const float* sail_movie_audio(const void* m, unsigned* frames) { (void)m; if (frames) *frames = 0; return NULL; }
 
 static int fails = 0;
 #define CHECK(cond, msg) do { \
@@ -167,15 +172,149 @@ static void test_sail_fixes(void)
     CHECK(cellSailPlayerDestroyDescriptor(0x1000, d2) == CELL_OK, "DestroyDescriptor #2");
 }
 
+static uint32_t s_cb_last_call_minor = 0;
+static uint64_t s_cb_last_user_param = 0;
+static int      s_cb_completed_count = 0;
+
+static void mock_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a2,
+                              uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
+{
+    (void)a0; (void)a2; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (opd == 0x00708720u) {
+        uint32_t major = (uint32_t)(a1 >> 32);
+        uint32_t minor = (uint32_t)(a1 & 0xFFFFFFFFu);
+        if (major == 2u) { /* SAIL_EV_CALL_COMPLETED */
+            s_cb_completed_count++;
+            s_cb_last_call_minor = minor;
+            s_cb_last_user_param = a3;
+        }
+    } else if (opd == 0x00708730u) {
+        /* GraphicsAdapter pAlloc(arg, size, num, ppFrame) -> hand out 3 buffers */
+        uint32_t pp = (uint32_t)a3;
+        vm_write32(pp + 0, 0x4000u);
+        vm_write32(pp + 4, 0x5000u);
+        vm_write32(pp + 8, 0x6000u);
+    }
+}
+
+static void test_sail_playback_audit(void)
+{
+    const u32 player_ea = 0x1000;
+    const u32 gfx_ea    = 0x1400;
+    const u32 funcs_ea  = 0x1600;
+    const u32 pref_ea   = 0x1640;
+    const u32 fmt_ea    = 0x1680;
+    const u32 sfmt_ea   = 0x16C0;
+    const u32 avi_ea    = 0x1700;
+    const u32 uri_ea    = 0x1780;
+    const u32 desc_ea   = 0x17C0;
+    const u32 time_ea   = 0x1800;
+    const u64 future_ea = 0x00001500ULL;
+
+    g_ps3_guest_caller = mock_guest_caller;
+    s_cb_completed_count = 0;
+    s_mock_movie_open = 1;
+
+    /* 1. PtsToTimePosition rejects CELL_SAIL_INVALID_PTS with 0x80610702 without writing *pTime. */
+    vm_write64(time_ea, 0xCAFEBABE12345678ULL);
+    CHECK((u32)cellSailGraphicsAdapterPtsToTimePosition(gfx_ea, CELL_SAIL_INVALID_PTS, time_ea) == 0x80610702u,
+          "Gfx PtsToTimePosition(INVALID_PTS) returns 0x80610702");
+    CHECK(vm_read64(time_ea) == 0xCAFEBABE12345678ULL,
+          "Gfx PtsToTimePosition(INVALID_PTS) leaves *pTime untouched");
+    CHECK((u32)cellSailSoundAdapterPtsToTimePosition(gfx_ea, CELL_SAIL_INVALID_PTS, time_ea) == 0x80610702u,
+          "Snd PtsToTimePosition(INVALID_PTS) returns 0x80610702");
+    CHECK(cellSailSoundAdapterPtsToTimePosition(gfx_ea, 480ULL, time_ea) == CELL_OK,
+          "Snd PtsToTimePosition(480) returns CELL_OK");
+    CHECK(vm_read64(time_ea) == 0x14D5ULL,
+          "Snd PtsToTimePosition(480 ticks @ 90kHz) == 5333 us (0x14D5)");
+
+    /* 2. SoundAdapterGetFormat exact 24-byte layout matching RPCS3 GDB trace. */
+    memset(s_guest_mem + sfmt_ea, 0xAA, 24);
+    CHECK(cellSailSoundAdapterGetFormat(0x1300, sfmt_ea) == CELL_OK, "SoundAdapterGetFormat succeeds");
+    CHECK(vm_read8(sfmt_ea + 0) == 1, "SoundFormat.coding == 1 (float LPCM)");
+    CHECK(vm_read8(sfmt_ea + 1) == 2, "SoundFormat.chNum == 2");
+    CHECK(vm_read16(sfmt_ea + 2) == 256, "SoundFormat.sampleNum == 256");
+    CHECK(vm_read32(sfmt_ea + 4) == 48000, "SoundFormat.fs == 48000");
+    CHECK(vm_read32(sfmt_ea + 8) == CELL_SAIL_AUDIO_CHLAYOUT_2CH, "SoundFormat.chLayout == 2");
+    CHECK(vm_read32(sfmt_ea + 12) == 0, "SoundFormat.sampleLayout/reserved0 == 0");
+    CHECK(vm_read64(sfmt_ea + 16) == 0, "SoundFormat.reserved1 == 0");
+
+    /* 3. Player lifecycle forwards userParam (CellSailFuture*) on Boot, OpenStream, Start, Stop. */
+    CHECK(cellSailPlayerInitialize2(player_ea, 0, 0x00708720u, 0x42AD6DD0u, 0, 0) == CELL_OK,
+          "PlayerInitialize2 succeeds");
+    memset(s_guest_mem + funcs_ea, 0, 20);
+    vm_write32(funcs_ea + 12, 0x00708730u); /* pAlloc */
+    CHECK(cellSailGraphicsAdapterInitialize(gfx_ea, funcs_ea, 0x42AD6DD0u) == CELL_OK,
+          "GraphicsAdapterInitialize succeeds");
+    memset(s_guest_mem + pref_ea, 0, 16);
+    vm_write8(pref_ea + 0, 1);    /* RGBA */
+    vm_write32(pref_ea + 12, 255);
+    CHECK(cellSailGraphicsAdapterSetPreferredFormat(gfx_ea, pref_ea) == CELL_OK,
+          "GraphicsAdapterSetPreferredFormat succeeds");
+
+    CHECK(cellSailPlayerBoot(player_ea, future_ea) == CELL_OK, "PlayerBoot succeeds");
+    CHECK(s_cb_last_call_minor == 1 && s_cb_last_user_param == future_ea,
+          "PlayerBoot forwards userParam to CALL_COMPLETED");
+
+    strcpy((char*)(s_guest_mem + uri_ea), "x-cell-fs:///dev_bdvd/PS3_GAME/USRDIR/Video/logo.AVI");
+    CHECK(cellSailPlayerCreateDescriptor(player_ea, 2, NULL, (char*)(uintptr_t)uri_ea,
+                                         (CellSailDescriptorHandle*)(uintptr_t)desc_ea) == CELL_OK,
+          "CreateDescriptor succeeds");
+    u32 d = vm_read32(desc_ea);
+    CHECK(cellSailPlayerAddDescriptor(player_ea, d) == 1, "AddDescriptor returns 1");
+
+    CHECK(cellSailPlayerOpenStream(player_ea, future_ea) == CELL_OK, "PlayerOpenStream succeeds");
+    CHECK(s_cb_last_call_minor == 2 && s_cb_last_user_param == future_ea,
+          "PlayerOpenStream forwards userParam to CALL_COMPLETED");
+
+    /* 4. GraphicsAdapterGetFormat & AviMovieGetMovieInfo match RPCS3 (30000/1001 -> frameRate=3, colorMatrix=0xFF). */
+    memset(s_guest_mem + fmt_ea, 0x55, 32);
+    CHECK(cellSailGraphicsAdapterGetFormat(gfx_ea, fmt_ea) == CELL_OK, "GraphicsAdapterGetFormat succeeds");
+    CHECK(vm_read8(fmt_ea + 0) == 1, "VideoFormat.coding == 1 (RGBA)");
+    CHECK(vm_read8(fmt_ea + 1) == 0, "VideoFormat.scan == 0");
+    CHECK(vm_read8(fmt_ea + 2) == 8, "VideoFormat.bitsPerColor == 8");
+    CHECK(vm_read8(fmt_ea + 3) == CELL_SAIL_VIDEO_FRAME_RATE_30000_1001, "VideoFormat.frameRate == 3 (29.97fps)");
+    CHECK(vm_read16(fmt_ea + 4) == 1280, "VideoFormat.width == 1280");
+    CHECK(vm_read16(fmt_ea + 6) == 720, "VideoFormat.height == 720");
+    CHECK(vm_read32(fmt_ea + 8) == 5120, "VideoFormat.pitch == 5120");
+    CHECK(vm_read32(fmt_ea + 12) == 255, "VideoFormat.alpha == 255");
+    CHECK(vm_read8(fmt_ea + 16) == 0xFFu, "VideoFormat.colorMatrix == 0xFF (-1)");
+    CHECK(vm_read8(fmt_ea + 17) == 1, "VideoFormat.colorRange == 1");
+
+    memset(s_guest_mem + avi_ea, 0, 0x28);
+    CHECK(cellSailAviMovieGetMovieInfo(0x1700, avi_ea) == CELL_OK, "AviMovieGetMovieInfo succeeds");
+    CHECK(vm_read32(avi_ea + 0x14) == 1280, "AviMovieInfo.width == 1280");
+    CHECK(vm_read32(avi_ea + 0x18) == 720, "AviMovieInfo.height == 720");
+    CHECK(vm_read32(avi_ea + 0x1C) == 1001, "AviMovieInfo.scale == 1001");
+    CHECK(vm_read32(avi_ea + 0x20) == 30000, "AviMovieInfo.rate == 30000");
+    CHECK(vm_read32(avi_ea + 0x24) == 156, "AviMovieInfo.length == 156 frames");
+
+    CHECK(cellSailPlayerStart(player_ea, NULL, future_ea) == CELL_OK, "PlayerStart succeeds");
+    CHECK(s_cb_last_call_minor == 10 && s_cb_last_user_param == future_ea,
+          "PlayerStart forwards userParam to CALL_COMPLETED");
+
+    CHECK(cellSailPlayerStop(player_ea, future_ea) == CELL_OK, "PlayerStop succeeds");
+    CHECK(s_cb_last_call_minor == 11 && s_cb_last_user_param == future_ea,
+          "PlayerStop forwards userParam to CALL_COMPLETED");
+    CHECK(s_cb_completed_count == 4, "all 4 async player calls fired CALL_COMPLETED");
+
+    /* Clean up */
+    cellSailPlayerDestroyDescriptor(player_ea, d);
+    cellSailPlayerDestroy(player_ea);
+    s_mock_movie_open = 0;
+    g_ps3_guest_caller = NULL;
+}
+
 int main(void)
 {
     test_audio_out_state();
     test_pad_no_device();
     test_sail_fixes();
+    test_sail_playback_audit();
     if (fails) {
         fprintf(stderr, "FAILED: %d check(s)\n", fails);
         return 1;
     }
-    puts("PASS: all post-boot HLE audit checks (audioOut, pad, sail)");
+    puts("PASS: all post-boot HLE audit checks (audioOut, pad, sail, sail-playback)");
     return 0;
 }

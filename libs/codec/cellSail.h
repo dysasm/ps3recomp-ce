@@ -24,6 +24,25 @@ extern "C" {
 #define CELL_SAIL_ERROR_NOT_FOUND             0x80610706
 #define CELL_SAIL_ERROR_OUT_OF_MEMORY         0x80610707
 
+/* Invalid / unmapped PTS sentinel (90 kHz) and PtsToTimePosition error code
+ * (verified against RPCS3 LLE libsail GDB trace). */
+#define CELL_SAIL_INVALID_PTS                 0xFFFFFFFFFFFFFFFFULL
+#define CELL_SAIL_ERROR_INVALID_PTS_STATE     0x80610702
+
+/* Audio channel layout constants (CellSailAudioFormat.chLayout) */
+#define CELL_SAIL_AUDIO_CHLAYOUT_2CH          2
+
+/* Video frame rate codes (CellSailVideoFormat.frameRate) */
+#define CELL_SAIL_VIDEO_FRAME_RATE_UNKNOWN    0
+#define CELL_SAIL_VIDEO_FRAME_RATE_24000_1001 1
+#define CELL_SAIL_VIDEO_FRAME_RATE_24         2
+#define CELL_SAIL_VIDEO_FRAME_RATE_30000_1001 3
+#define CELL_SAIL_VIDEO_FRAME_RATE_30         4
+#define CELL_SAIL_VIDEO_FRAME_RATE_25         5
+#define CELL_SAIL_VIDEO_FRAME_RATE_60000_1001 6
+#define CELL_SAIL_VIDEO_FRAME_RATE_60         7
+#define CELL_SAIL_VIDEO_FRAME_RATE_50         8
+
 /* Constants */
 #define CELL_SAIL_PLAYER_MAX    4
 
@@ -81,11 +100,11 @@ s32 cellSailPlayerCreate(const CellSailPlayerAttribute* attr,
 s32 cellSailPlayerDestroy(CellSailPlayerHandle handle);
 
 s32 cellSailPlayerBoot(CellSailPlayerHandle handle, u64 userParam);
-s32 cellSailPlayerOpenStream(CellSailPlayerHandle handle, const char* path);
-s32 cellSailPlayerCloseStream(CellSailPlayerHandle handle);
+s32 cellSailPlayerOpenStream(CellSailPlayerHandle handle, u64 userParam);
+s32 cellSailPlayerCloseStream(CellSailPlayerHandle handle, u64 userParam);
 
-s32 cellSailPlayerStart(CellSailPlayerHandle handle);
-s32 cellSailPlayerStop(CellSailPlayerHandle handle);
+s32 cellSailPlayerStart(CellSailPlayerHandle handle, void* pCommand, u64 userParam);
+s32 cellSailPlayerStop(CellSailPlayerHandle handle, u64 userParam);
 s32 cellSailPlayerPause(CellSailPlayerHandle handle);
 
 s32 cellSailPlayerGetState(CellSailPlayerHandle handle, s32* state);
@@ -142,6 +161,15 @@ typedef struct CellSailMemAllocatorFuncs {
 s32 cellSailPlayerInitialize2(u32 pSelf, u32 pAllocator, u32 pCallback,
                               u32 pUserParam, u32 pAttribute, u32 pResource);
 s32 cellSailSoundAdapterInitialize(u32 pSelf, u32 pCallbacks, u32 pArg);
+s32 cellSailGraphicsAdapterInitialize(u32 pSelf, u32 pCallbacks, u32 pArg);
+s32 cellSailGraphicsAdapterSetPreferredFormat(u32 pSelf, u32 pFormat);
+s32 cellSailGraphicsAdapterGetFormat(u32 pSelf, u32 pFormat);
+s32 cellSailSoundAdapterGetFormat(u32 pSelf, u32 pFormat);
+s32 cellSailGraphicsAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime);
+s32 cellSailSoundAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime);
+s32 cellSailGraphicsAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp);
+s32 cellSailSoundAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp);
+s32 cellSailAviMovieGetMovieInfo(u32 pSelf, u32 pInfo);
 s32 cellSailMemAllocatorInitialize(CellSailMemAllocator* allocator,
                                      CellSailMemAllocatorFuncs* pFuncs,
                                      void* pArg);

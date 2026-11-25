@@ -936,15 +936,8 @@ s32 cellAudioInit(void)
     }
 
 
-#ifdef _WIN32
-    { LARGE_INTEGER f, c;
-      QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
-      s_audio_start_us = (u64)(c.QuadPart / f.QuadPart) * 1000000ULL +
-          (u64)(c.QuadPart % f.QuadPart) * 1000000ULL / (u64)f.QuadPart; }
-#else
-    { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-      s_audio_start_us = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL; }
-#endif
+    { extern uint64_t ps3_system_time_us(void);
+      s_audio_start_us = ps3_system_time_us(); }
     if (audio_start_mix_thread() < 0) {
         printf("[cellAudio] WARNING: Could not start mixing thread\n");
     }

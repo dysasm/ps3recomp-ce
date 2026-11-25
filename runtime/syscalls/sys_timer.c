@@ -71,22 +71,51 @@ int lv2_deadline_passed(int64_t deadline)
  * polled. Overflow-safe split multiply (rem < qpf, so
  * rem * 79.8e6 < ~8e14 << 2^63).
  * -----------------------------------------------------------------------*/
-uint64_t ppu_timebase_now(void)
-{
 #ifdef _WIN32
-    static LONGLONG t0 = 0;
+static LONGLONG s_guest_boot_qpc = 0;
+
+static uint64_t guest_elapsed_qpc(void)
+{
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
+    if (!s_guest_boot_qpc) s_guest_boot_qpc = now.QuadPart; /* benign race: same anchor */
     const int64_t g = ps3_guest_ticks(now.QuadPart);
-    uint64_t d = g > t0 ? (uint64_t)(g - t0) : 0;
-    uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
+    return g > s_guest_boot_qpc ? (uint64_t)(g - s_guest_boot_qpc) : 0;
+}
+#else
+static uint64_t s_guest_boot_ns = 0;
+
+static uint64_t guest_elapsed_ns(void)
+{
+    const uint64_t now = host_monotonic_ns();
+    if (!s_guest_boot_ns) s_guest_boot_ns = now;
+    const int64_t g = ps3_guest_ticks((int64_t)now);
+    return g > (int64_t)s_guest_boot_ns ? (uint64_t)(g - (int64_t)s_guest_boot_ns) : 0;
+}
+#endif
+
+uint64_t ppu_timebase_now(void)
+{
+#ifdef _WIN32
+    const uint64_t d = guest_elapsed_qpc();
+    const uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
     return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
 #else
-    const uint64_t ns = (uint64_t)ps3_guest_ticks((int64_t)host_monotonic_ns());
+    const uint64_t ns = guest_elapsed_ns();
     return (ns / 1000000000ull) * PS3_TIMEBASE_FREQ +
            (ns % 1000000000ull) * PS3_TIMEBASE_FREQ / 1000000000ull;
+#endif
+}
+
+uint64_t ps3_system_time_us(void)
+{
+#ifdef _WIN32
+    const uint64_t d = guest_elapsed_qpc();
+    const uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
+    return (d / q) * 1000000ull + (d % q) * 1000000ull / q;
+#else
+    return guest_elapsed_ns() / 1000ull;
 #endif
 }
 

@@ -29,6 +29,8 @@ void        sail_movie_close(sail_movie* m);
 /* Frame size; 0 when the file has no video. */
 int  sail_movie_width(const sail_movie* m);
 int  sail_movie_height(const sail_movie* m);
+/* Video frame rate as a rational num/den (e.g. 30000/1001); 0/0 if unknown. */
+void sail_movie_fps(const sail_movie* m, unsigned* num, unsigned* den);
 /* Length in microseconds (the longer of the two streams). */
 long long sail_movie_duration_us(const sail_movie* m);
 

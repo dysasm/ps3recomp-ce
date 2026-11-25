@@ -21,6 +21,7 @@
 struct sail_movie {
     IMFSourceReader* video = nullptr;
     int w = 0, h = 0;
+    unsigned fps_num = 0, fps_den = 0;
     long long duration_us = 0;
     std::vector<unsigned char> frame;   /* the current frame, NV12, tight */
     std::vector<unsigned char> next;    /* read ahead: the following frame */
@@ -143,6 +144,11 @@ extern "C" sail_movie* sail_movie_open(const char* host_path)
         UINT32 w = 0, h = 0;
         if (SUCCEEDED(m->video->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur))) {
             MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h);
+            UINT32 num = 0, den = 0;
+            if (SUCCEEDED(MFGetAttributeRatio(cur, MF_MT_FRAME_RATE, &num, &den)) && num && den) {
+                m->fps_num = num;
+                m->fps_den = den;
+            }
             cur->Release();
         }
         m->w = (int)w & ~1; m->h = (int)h & ~1;
@@ -197,6 +203,11 @@ extern "C" void sail_movie_close(sail_movie* m)
 
 extern "C" int sail_movie_width(const sail_movie* m)  { return m ? m->w : 0; }
 extern "C" int sail_movie_height(const sail_movie* m) { return m ? m->h : 0; }
+extern "C" void sail_movie_fps(const sail_movie* m, unsigned* num, unsigned* den)
+{
+    if (num) *num = m ? m->fps_num : 0;
+    if (den) *den = m ? m->fps_den : 0;
+}
 extern "C" long long sail_movie_duration_us(const sail_movie* m) { return m ? m->duration_us : 0; }
 
 extern "C" int sail_movie_video_at(sail_movie* m, long long t_us, const unsigned char** nv12)
@@ -228,6 +239,7 @@ extern "C" sail_movie* sail_movie_open(const char*) { return 0; }
 extern "C" void sail_movie_close(sail_movie*) {}
 extern "C" int sail_movie_width(const sail_movie*) { return 0; }
 extern "C" int sail_movie_height(const sail_movie*) { return 0; }
+extern "C" void sail_movie_fps(const sail_movie*, unsigned* n, unsigned* d) { if (n) *n = 0; if (d) *d = 0; }
 extern "C" long long sail_movie_duration_us(const sail_movie*) { return 0; }
 extern "C" int sail_movie_video_at(sail_movie*, long long, const unsigned char**) { return -1; }
 extern "C" const float* sail_movie_audio(const sail_movie*, unsigned* f) { if (f) *f = 0; return 0; }
