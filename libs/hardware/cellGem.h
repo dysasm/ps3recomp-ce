@@ -25,7 +25,8 @@ extern "C" {
 #define CELL_GEM_ERROR_INVALID_ARGUMENT           CELL_GEM_ERROR_INVALID_PARAMETER
 #define CELL_GEM_ERROR_INVALID_ALIGNMENT          (CELL_ERROR_BASE_GEM | 0x05) /* 0x80121805 */
 /* Measured on fw 4.93 libgem after a successful cellGemInit, no Move attached:
- * 0x80121805 cellGemUpdateStart with a camera frame at an EA ending in 0xE0,
+ * 0x80121805 cellGemUpdateStart with a camera frame not 128-byte aligned
+ *            (EAs ending in 0xE0, and +0x01..+0x40 past a 128-byte boundary),
  * 0x80121806 cellGemUpdateStart while an update is open,
  * 0x80121807 cellGemUpdateFinish with no update open,
  * 0x8012180B cellGemGetTrackerHue for a controller with no tracked hue. */
@@ -116,6 +117,8 @@ s32 cellGemEnd(void);
 
 s32 cellGemGetInfo(CellGemInfo* info);
 s32 cellGemGetState(u32 gemNum, u32 flag, u64 timestamp, CellGemState* state);
+/* inertialState: a CellGemInertialState the firmware leaves untouched with no Move. */
+s32 cellGemGetInertialState(u32 gemNum, u32 flag, u64 timestamp, void* inertialState);
 
 s32 cellGemIsTrackableHue(u32 hue);
 s32 cellGemGetTrackerHue(u32 gemNum, u32* hue);

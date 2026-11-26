@@ -22,13 +22,16 @@ static int s_initialized = 0;
 static u32 s_max_connect = 0;
 static int s_calibrating[CELL_GEM_MAX_NUM];
 static int s_update_open = 0;        /* between cellGemUpdateStart and cellGemUpdateFinish */
-static s32 s_update_status = CELL_OK;  /* what cellGemUpdateFinish answers */
+/* What cellGemUpdateFinish answers: the video status of the last update that
+ * set one. fw 4.93 starts with NO_VIDEO when the module loads and keeps the
+ * value across cellGemEnd/cellGemInit (an aligned frame, End, Init, then a
+ * misaligned frame: the finish answers 0). */
+static s32 s_update_status = CELL_GEM_NO_VIDEO;
 
 static void gem_reset_state(void)
 {
     memset(s_calibrating, 0, sizeof(s_calibrating));
     s_update_open = 0;
-    s_update_status = CELL_OK;
 }
 
 /* NOT_INITIALIZED before init, INVALID_PARAMETER past maxConnect, else 0. */
@@ -98,6 +101,20 @@ s32 cellGemGetState(u32 gemNum, u32 flag, u64 timestamp, CellGemState* state)
      * controller treats it as one that needs calibrating. fw 4.93 leaves the
      * state buffer untouched. */
     return CELL_GEM_NOT_CONNECTED;
+}
+
+/* fw 4.93 with no Move: CELL_GEM_TIME_OUT_OF_RANGE (7) for every flag (0..4
+ * measured, none rejected) and every timestamp (0, 1, 0x7FFFFFFF, now), also
+ * after an accepted camera frame; the state buffer is left untouched.
+ * NOT_INITIALIZED before init and after end, INVALID_PARAMETER past maxConnect
+ * or for a NULL state. */
+s32 cellGemGetInertialState(u32 gemNum, u32 flag, u64 timestamp, void* inertialState)
+{
+    (void)flag; (void)timestamp;
+    const s32 rc = gem_check(gemNum);
+    if (rc) return rc;
+    if (!inertialState) return (s32)CELL_GEM_ERROR_INVALID_PARAMETER;
+    return CELL_GEM_TIME_OUT_OF_RANGE;
 }
 
 /* fw 4.93: 1 for hues 0..359, INVALID_PARAMETER above. */
@@ -173,12 +190,13 @@ s32 cellGemClearStatusFlags(u32 gemNum, u64 mask)
     return CELL_OK;
 }
 
-/* fw 4.93: a NULL camera frame -> CELL_GEM_NO_VIDEO, a frame that is not
- * 128-byte aligned -> INVALID_ALIGNMENT (measured: an EA ending in 0xE0;
- * the 128-byte bound itself is assumed);
- * either way the update is open and cellGemUpdateFinish answers NO_VIDEO.
- * A second start before the finish -> UPDATE_NOT_FINISHED. An aligned frame
- * is accepted (no Move to track in it). */
+/* fw 4.93: a NULL camera frame -> CELL_GEM_NO_VIDEO, and the finish answers
+ * NO_VIDEO; a 128-byte aligned frame is accepted (no Move to track in it) and
+ * the finish answers 0. A frame that is not 128-byte aligned -> INVALID_ALIGNMENT
+ * (measured at +0x01..+0x40 past a 128-byte boundary; +0x80 and +0x100 are
+ * accepted); the update is still open, and its finish answers whatever the
+ * last NULL or aligned frame left (NO_VIDEO before any). A second start
+ * before the finish -> UPDATE_NOT_FINISHED. */
 s32 cellGemUpdateStart(const void* cameraFrame, u64 timestamp)
 {
     (void)timestamp;
@@ -190,10 +208,8 @@ s32 cellGemUpdateStart(const void* cameraFrame, u64 timestamp)
         s_update_status = CELL_GEM_NO_VIDEO;
         return CELL_GEM_NO_VIDEO;
     }
-    if (frame & 127u) {
-        s_update_status = CELL_GEM_NO_VIDEO;
+    if (frame & 127u)
         return (s32)CELL_GEM_ERROR_INVALID_ALIGNMENT;
-    }
     s_update_status = CELL_OK;
     return CELL_OK;
 }
