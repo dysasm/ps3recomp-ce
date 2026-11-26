@@ -10,6 +10,7 @@
 
 #include "ps3emu/ps3types.h"
 #include "ps3emu/error_codes.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -168,6 +169,9 @@ s32 cellSailSoundAdapterPtsToTimePosition(u32 pSelf, u64 pts, u32 pTime);
 s32 cellSailGraphicsAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp);
 s32 cellSailSoundAdapterUpdateAvSync(u32 pSelf, u32 tag, u64 timeStamp);
 s32 cellSailAviMovieGetMovieInfo(u32 pSelf, u32 pInfo);
+/* RIFF AVI header -> the ten CellSailAviMovieInfo words (word 2 unused); 1 if
+ * the main header was found. Internal to cellSail.c, exposed for its tests. */
+int sail_avi_parse(const unsigned char* buf, size_t n, u32 w[10]);
 s32 cellSailMemAllocatorInitialize(CellSailMemAllocator* allocator,
                                      CellSailMemAllocatorFuncs* pFuncs,
                                      void* pArg);
