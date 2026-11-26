@@ -24,24 +24,36 @@ extern "C" {
 #define CELL_GEM_ERROR_INVALID_PARAMETER          (CELL_ERROR_BASE_GEM | 0x04) /* 0x80121804 */
 #define CELL_GEM_ERROR_INVALID_ARGUMENT           CELL_GEM_ERROR_INVALID_PARAMETER
 #define CELL_GEM_ERROR_INVALID_ALIGNMENT          (CELL_ERROR_BASE_GEM | 0x05) /* 0x80121805 */
+/* Measured on fw 4.93 libgem after a successful cellGemInit, no Move attached:
+ * 0x80121805 cellGemUpdateStart with a camera frame at an EA ending in 0xE0,
+ * 0x80121806 cellGemUpdateStart while an update is open,
+ * 0x80121807 cellGemUpdateFinish with no update open,
+ * 0x8012180B cellGemGetTrackerHue for a controller with no tracked hue. */
 #define CELL_GEM_ERROR_UPDATE_NOT_FINISHED        (CELL_ERROR_BASE_GEM | 0x06) /* 0x80121806 */
-/* The three below are HLE-local placeholders (not measured on firmware): the
- * SDK reports these states through positive status returns, not errors. */
-#define CELL_GEM_ERROR_NOT_CONNECTED              (CELL_ERROR_BASE_GEM | 0x0B) /* 0x8012180B */
-#define CELL_GEM_ERROR_NOT_CALIBRATED             (CELL_ERROR_BASE_GEM | 0x0C) /* 0x8012180C */
-#define CELL_GEM_ERROR_NO_VIDEO                   (CELL_ERROR_BASE_GEM | 0x0D) /* 0x8012180D */
+#define CELL_GEM_ERROR_UPDATE_NOT_STARTED         (CELL_ERROR_BASE_GEM | 0x07) /* 0x80121807 */
+#define CELL_GEM_ERROR_NOT_A_HUE                  (CELL_ERROR_BASE_GEM | 0x0B) /* 0x8012180B */
 
 /* Constants */
 #define CELL_GEM_MAX_NUM   4
+#define CELL_GEM_MAX_HUE   359          /* cellGemIsTrackableHue(360) -> INVALID_PARAMETER */
 
-/* Status flags */
+/* CellGemInfo.status[] values (fw 4.93: 0 for every slot with no Move) */
 #define CELL_GEM_STATUS_DISCONNECTED   0
 #define CELL_GEM_STATUS_READY          1
 #define CELL_GEM_STATUS_CALIBRATING    2
 
-/* Tracking results: cellGemGetState answers one of these, a small positive
- * value, not an error code (CELL_GEM_ERROR_*). */
+/* Positive status returns, not errors (CELL_GEM_ERROR_* are 0x8012xxxx).
+ * Measured on fw 4.93 libgem with no Move attached:
+ *  1  cellGemGetState, cellGemEnableMagnetometer (any enable value)
+ *  6  cellGemUpdateStart(NULL frame) and the cellGemUpdateFinish after it
+ *  7  cellGemGetInertialState(gem, 0, 0, state) */
 #define CELL_GEM_NOT_CONNECTED         1
+#define CELL_GEM_NO_VIDEO              6
+#define CELL_GEM_TIME_OUT_OF_RANGE     7
+
+/* cellGemTrackHues result for a controller it will not track (fw 4.93 writes
+ * it to resHues[0..maxConnect-1] whatever was requested, with no Move). */
+#define CELL_GEM_DONT_TRACK_HUE        0x02000000u
 
 /* Types. Layouts verified against the DWARF in the Gears of War 3 / og-LBP debug
  * builds (dwarf_abi.py) -- the previous definitions were wrong on every one:
@@ -106,11 +118,16 @@ s32 cellGemGetInfo(CellGemInfo* info);
 s32 cellGemGetState(u32 gemNum, u32 flag, u64 timestamp, CellGemState* state);
 
 s32 cellGemIsTrackableHue(u32 hue);
+s32 cellGemGetTrackerHue(u32 gemNum, u32* hue);
+/* Old name kept for ports that registered it; libgem has no such export (its
+ * NID never resolves), the firmware function is cellGemGetTrackerHue. */
 s32 cellGemGetHue(u32 gemNum, u32* hue);
 s32 cellGemTrackHues(const u32* reqHues, u32* resHues);
 
 s32 cellGemCalibrate(u32 gemNum);
+s32 cellGemInvalidateCalibration(u32 gemNum);
 s32 cellGemGetStatusFlags(u32 gemNum, u64* flags);
+s32 cellGemClearStatusFlags(u32 gemNum, u64 mask);
 
 s32 cellGemUpdateStart(const void* cameraFrame, u64 timestamp);
 s32 cellGemUpdateFinish(void);

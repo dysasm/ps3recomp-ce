@@ -173,15 +173,81 @@ static void sail_free_frames(SailGfxAdapter* g)
     memset(g->frames, 0, sizeof(g->frames));
 }
 
+/* CellSailAviMovieInfo as firmware 4.93 libsail fills it (measured on stock
+ * RPCS3 with LLE libsail and an AVI whose every header field held a distinct
+ * value): words from the main header 'avih' and the first video 'strh'.
+ *   +0x00 avih.dwMaxBytesPerSec      +0x14 avih.dwWidth
+ *   +0x04 avih.dwFlags               +0x18 avih.dwHeight
+ *   +0x08 (left untouched)           +0x1C strh.dwScale
+ *   +0x0C avih.dwStreams             +0x20 strh.dwRate
+ *   +0x10 avih.dwSuggestedBufferSize +0x24 strh.dwLength (frames)
+ * avih.dwTotalFrames, the rcFrame/strf sizes, dwPaddingGranularity,
+ * dwInitialFrames and dwReserved[] do not appear. */
+enum { SAIL_AVI_WORDS = 10 };
+static struct { int ok; u32 w[SAIL_AVI_WORDS]; } s_avi;
+
+static u32 sail_le32(const unsigned char* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
+
+/* Parse a RIFF 'AVI ' header held in buf[0..n). Returns 1 and fills w[] (the
+ * CellSailAviMovieInfo words above, w[2] unused) when 'avih' was found. */
+int sail_avi_parse(const unsigned char* buf, size_t n, u32 w[SAIL_AVI_WORDS])
+{
+    if (n < 12 || memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "AVI ", 4)) return 0;
+    int have_avih = 0, have_vids = 0;
+    memset(w, 0, SAIL_AVI_WORDS * sizeof(u32));
+    /* Iterative walk: descend into LIST hdrl / strl, stop at LIST movi. */
+    size_t off = 12, end = n;
+    while (off + 8 <= end) {
+        const unsigned char* c = buf + off;
+        const u32 sz = sail_le32(c + 4);
+        if (!memcmp(c, "LIST", 4)) {
+            if (off + 12 > end) break;
+            if (!memcmp(c + 8, "movi", 4)) break;
+            if (!memcmp(c + 8, "hdrl", 4) || !memcmp(c + 8, "strl", 4)) { off += 12; continue; }
+        } else if (!memcmp(c, "avih", 4) && sz >= 40 && off + 8 + 40 <= end && !have_avih) {
+            const unsigned char* a = c + 8;
+            w[0] = sail_le32(a + 4);  w[1] = sail_le32(a + 12); w[3] = sail_le32(a + 24);
+            w[4] = sail_le32(a + 28); w[5] = sail_le32(a + 32); w[6] = sail_le32(a + 36);
+            have_avih = 1;
+        } else if (!memcmp(c, "strh", 4) && sz >= 36 && off + 8 + 36 <= end && !have_vids &&
+                   !memcmp(c + 8, "vids", 4)) {
+            const unsigned char* h = c + 8;
+            w[7] = sail_le32(h + 20); w[8] = sail_le32(h + 24); w[9] = sail_le32(h + 32);
+            have_vids = 1;
+        }
+        const size_t next = off + 8 + (size_t)sz + (sz & 1u);
+        if (next <= off) break;
+        off = next;
+    }
+    return have_avih;
+}
+
+static void sail_avi_read(const char* host)
+{
+    s_avi.ok = 0;
+    FILE* f = fopen(host, "rb");
+    if (!f) return;
+    unsigned char* buf = (unsigned char*)malloc(0x10000);
+    if (buf) {
+        const size_t n = fread(buf, 1, 0x10000, f);
+        s_avi.ok = sail_avi_parse(buf, n, s_avi.w);
+        free(buf);
+    }
+    fclose(f);
+}
+
 /* Open the descriptor's file for player slot sp (at OpenStream). */
 static void sail_movie_open_for(int sp, const char* uri)
 {
     sail_movie_stop();
-    if (!sail_movies_on() || !uri || !*uri) return;
+    s_avi.ok = 0;
+    if (!uri || !*uri) return;
     const char* path = uri;
     if (!strncmp(path, "x-cell-fs://", 12)) path += 12;
     char host[1024];
     if (cellfs_translate_path(path, host, sizeof(host)) != 0) snprintf(host, sizeof(host), "%s", path);
+    sail_avi_read(host);   /* header info does not depend on host playback */
+    if (!sail_movies_on()) return;
     sail_movie* m = sail_movie_open(host);
     if (!m) { printf("[cellSail] cannot decode %s -- the stream ends at once\n", host); return; }
     s_mv.m = m; s_mv.slot = sp; s_mv.cur = -1; s_mv.tag = 0; s_mv.snd_pos = 0; s_mv.snd_buf = 0;
@@ -1053,14 +1119,21 @@ s32 cellSailGraphicsAdapterFinalize(u32 pSelf)
 s32 cellSailSoundAdapterFinalize(u32 pSelf)    { (void)pSelf; return CELL_OK; }
 /* cellSailSoundAdapterSetPreferredFormat -- NID 0x1C9D5E5A (port-registered). */
 s32 cellSailSoundAdapterSetPreferredFormat(u32 pSelf, u32 pFormat) { (void)pSelf; (void)pFormat; return CELL_OK; }
-/* cellSailAviMovieGetMovieInfo -- NID 0x6E83F5C0 (port-registered). Zero, or
- * with a movie open: width @0x14, height @0x18, scale @0x1C, rate @0x20 and
- * length @0x24 in frames, which a PhyreEngine title turns into the length in ms
- * (length * scale * 1000 / rate). */
+/* cellSailAviMovieGetMovieInfo -- NID 0x6E83F5C0 (port-registered). The words
+ * of the open AVI's header (s_avi, layout above; +0x08 is not written). A title
+ * may turn them into the length in ms (length * scale * 1000 / rate). If the
+ * file could not be parsed as AVI but the host decodes it, width @0x14,
+ * height @0x18 and scale/rate/length @0x1C/0x20/0x24 come from the decoder. */
 s32 cellSailAviMovieGetMovieInfo(u32 pSelf, u32 pInfo)
 {
     (void)pSelf;
-    if (!pInfo || !s_mv.m) return CELL_OK;
+    if (!pInfo) return CELL_OK;
+    if (s_avi.ok) {
+        for (u32 i = 0; i < SAIL_AVI_WORDS; i++)
+            if (i != 2) vm_write32(pInfo + 4u * i, s_avi.w[i]);
+        return CELL_OK;
+    }
+    if (!s_mv.m) return CELL_OK;
     const long long us = sail_movie_duration_us(s_mv.m);
     unsigned fnum = 0, fden = 0;
     sail_movie_fps(s_mv.m, &fnum, &fden);

@@ -146,6 +146,7 @@ class Tracer:
         self.interrupts = 0
         self.releases = 0
         self.verbose = False
+        self.max_hex = 32              # write runs longer than this are stored as an FNV-1a hash
         self.sweep_every = 10.0
         self.release_wait = 0.5         # before a ^C, with parked threads still to release
         self.stale_release = 30.0       # a thread seen inside an sc is released again after this
@@ -245,7 +246,7 @@ class Tracer:
                 post = self.rsp.read_mem(args[k], len(pre))
             except RSPError:
                 continue
-            for off, ln, data in calltrace.written_runs(pre, post):
+            for off, ln, data in calltrace.written_runs(pre, post, max_hex=self.max_hex):
                 wr.append([k, off, ln, data])
         rec["wr"] = wr
         self.out.write(json.dumps(rec) + "\n")
@@ -546,6 +547,8 @@ def main():
     ap.add_argument("--verbose", action="store_true", help="print every thread's pc at each sweep")
     ap.add_argument("--arity", help="JSON {name: argc} (rpcs3_log2calltrace.py --arity-out)")
     ap.add_argument("--log", help="RPCS3.log of this run, to merge thread names")
+    ap.add_argument("--max-hex", type=int, default=32,
+                    help="write runs up to this many bytes are stored as hex, longer ones as an FNV-1a hash")
     args = ap.parse_args()
 
     names = nid_names()
@@ -587,6 +590,7 @@ def main():
             tr = Tracer(rsp, out, args.win, stubs, sc_sites, names, arity, args.max_calls,
                         max_per_site=args.max_per_site)
             tr.verbose = args.verbose
+            tr.max_hex = args.max_hex
             tr.sweep_every = args.sweep_every
             tr.release_wait = args.release_wait
             tr.run(args.seconds, args.quiet)

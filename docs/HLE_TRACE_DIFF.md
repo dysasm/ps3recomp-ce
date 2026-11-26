@@ -765,6 +765,65 @@ RPCS3 (LLE `libspurs_jq`) wrote 16 bytes at `arg0+0x04`, the port 32 bytes at
   `libs/hardware/tests/test_gem_state.c` pass; full `audit_hle.py` cycle in the
   KB page `2026-11-26-spursjq-attr-lfqueue-gem-round9-audit.md`.
 
+### Round 10: `CellSailAviMovieInfo` from the AVI header, `cellGem` after init, the baseline fully classified (2026-11-26)
+
+The boot trace again had no new `host`/`value` divergences; the 79 open items
+were all `only`/`mem1`.
+
+- **Capture tool:** `rpcs3_calltrace.py --max-hex N` stores write runs up to N
+  bytes as hex (default 32, as before; longer runs stay an FNV-1a hash). The
+  deep reference trace only had a hash for the 40 bytes RPCS3 wrote at
+  `cellSailAviMovieGetMovieInfo`'s `pInfo`; a `--filter=cellSail --max-hex 256`
+  capture reaches the logo movie in about 25 s.
+- **`CellSailAviMovieInfo` (`libs/codec/cellSail.{h,c}`):** fw 4.93 LLE libsail
+  fills it from the file's headers. Measured with a scratch copy of the disc
+  whose AVI had a distinct value in every `avih` field, and with the pre-call
+  bytes dumped: `+0x00 avih.dwMaxBytesPerSec`, `+0x04 dwFlags`, `+0x0C
+  dwStreams`, `+0x10 dwSuggestedBufferSize`, `+0x14/+0x18 avih
+  dwWidth/dwHeight`, `+0x1C/+0x20/+0x24` the first video `strh`'s
+  `dwScale/dwRate/dwLength`; `+0x08` keeps its pre-call contents, nothing past
+  `+0x27` is written, and `avih.dwTotalFrames`, `dwPaddingGranularity`,
+  `dwInitialFrames`, `dwReserved[]` and the `strf`/`rcFrame` sizes are not used.
+  The HLE wrote only `+0x14..+0x27`, from the host decoder (Media Foundation's
+  10000000/333667 instead of the header's 30000/1001). `sail_avi_parse` now
+  reads the header at OpenStream (also with `SAIL_MOVIES=0`); the decoder values
+  stay as the fallback for a file that is not AVI.
+- **`cellGem` after `cellGemInit` (`libs/hardware/cellGem.{h,c}`):** probe ELFs
+  with a real SPURS instance and `sys_memory_allocate`'d work memory, LLE
+  `libgem.sprx`, no camera, no Move. Positive statuses: `GetState` and
+  `EnableMagnetometer` return `1` (`CELL_GEM_NOT_CONNECTED`),
+  `UpdateStart(NULL)` and the following `UpdateFinish` return `6`
+  (`CELL_GEM_NO_VIDEO`), `GetInertialState` `7`. Errors: per-controller calls
+  with `gemNum >= maxConnect` return `INVALID_PARAMETER`; `Init` needs
+  `maxConnect` 1..4 and a SPURS pointer (NULL memory and version 0 pass);
+  `UpdateStart` with a misaligned frame returns `0x80121805` but opens the
+  update, a second start `0x80121806`, `UpdateFinish` with none open
+  `0x80121807`; `GetTrackerHue` writes 0 and returns `0x8012180B`;
+  `Calibrate` returns OK, then `CELL_EBUSY` until `InvalidateCalibration`,
+  `Reset` or `End`; `IsTrackableHue(360)` is `INVALID_PARAMETER`;
+  `TrackHues` writes `0x02000000` (don't track) to `resHues[0..maxConnect-1]`
+  and rejects only a NULL request. The libgem export table has no
+  `cellGemGetHue`: the HLE's function of that name could never be imported, the
+  firmware one is `cellGemGetTrackerHue` (the old name stays as a wrapper).
+  `cellGemClearStatusFlags` and `cellGemInvalidateCalibration` are added. The
+  three HLE-local error placeholders are gone: `0x8012180B` is real
+  (`NOT_A_HUE`), `0x8012180C`/`0x8012180D` were never observed.
+- **Baseline:** all 79 items are classified in `hle_baseline.json` with a new
+  `uncaptured` class for calls the reference capture never traces
+  (`DEFAULT_EXCLUDE` hot `sysPrxForUser` stubs, `sysPrxForUser` outside the
+  filter, lv2 syscalls with 0 `sc` sites, filter-excluded hot GCM/SPURS stubs).
+  The rest are `setup` (Null pads/keyboard/mouse, fresh scratch save), `timing`
+  (retired hot stubs, decode speed) or `benign` (opaque libsail/libsre structs,
+  writes through stale non-argument registers, callbacks on RPCS3's
+  `_libsail-control` thread).
+- **Verification:** `test_hle_deep_audit.c` (AVI header layout; 7 checks fail
+  against the Round 9 `cellSail.c`) and `libs/hardware/tests/test_gem_state.c`
+  (34 checks fail against the Round 9 `cellGem.c`) pass. In the new port trace
+  `cellSailAviMovieGetMovieInfo`'s 40-byte `pInfo` write has RPCS3's FNV-1a hash
+  byte for byte, and `--fail-on-new` reports 0 unclassified items (119
+  classified); full `audit_hle.py` cycle in the KB page
+  `2026-11-26-sail-avi-gem-status-round10-audit.md`.
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

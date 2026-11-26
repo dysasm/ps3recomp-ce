@@ -54,7 +54,13 @@ int  spu_coh_is_reserved(uint32_t ea) { (void)ea; return 0; }
 void spu_coh_notify_write(uint32_t ea) { (void)ea; }
 unsigned cellGcm_flip_request_count(void) { return 0; }
 void (*g_ps3_guest_caller)(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) = NULL;
-int cellfs_translate_path(const char* ps3_path, char* out, size_t cap) { (void)ps3_path; (void)out; (void)cap; return -1; }
+static const char* s_mock_host_path = NULL;   /* host file every guest path maps to, NULL: none */
+int cellfs_translate_path(const char* ps3_path, char* out, size_t cap) {
+    (void)ps3_path;
+    if (!s_mock_host_path) return -1;
+    snprintf(out, cap, "%s", s_mock_host_path);
+    return 0;
+}
 uint64_t ps3_ms_now(void) { return 0; }
 static int s_mock_movie_open = 0;
 static int s_mock_w = 1280, s_mock_h = 720;
@@ -324,6 +330,63 @@ static void test_sail_playback_audit(void)
     CHECK(vm_read32(avi_ea + 0x20) == 30000, "AviMovieInfo.rate == 30000");
     CHECK(vm_read32(avi_ea + 0x24) == 156, "AviMovieInfo.length == 156 frames");
 
+    /* 4b. With the AVI header readable, the info is the header's words as fw 4.93 libsail writes them
+     * (probe: every avih/strh field held a distinct value): +0x00 maxBytesPerSec, +0x04 flags,
+     * +0x08 untouched, +0x0C streams, +0x10 suggestedBufferSize, +0x14/+0x18 avih width/height,
+     * +0x1C/+0x20/+0x24 the video strh scale/rate/length (not avih.dwTotalFrames). */
+    {
+        static const char* tmp = "test_hle_deep_audit_sail.avi";
+        unsigned char avi[12 + 12 + 64 + 12 + 64 + 12 + 64 + 12];
+        unsigned char* q = avi;
+        #define PUT4(s4) (memcpy(q, s4, 4), q += 4)
+        #define PUTLE(v) (q[0] = (u8)(v), q[1] = (u8)((v) >> 8), q[2] = (u8)((v) >> 16), q[3] = (u8)((u32)(v) >> 24), q += 4)
+        PUT4("RIFF"); PUTLE(sizeof(avi) - 8); PUT4("AVI ");
+        PUT4("LIST"); PUTLE(4 + 64 + 12 + 64 + 12 + 64); PUT4("hdrl");
+        PUT4("avih"); PUTLE(56);
+        {   static const u32 h[14] = { 0x8257, 0x11111, 0x222, 0x10, 0x9B, 3, 2, 0x33333, 0x501, 0x2D1,
+                                       0x44444, 0x55555, 0x66666, 0x77777 };
+            for (int i = 0; i < 14; i++) PUTLE(h[i]); }
+        /* an audio stream first: its strh must not be taken for the video one */
+        PUT4("LIST"); PUTLE(4 + 64); PUT4("strl");
+        PUT4("strh"); PUTLE(56); PUT4("auds"); PUTLE(0); PUTLE(0); PUTLE(0); PUTLE(0);
+        PUTLE(1); PUTLE(48000); PUTLE(0); PUTLE(9999); for (int i = 0; i < 5; i++) PUTLE(0);
+        PUT4("LIST"); PUTLE(4 + 64); PUT4("strl");
+        PUT4("strh"); PUTLE(56); PUT4("vids"); PUT4("divx"); PUTLE(0); PUTLE(0); PUTLE(0);
+        PUTLE(1001); PUTLE(30000); PUTLE(0); PUTLE(156); for (int i = 0; i < 3; i++) PUTLE(0);
+        PUTLE(0); PUTLE((u32)720 << 16 | 1280);   /* rcFrame: left/top, right/bottom (ignored) */
+        PUT4("LIST"); PUTLE(4); PUT4("movi");
+        #undef PUT4
+        #undef PUTLE
+        CHECK((size_t)(q - avi) == sizeof(avi), "synthetic AVI built to size");
+        FILE* f = fopen(tmp, "wb");
+        CHECK(f != NULL, "synthetic AVI written");
+        if (f) { fwrite(avi, 1, sizeof(avi), f); fclose(f); }
+        s_mock_host_path = tmp;
+        CHECK(cellSailPlayerOpenStream(player_ea, future_ea) == CELL_OK, "PlayerOpenStream (AVI header) succeeds");
+        memset(s_guest_mem + avi_ea, 0xAA, 0x30);
+        CHECK(cellSailAviMovieGetMovieInfo(0x1700, avi_ea) == CELL_OK, "AviMovieGetMovieInfo (AVI header) succeeds");
+        CHECK(vm_read32(avi_ea + 0x00) == 0x11111, "AviMovieInfo +0x00 == avih.dwMaxBytesPerSec");
+        CHECK(vm_read32(avi_ea + 0x04) == 0x10, "AviMovieInfo +0x04 == avih.dwFlags");
+        CHECK(vm_read32(avi_ea + 0x08) == 0xAAAAAAAAu, "AviMovieInfo +0x08 left untouched");
+        CHECK(vm_read32(avi_ea + 0x0C) == 2, "AviMovieInfo +0x0C == avih.dwStreams");
+        CHECK(vm_read32(avi_ea + 0x10) == 0x33333, "AviMovieInfo +0x10 == avih.dwSuggestedBufferSize");
+        CHECK(vm_read32(avi_ea + 0x14) == 0x501, "AviMovieInfo +0x14 == avih.dwWidth");
+        CHECK(vm_read32(avi_ea + 0x18) == 0x2D1, "AviMovieInfo +0x18 == avih.dwHeight");
+        CHECK(vm_read32(avi_ea + 0x1C) == 1001, "AviMovieInfo +0x1C == video strh.dwScale");
+        CHECK(vm_read32(avi_ea + 0x20) == 30000, "AviMovieInfo +0x20 == video strh.dwRate");
+        CHECK(vm_read32(avi_ea + 0x24) == 156, "AviMovieInfo +0x24 == video strh.dwLength");
+        CHECK(vm_read32(avi_ea + 0x28) == 0xAAAAAAAAu, "AviMovieInfo writes nothing past +0x27");
+        u32 w[10];
+        CHECK(sail_avi_parse(avi, 11, w) == 0, "sail_avi_parse rejects a short buffer");
+        CHECK(sail_avi_parse((const unsigned char*)"RIFF\0\0\0\0WAVEfmt ", 16, w) == 0,
+              "sail_avi_parse rejects a non-AVI RIFF");
+        CHECK(sail_avi_parse(avi, 12 + 12 + 40, w) == 0, "sail_avi_parse needs the avih fields it reads");
+        CHECK(sail_avi_parse(avi, 12 + 12 + 64, w) == 1 && w[5] == 0x501 && w[7] == 0 && w[9] == 0,
+              "sail_avi_parse without a video strh: avih words, zero scale/rate/length");
+        remove(tmp);
+        s_mock_host_path = NULL;
+    }
+
     CHECK(cellSailPlayerStart(player_ea, NULL, future_ea) == CELL_OK, "PlayerStart succeeds");
     CHECK(s_cb_last_call_minor == 10 && s_cb_last_user_param == future_ea,
           "PlayerStart forwards userParam to CALL_COMPLETED");
@@ -331,7 +394,7 @@ static void test_sail_playback_audit(void)
     CHECK(cellSailPlayerStop(player_ea, future_ea) == CELL_OK, "PlayerStop succeeds");
     CHECK(s_cb_last_call_minor == 11 && s_cb_last_user_param == future_ea,
           "PlayerStop forwards userParam to CALL_COMPLETED");
-    CHECK(s_cb_completed_count == 4, "all 4 async player calls fired CALL_COMPLETED");
+    CHECK(s_cb_completed_count == 5, "all 5 async player calls (OpenStream twice) fired CALL_COMPLETED");
 
     /* Clean up */
     cellSailPlayerDestroyDescriptor(player_ea, d);
