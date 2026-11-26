@@ -824,6 +824,55 @@ were all `only`/`mem1`.
   classified); full `audit_hle.py` cycle in the KB page
   `2026-11-26-sail-avi-gem-status-round10-audit.md`.
 
+### Round 11: in-game reference captures from savestates, `cellGemUpdateStart` alignment and status, `cellGemGetInertialState` (2026-11-26)
+
+The boot trace had nothing left to find, so this round captured from RPCS3
+savestates (the main menu and an idle stage), made under the LLVM PPU decoder
+and replayed under the Interpreter for the GDB stub.
+
+- **Idle stage:** with no input the stage is idle; every hot stub retired
+  within about 2 minutes, which left 252 calls over 21 functions. Three are new
+  against the boot trace: `cellSpursCreateTask`, `cellSpursQueuePushBody` and
+  `cellSpursQueuePopBody` (a per-frame task, push and pop on the main thread).
+  Against a port trace cut at the stage start, 0 new items.
+- **Menu route** (options with a save, the DLC store, four other menu screens,
+  then a stage, played by hand on both sides): 314 calls over 36 functions before
+  the GDB stub lost its packet framing during the stage load (`GDB: Wrong
+  acknowledge character received`; the tracer stops and RPCS3 then hangs).
+  Nine functions are new: `sceNpCommerce2Init/Term`,
+  `sceNpManagerGetStatus/RegisterCallback/UnregisterCallback`,
+  `cellNetCtlNetStartDialogLoadAsync/UnloadAsync`, `cellSaveDataAutoSave2` and
+  `cellSaveDataEnableOverlay`. All of them match per call (return value and
+  writes; the arguments differ only in stack addresses and in registers past
+  the function's arity). The remaining rows are route effects, not bugs:
+  screens opened twice in the port and once in RPCS3 (`only`), and positional
+  pairing of hot calls taken at different moments (`cellFsOpen` fd 7 vs 6,
+  `cellFsRead` of different files, `cellGcmGetLabelAddress` label `0x40`
+  bound to label `0x6F`). Recorded here, not in `hle_baseline.json`: an entry
+  for `cellFsOpen`/`cellFsRead` `value` would hide real boot-trace bugs.
+- **Diffing a savestate capture:** the RPCS3 side has no boot, so cut the port
+  trace to the same moment (`t_us`) first. Filter it by NID, not by name: RPCS3
+  records `SJISstoUTF8s` (`0x33435818`) with an empty name.
+- **`cellGemUpdateStart` (`libs/hardware/cellGem.c`):** probe ELFs with a
+  `sys_memory_allocate`'d camera frame. The bound is 128 bytes: frames at
+  `+0x01`..`+0x40` past a 128-byte boundary return `0x80121805`, `+0x80` and
+  `+0x100` are accepted. An accepted frame finishes with 0, not
+  `CELL_GEM_NO_VIDEO`. A misaligned frame leaves the status of the last NULL
+  or aligned frame for `UpdateFinish`. That status starts as `NO_VIDEO` when
+  the module loads and survives `cellGemEnd`/`cellGemInit`: an aligned frame,
+  End, Init, then a misaligned frame finishes with 0. The HLE set `NO_VIDEO`
+  for every misaligned frame and reset the status at Init.
+- **`cellGemGetInertialState`:** added. `NOT_INITIALIZED` before init and after
+  end, `INVALID_PARAMETER` past `maxConnect` or for a NULL state, otherwise
+  `7` (`CELL_GEM_TIME_OUT_OF_RANGE`) for flags 0..4 and timestamps 0, 1,
+  `0x7FFFFFFF` and the current time, also after an accepted frame; the buffer
+  is left untouched.
+- **Verification:** `test_gem_state.c` passes; 14 of its checks fail against
+  the Round 10 `cellGem.c`. `audit_hle.py --rebuild --capture-port --test --diff
+  --sync-patch --check-kb --fail-on-new` exits 0 (port trace 459,704 calls,
+  0 unresolved imports; 0 unclassified, 119 classified). KB page
+  `2026-11-26-gem-savestate-captures-round11-audit.md`.
+
 ## Status (2026-11-25)
 
 All pieces run end to end on a PhyreEngine title through the title screen

@@ -40,6 +40,7 @@ int main(void)
 
     /* Before init: NOT_INITIALIZED everywhere (cellGemGetMemorySize needs no init). */
     EQ(cellGemGetState(0, 0, 0, pstate), CELL_GEM_ERROR_NOT_INITIALIZED);
+    EQ(cellGemGetInertialState(0, 0, 0, GP(void, 0x500)), CELL_GEM_ERROR_NOT_INITIALIZED);
     EQ(cellGemEnd(), CELL_GEM_ERROR_NOT_INITIALIZED);
     EQ(cellGemGetTrackerHue(0, GP(u32, hue)), CELL_GEM_ERROR_NOT_INITIALIZED);
     EQ(cellGemClearStatusFlags(0, 1), CELL_GEM_ERROR_NOT_INITIALIZED);
@@ -140,11 +141,38 @@ int main(void)
     EQ(cellGemUpdateFinish(), CELL_GEM_NO_VIDEO);
     EQ(cellGemCalibrate(0), CELL_EBUSY);              /* the update did not end the calibration */
 
+    /* The 128-byte bound: +0x01..+0x40 past a boundary are misaligned, +0x80 and +0x100 are not. A misaligned
+     * frame leaves the status of the last NULL or aligned frame for the finish. */
+    EQ(cellGemUpdateStart(GP(const void, 0x2040), 0), 0x80121805u);
+    EQ(cellGemUpdateFinish(), CELL_GEM_NO_VIDEO);     /* the NULL frame's */
+    EQ(cellGemUpdateStart(GP(const void, 0x2080), 0), CELL_OK);
+    EQ(cellGemUpdateFinish(), CELL_OK);
+    EQ(cellGemUpdateStart(GP(const void, 0x2001), 0), 0x80121805u);
+    EQ(cellGemUpdateFinish(), CELL_OK);               /* the aligned frame's */
+    EQ(cellGemUpdateStart(GP(const void, 0x2010), 0), 0x80121805u);
+    EQ(cellGemUpdateFinish(), CELL_OK);
+    EQ(cellGemUpdateStart(GP(const void, 0x2100), 0x1000), CELL_OK);
+    EQ(cellGemUpdateFinish(), CELL_OK);
+
+    /* cellGemGetInertialState: 7 (TIME_OUT_OF_RANGE) for any flag and timestamp, buffer untouched. */
+    memset(vm_base + 0x500, 0xAA, 128);
+    for (u32 f = 0; f <= 4; f++)
+        EQ(cellGemGetInertialState(0, f, 0, GP(void, 0x500)), CELL_GEM_TIME_OUT_OF_RANGE);
+    EQ(cellGemGetInertialState(1, 0, 1, GP(void, 0x500)), CELL_GEM_TIME_OUT_OF_RANGE);
+    EQ(cellGemGetInertialState(0, 0, 0x7FFFFFFF, GP(void, 0x500)), CELL_GEM_TIME_OUT_OF_RANGE);
+    for (int i = 0; i < 128; i++) assert(vm_base[0x500 + i] == 0xAA);
+    EQ(cellGemGetInertialState(2, 0, 0, GP(void, 0x500)), CELL_GEM_ERROR_INVALID_PARAMETER);
+    EQ(cellGemGetInertialState(0, 0, 0, NULL), CELL_GEM_ERROR_INVALID_PARAMETER);
+
     EQ(cellGemEnd(), CELL_OK);
     EQ(cellGemGetState(0, 0, 0, pstate), CELL_GEM_ERROR_NOT_INITIALIZED);
+    EQ(cellGemGetInertialState(0, 0, 0, GP(void, 0x500)), CELL_GEM_ERROR_NOT_INITIALIZED);
     EQ(cellGemEnd(), CELL_GEM_ERROR_NOT_INITIALIZED);
     EQ(cellGemInit(pattr), CELL_OK);
     EQ(cellGemCalibrate(0), CELL_OK);                 /* End/Init cleared it */
+    /* ...but not the update status: a misaligned frame still finishes with the last aligned frame's 0. */
+    EQ(cellGemUpdateStart(GP(const void, 0x2040), 0), 0x80121805u);
+    EQ(cellGemUpdateFinish(), CELL_OK);
     EQ(cellGemEnd(), CELL_OK);
     free(vm_base);
     puts("cellGem matches fw 4.93 libgem with no Move attached");

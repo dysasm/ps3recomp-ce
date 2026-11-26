@@ -892,6 +892,8 @@ Unlike cellSync (spinlocks), cellSync2 uses **real OS blocking**:
 - `cellGemInit()` needs `maxConnect` 1..4 and a SPURS instance; per-controller calls past `maxConnect` return `CELL_GEM_ERROR_INVALID_PARAMETER`
 - `cellGemGetInfo()` reports 0 connected controllers
 - `cellGemGetState()` and `cellGemEnableMagnetometer()` return the status `CELL_GEM_NOT_CONNECTED` (1); `cellGemUpdateStart(NULL)`/`cellGemUpdateFinish()` return `CELL_GEM_NO_VIDEO` (6)
+- `cellGemUpdateStart()` needs a 128-byte aligned camera frame (`CELL_GEM_ERROR_INVALID_ALIGNMENT` otherwise); an accepted frame finishes with 0, a misaligned one with the last NULL/aligned frame's status
+- `cellGemGetInertialState()` returns `CELL_GEM_TIME_OUT_OF_RANGE` (7) and leaves the state untouched
 - `cellGemGetTrackerHue()` returns `CELL_GEM_ERROR_NOT_A_HUE` (0x8012180B); `cellGemTrackHues()` answers `CELL_GEM_DONT_TRACK_HUE`
 
 ---
