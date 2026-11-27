@@ -37,6 +37,14 @@ int rsx_host_mouse_take_wheel(void);
 /* Escape closes the window unless a port says otherwise (it wants the key). */
 void rsx_host_window_escape_closes(int on);
 
+/* A port that asks first: a close request (WM_CLOSE -- the title bar's X,
+ * Alt+F4, the taskbar's "Close window" -- and Escape while it closes the
+ * window) calls `ask` on the window's thread, and a nonzero return keeps the
+ * window open (the port shows its own question and quits by itself, e.g.
+ * ps3_host_quit). Null, the default: the request closes the window. Windows
+ * engines (D3D12, Vulkan) only; elsewhere the window closes as before. */
+void rsx_host_window_on_close(int (*ask)(void));
+
 /* For the engines' window code. hwnd is an HWND; a nonzero return means the
  * message was dealt with and *result is what the window procedure returns. */
 void rsx_host_mouse_attach(void* hwnd);

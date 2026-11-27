@@ -75,6 +75,9 @@ s32 cellAudioInit(void);
 /* NID: 0xCA5AC370 */
 s32 cellAudioQuit(void);
 
+/* Host side: silence the output from now on (a quit is ending the process). Any thread. */
+void cellAudio_host_silence(void);
+
 /* NID: 0xCD7BC431 */
 s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum);
 
