@@ -4,6 +4,12 @@
  */
 #include "rsx_host_mouse.h"
 
+#include <stddef.h>
+
+/* The port's close question (rsx_host_window_on_close); plain data, every platform. */
+static int (*volatile s_on_close)(void);
+void rsx_host_window_on_close(int (*ask)(void)) { s_on_close = ask; }
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -133,10 +139,19 @@ int rsx_host_mouse_message(void* hwnd_, unsigned msg, uintptr_t wp, intptr_t lp,
         mouse_apply(hwnd);
         *result = 0;
         return 1;
+    case WM_CLOSE: {   /* a port that asks first keeps the window: see rsx_host_window_on_close */
+        int (*ask)(void) = s_on_close;
+        if (ask && ask()) { *result = 0; return 1; }
+        return 0;
+    }
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE && !s_escape_closes) {
             *result = 0;
             return 1;
+        }
+        if (wp == VK_ESCAPE && !(lp & (1 << 30))) {   /* a fresh press, not the key's auto-repeat */
+            int (*ask)(void) = s_on_close;
+            if (ask && ask()) { *result = 0; return 1; }
         }
         return 0;
     default:

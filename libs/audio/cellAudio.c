@@ -184,6 +184,12 @@ volatile int g_audio_hold = 0;
  * Host audio output backend
  * -----------------------------------------------------------------------*/
 
+/* Silence at the device from now on (cellAudio_host_silence): the process is
+ * being ended by the host (a quit), so what the title still mixes is not
+ * heard while the quit finishes. */
+static volatile int s_host_silenced = 0;
+void cellAudio_host_silence(void) { s_host_silenced = 1; }
+
 #if AUDIO_BACKEND_SDL2
 
 static SDL_AudioDeviceID s_sdl_audio_dev = 0;
@@ -231,6 +237,7 @@ static void audio_backend_shutdown(void)
 
 static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 {
+    if (s_sdl_audio_dev && s_host_silenced) { SDL_ClearQueuedAudio(s_sdl_audio_dev); return; }
     if (s_sdl_audio_dev) {
         SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
                        num_samples * 2 * sizeof(float));
@@ -413,7 +420,7 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
         if (mute < 0) mute = getenv("PS3_MUTE") ? 1 : 0;
         memcpy(buf, stereo_samples, num_samples * 2 * sizeof(float));
         s_wasapi_render->lpVtbl->ReleaseBuffer(s_wasapi_render, num_samples,
-                                               mute ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+                                               (mute || s_host_silenced) ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
     }
 }
 
