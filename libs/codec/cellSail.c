@@ -236,6 +236,8 @@ static void sail_avi_read(const char* host)
     fclose(f);
 }
 
+int (*sail_movie_redirect_hook)(const char* host_path, char* out, unsigned out_size) = 0;
+
 /* Open the descriptor's file for player slot sp (at OpenStream). */
 static void sail_movie_open_for(int sp, const char* uri)
 {
@@ -248,7 +250,31 @@ static void sail_movie_open_for(int sp, const char* uri)
     if (cellfs_translate_path(path, host, sizeof(host)) != 0) snprintf(host, sizeof(host), "%s", path);
     sail_avi_read(host);   /* header info does not depend on host playback */
     if (!sail_movies_on()) return;
-    sail_movie* m = sail_movie_open(host);
+    /* A replacement (sail_movie_redirect_hook) plays at the title's own size, the
+     * one in its file's header; its length replaces the header's. */
+    char alt[1024];
+    const int redirected = sail_movie_redirect_hook &&
+        sail_movie_redirect_hook(host, alt, (unsigned)sizeof(alt)) == 1 && alt[0];
+    sail_movie* m;
+    if (redirected) {
+        const int ow = s_avi.ok ? (int)s_avi.w[5] : 0, oh = s_avi.ok ? (int)s_avi.w[6] : 0;
+        printf("[cellSail] %s -> %s (at %dx%d)\n", host, alt, ow, oh);
+        m = sail_movie_open_sized(alt, ow, oh);
+        if (m && s_avi.ok) {
+            unsigned fnum = 0, fden = 0;
+            sail_movie_fps(m, &fnum, &fden);
+            const long long us = sail_movie_duration_us(m);
+            if (fnum && fden && us > 0) {
+                s_avi.w[7] = fden;
+                s_avi.w[8] = fnum;
+                s_avi.w[9] = (u32)(((unsigned long long)us * fnum + (unsigned long long)fden * 500000ull) /
+                                   ((unsigned long long)fden * 1000000ull));
+            }
+        }
+        if (!m) { printf("[cellSail] cannot decode %s -- the title's own file\n", alt); m = sail_movie_open(host); }
+    } else {
+        m = sail_movie_open(host);
+    }
     if (!m) { printf("[cellSail] cannot decode %s -- the stream ends at once\n", host); return; }
     s_mv.m = m; s_mv.slot = sp; s_mv.cur = -1; s_mv.tag = 0; s_mv.snd_pos = 0; s_mv.snd_buf = 0;
     /* One movie at a time: the last graphics adapter set up is the one. */
