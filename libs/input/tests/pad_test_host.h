@@ -91,4 +91,12 @@
   int SDL_GameControllerEventState(int state) { return state; }
 #endif
 
+#ifdef __APPLE__
+/* cellPad.c's weak references to rsx_metal_backend.m: ld64 rejects an
+ * undefined weak symbol without dynamic_lookup, so standalone pad fixtures
+ * define them (no Metal window here). */
+int rsx_metal_backend_key_down(unsigned keycode) { (void)keycode; return 0; }
+int rsx_metal_backend_window_focused(void) { return 0; }
+#endif
+
 #endif
