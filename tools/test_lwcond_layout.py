@@ -34,6 +34,7 @@ HARNESS = r'''
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 static uint8_t mem[0x10000];
 static void vm_write32(uint32_t a, uint32_t v) { for (int i = 0; i < 4; i++) mem[a + i] = (uint8_t)(v >> (24 - 8 * i)); }
@@ -58,6 +59,8 @@ static int lwc_sleep_mode(void) { return 1; }
 static uint32_t lwc_poll_us(void) { return 0; }
 static void lwc_wait(std::atomic<uint32_t>*, uint32_t, uint32_t) {}
 static void ppu_thread_note_block(uint64_t) {}
+/* the wait's timeout clock (ppu_sysprx.cpp); no time passes here */
+static long long lwm_now_us(void) { return 0; }
 %s
 %s
 int main() {

@@ -31,6 +31,8 @@ void ps3_vfs_ps3game_fallback(char* path, size_t cap) { (void)path; (void)cap; }
 void ydkj_host_bt(const char* tag) { (void)tag; }
 /* the fork's runtime: no page is watched, read timing off */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellSysutil's */
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)
@@ -59,7 +61,7 @@ static int fails = 0;
 #define CHECK(c, ...) do { printf((c) ? "[PASS] " : "[FAIL] "); printf(__VA_ARGS__); printf("\n"); \
                            if (!(c)) fails++; } while (0)
 
-static uint8_t mem[1 << 16];
+static uint8_t mem[1 << 17];   /* plain reads go above the unmapped first 64 KB */
 
 /* (fd, u64 offset, buf, u64 size, u64* count) */
 static uint32_t io(void (*fn)(ppu_context*), uint32_t fd, uint64_t off, uint32_t buf, uint64_t size,
@@ -118,9 +120,9 @@ int main(int argc, char** argv)
           "ReadWithOffset(10, 4) reads \"ABCD\", count %llu", (unsigned long long)rd64(0x508));
 
     /* The fd's own position is still 0. */
-    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x610; ctx.gpr[5] = 2; ctx.gpr[6] = 0x510;
+    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x10610; ctx.gpr[5] = 2; ctx.gpr[6] = 0x510;
     cellFsRead(&ctx);
-    CHECK(rd64(0x510) == 2 && memcmp(mem + 0x610, "01", 2) == 0, "a plain cellFsRead after it starts at 0");
+    CHECK(rd64(0x510) == 2 && memcmp(mem + 0x10610, "01", 2) == 0, "a plain cellFsRead after it starts at 0");
 
     /* Write at an offset. */
     memcpy(mem + 0x620, "WXYZ", 4);
@@ -129,10 +131,10 @@ int main(int argc, char** argv)
           (unsigned long long)rd64(0x518));
 
     /* The plain read continues from 2, and sees the write. */
-    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x630; ctx.gpr[5] = 4; ctx.gpr[6] = 0x520;
+    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x10630; ctx.gpr[5] = 4; ctx.gpr[6] = 0x520;
     cellFsRead(&ctx);
-    CHECK(rd64(0x520) == 4 && memcmp(mem + 0x630, "23WX", 4) == 0,
-          "a plain cellFsRead continues at 2 and sees the write (\"%.4s\")", (const char*)mem + 0x630);
+    CHECK(rd64(0x520) == 4 && memcmp(mem + 0x10630, "23WX", 4) == 0,
+          "a plain cellFsRead continues at 2 and sees the write (\"%.4s\")", (const char*)mem + 0x10630);
 
     /* Past the end: no data, still CELL_OK. */
     memset(mem + 0x508, 0xEE, 8);

@@ -32,6 +32,8 @@ void ps3_vfs_ps3game_fallback(char* path, size_t cap) { (void)path; (void)cap; }
 void ydkj_host_bt(const char* tag) { (void)tag; }
 /* the fork's runtime: no page is watched, read timing off */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellSysutil's */
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)
@@ -52,7 +54,7 @@ static int fails = 0;
 
 /* Guest memory layout used below. */
 enum : uint32_t { PATH = 0x100, FDP = 0x500, NP = 0x508, POSP = 0x510, STATB = 0x600,
-                  WBUF = 0x1000, RBUF = 0x2000 /* 64 KB read buffer */ };
+                  WBUF = 0x1000, RBUF = 0x10000 /* 64 KB read buffer, above the PS3's unmapped first 64 KB */ };
 
 static uint64_t fs_write(uint32_t fd, uint32_t buf, uint64_t n)
 {
@@ -86,7 +88,7 @@ static uint64_t fs_size(uint32_t fd)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    static uint8_t mem[0x20000];
+    static uint8_t mem[0x30000];
     vm_base = mem; ppu_vm_size = sizeof mem;
 
     const char* dir = argc > 1 ? argv[1] : NULL;

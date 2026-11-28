@@ -33,6 +33,8 @@ void ydkj_host_bt(const char* tag) { (void)tag; }
 void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*)) {}
 /* the fork's runtime: no page is watched, read timing off */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellSysutil's */
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)
@@ -140,6 +142,7 @@ static void test_aio_write_prefault(const char* dir)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* I/O buffers sit above 0x10000: the first 64 KB is unmapped on a PS3, and cellFsRead and the AIO pair answer CELL_EFAULT there (fs_bad_read_buf). */
     static uint8_t mem[1 << 20];
     vm_base = mem; ppu_vm_size = sizeof mem;
 
@@ -167,15 +170,15 @@ int main(int argc, char** argv)
     cellFsOpen(&ctx);
     const uint32_t wfd = rd32(0x200);
     CHECK((uint32_t)ctx.gpr[3] == 0, "cellFsOpen(O_RDWR|O_CREAT|O_TRUNC) returns CELL_OK (fd %u)", wfd);
-    for (uint32_t i = 0; i < 0x100; i += 4) wr32(0x3000 + i, 0x1000 + i);
+    for (uint32_t i = 0; i < 0x100; i += 4) wr32(0x13000 + i, 0x1000 + i);
     memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = wfd; ctx.gpr[4] = 0x20; ctx.gpr[5] = 0 /* SET */; ctx.gpr[6] = 0x208;
     cellFsLseek(&ctx);
     std::vector<uint32_t> ids;
     for (int r = 0; r < 4; r++) {
-        aio_write(0x300, wfd, 0x1000, 0x3000, 0x100, 0x280); ids.push_back(rd32(0x280));
-        aio_read(0x340, wfd, 0x1000, 0x4000, 0x100, 0x284);  ids.push_back(rd32(0x284));
+        aio_write(0x300, wfd, 0x1000, 0x13000, 0x100, 0x280); ids.push_back(rd32(0x280));
+        aio_read(0x340, wfd, 0x1000, 0x14000, 0x100, 0x284);  ids.push_back(rd32(0x284));
     }
-    CHECK(holds(0x4000, 0x1000, 0x100), "an AIO read returns what the AIO write put at offset 0x1000");
+    CHECK(holds(0x14000, 0x1000, 0x100), "an AIO read returns what the AIO write put at offset 0x1000");
     bool unique = true;
     for (size_t i = 0; i < ids.size(); i++)
         for (size_t j = i + 1; j < ids.size(); j++) if (ids[i] == ids[j]) unique = false;
@@ -199,12 +202,12 @@ int main(int argc, char** argv)
     /* 2. The fd's position survives an AIO read. */
     memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x40; ctx.gpr[5] = 0 /* SET */; ctx.gpr[6] = 0x208;
     cellFsLseek(&ctx);
-    aio_read(0x300, fd, 0x8000, 0x1000, 0x100);
-    CHECK(holds(0x1000, 0x8000, 0x100), "the AIO read returns the words at its own offset");
-    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x2000; ctx.gpr[5] = 16; ctx.gpr[6] = 0x210;
+    aio_read(0x300, fd, 0x8000, 0x11000, 0x100);
+    CHECK(holds(0x11000, 0x8000, 0x100), "the AIO read returns the words at its own offset");
+    memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x12000; ctx.gpr[5] = 16; ctx.gpr[6] = 0x210;
     cellFsRead(&ctx);
-    CHECK(rd64(0x210) == 16 && holds(0x2000, 0x40, 16),
-          "cellFsRead after it continues from the fd's position 0x40 (got word 0x%08X)", rd32(0x2000));
+    CHECK(rd64(0x210) == 16 && holds(0x12000, 0x40, 16),
+          "cellFsRead after it continues from the fd's position 0x40 (got word 0x%08X)", rd32(0x12000));
 
     /* 3. AIO reads racing on the same fd each get their own bytes. */
     const int THREADS = 4, ROUNDS = 2000;
