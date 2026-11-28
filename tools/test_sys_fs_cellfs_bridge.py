@@ -37,6 +37,11 @@ uint32_t ppu_vm_size;
 const char* cellGame_get_hdd_title_id(void) { return NULL; }
 /* the fork's write watch, told of a read into guest memory: no page is watched */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* ppu_fs.cpp's low-64 KB read-buffer check (CELL_EFAULT on hardware). This
+ * fixture puts its synthetic buffers in the first page, so accept every buffer
+ * and keep the fd-bridge reads under test reachable. */
+int fs_bad_read_buf(ppu_context* ctx, const char* kind, int fd, uint32_t buf, uint64_t len)
+{ (void)ctx; (void)kind; (void)fd; (void)buf; (void)len; return 0; }
 
 static FILE* g_cellfs_file;
 FILE* ppu_cellfs_file_for_fd(int fd) { return fd == 12 ? g_cellfs_file : NULL; }
