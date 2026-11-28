@@ -20,7 +20,9 @@
 
 struct sail_movie {
     IMFSourceReader* video = nullptr;
-    int w = 0, h = 0;
+    int w = 0, h = 0;                   /* the frames handed out */
+    int sw = 0, sh = 0;                 /* the decoded frames (differ when scaled) */
+    std::vector<unsigned char> tmp;     /* a decoded frame before scaling */
     unsigned fps_num = 0, fps_den = 0;
     long long duration_us = 0;
     std::vector<unsigned char> frame;   /* the current frame, NV12, tight */
@@ -76,12 +78,63 @@ static IMFSourceReader* open_reader(const wchar_t* path, bool video)
     return r;
 }
 
-/* Copy one decoded sample's frame into dst as tight NV12. */
+/* One plane of n interleaved channels, sw x sh -> dw x dh, each output texel the
+ * area-weighted average of the source texels it covers (a box filter). */
+static void scale_plane(const unsigned char* src, int sw, int sh, int n, unsigned char* dst, int dw, int dh)
+{
+    struct Tap { int i; float w; };
+    auto taps = [](int s, int d) {
+        std::vector<std::vector<Tap>> t((size_t)d);
+        const double k = (double)s / d;
+        for (int o = 0; o < d; o++) {
+            const double a = o * k, b = (o + 1) * k;
+            for (int i = (int)a; i < s && i < b; i++) {
+                const double lo = i > a ? i : a, hi = i + 1 < b ? i + 1 : b;
+                if (hi > lo) t[(size_t)o].push_back({ i, (float)((hi - lo) / k) });
+            }
+        }
+        return t;
+    };
+    const std::vector<std::vector<Tap>> tx = taps(sw, dw), ty = taps(sh, dh);
+    std::vector<float> row((size_t)sw * n);
+    for (int oy = 0; oy < dh; oy++) {
+        std::fill(row.begin(), row.end(), 0.f);
+        for (const Tap& v : ty[(size_t)oy]) {
+            const unsigned char* sr = src + (size_t)v.i * sw * n;
+            for (int i = 0; i < sw * n; i++) row[(size_t)i] += sr[i] * v.w;
+        }
+        unsigned char* dr = dst + (size_t)oy * dw * n;
+        for (int ox = 0; ox < dw; ox++)
+            for (int c = 0; c < n; c++) {
+                float acc = 0.f;
+                for (const Tap& u : tx[(size_t)ox]) acc += row[(size_t)u.i * n + c] * u.w;
+                const int q = (int)(acc + 0.5f);
+                dr[ox * n + c] = (unsigned char)(q < 0 ? 0 : q > 255 ? 255 : q);
+            }
+    }
+}
+
+static bool copy_decoded(sail_movie* m, IMFSample* s, std::vector<unsigned char>& dst);
+
+/* One decoded sample's frame into dst as tight NV12 at the output size. */
 static bool copy_frame(sail_movie* m, IMFSample* s, std::vector<unsigned char>& dst)
+{
+    if (m->sw == m->w && m->sh == m->h) return copy_decoded(m, s, dst);
+    if (!copy_decoded(m, s, m->tmp)) return false;
+    dst.resize((size_t)m->w * m->h * 3 / 2);
+    scale_plane(m->tmp.data(), m->sw, m->sh, 1, dst.data(), m->w, m->h);
+    scale_plane(m->tmp.data() + (size_t)m->sw * m->sh, m->sw / 2, m->sh / 2, 2,
+                dst.data() + (size_t)m->w * m->h, m->w / 2, m->h / 2);
+    return true;
+}
+
+/* Copy one decoded sample's frame into dst as tight NV12 at the decoded size. */
+static bool copy_decoded(sail_movie* m, IMFSample* s, std::vector<unsigned char>& dst)
 {
     IMFMediaBuffer* b = nullptr;
     if (FAILED(s->ConvertToContiguousBuffer(&b))) return false;
-    const size_t ysz = (size_t)m->w * m->h;
+    const int W = m->sw, H = m->sh;
+    const size_t ysz = (size_t)W * H;
     dst.resize(ysz * 3 / 2);
     bool ok = false;
     IMF2DBuffer* b2 = nullptr;
@@ -89,11 +142,11 @@ static bool copy_frame(sail_movie* m, IMFSample* s, std::vector<unsigned char>& 
     if (SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(&b2))) && SUCCEEDED(b2->Lock2D(&p, &pitch))) {
         if (pitch > 0) {
             /* The U/V plane follows the Y plane, which may have padded rows. */
-            for (int y = 0; y < m->h; y++)
-                memcpy(&dst[(size_t)y * m->w], p + (size_t)y * pitch, (size_t)m->w);
-            const BYTE* uv = p + (size_t)pitch * m->h;
-            for (int y = 0; y < m->h / 2; y++)
-                memcpy(&dst[ysz + (size_t)y * m->w], uv + (size_t)y * pitch, (size_t)m->w);
+            for (int y = 0; y < H; y++)
+                memcpy(&dst[(size_t)y * W], p + (size_t)y * pitch, (size_t)W);
+            const BYTE* uv = p + (size_t)pitch * H;
+            for (int y = 0; y < H / 2; y++)
+                memcpy(&dst[ysz + (size_t)y * W], uv + (size_t)y * pitch, (size_t)W);
             ok = true;
         }
         b2->Unlock2D();
@@ -130,7 +183,9 @@ static bool read_ahead(sail_movie* m)
     }
 }
 
-extern "C" sail_movie* sail_movie_open(const char* host_path)
+extern "C" sail_movie* sail_movie_open(const char* host_path) { return sail_movie_open_sized(host_path, 0, 0); }
+
+extern "C" sail_movie* sail_movie_open_sized(const char* host_path, int out_w, int out_h)
 {
     if (!host_path || !mf_start()) return nullptr;
     wchar_t wpath[MAX_PATH * 2];
@@ -151,8 +206,9 @@ extern "C" sail_movie* sail_movie_open(const char* host_path)
             }
             cur->Release();
         }
-        m->w = (int)w & ~1; m->h = (int)h & ~1;
-        if (!m->w || !m->h) { m->video->Release(); m->video = nullptr; m->w = m->h = 0; }
+        m->sw = m->w = (int)w & ~1; m->sh = m->h = (int)h & ~1;
+        if (!m->w || !m->h) { m->video->Release(); m->video = nullptr; m->w = m->h = m->sw = m->sh = 0; }
+        else if (out_w > 0 && out_h > 0) { m->w = out_w & ~1; m->h = out_h & ~1; }
     }
 
     if (IMFSourceReader* a = open_reader(wpath, false)) {
@@ -189,8 +245,9 @@ extern "C" sail_movie* sail_movie_open(const char* host_path)
     if (a_us > m->duration_us) m->duration_us = a_us;
 
     if (m->video && !read_ahead(m)) m->ended = true;
-    fprintf(stderr, "[sail-movie] %s: %dx%d, %.2f s, audio %.2f s\n", host_path, m->w, m->h,
+    fprintf(stderr, "[sail-movie] %s: %dx%d, %.2f s, audio %.2f s\n", host_path, m->sw, m->sh,
             m->duration_us / 1e6, a_us / 1e6);
+    if (m->w != m->sw || m->h != m->sh) fprintf(stderr, "[sail-movie] frames scaled to %dx%d\n", m->w, m->h);
     return m;
 }
 
@@ -236,6 +293,7 @@ extern "C" const float* sail_movie_audio(const sail_movie* m, unsigned* frames)
 #else   /* !_WIN32: no host decoder yet; cellSail plays an ended stream */
 
 extern "C" sail_movie* sail_movie_open(const char*) { return 0; }
+extern "C" sail_movie* sail_movie_open_sized(const char*, int, int) { return 0; }
 extern "C" void sail_movie_close(sail_movie*) {}
 extern "C" int sail_movie_width(const sail_movie*) { return 0; }
 extern "C" int sail_movie_height(const sail_movie*) { return 0; }

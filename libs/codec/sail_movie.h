@@ -24,6 +24,11 @@ typedef struct sail_movie sail_movie;
 
 /* Open a host file. NULL if the host cannot decode it. */
 sail_movie* sail_movie_open(const char* host_path);
+/* The same, with the frames scaled (box filter) to out_w x out_h when both are
+ * > 0: for a replacement movie, which must come out at the size of the title's
+ * own file (a title may copy each frame into a buffer of that size).
+ * sail_movie_width/height then report the output size. */
+sail_movie* sail_movie_open_sized(const char* host_path, int out_w, int out_h);
 void        sail_movie_close(sail_movie* m);
 
 /* Frame size; 0 when the file has no video. */
@@ -43,6 +48,16 @@ int  sail_movie_video_at(sail_movie* m, long long t_us, const unsigned char** nv
 
 /* The whole audio track: interleaved float stereo, 48 kHz. NULL/0 if none. */
 const float* sail_movie_audio(const sail_movie* m, unsigned* frames);
+
+/* Set by a port (NULL: none) to play another host file in place of one the
+ * title opens: called with the translated host path at OpenStream; returns 1
+ * and writes the replacement's path into out (out_size bytes) to swap it, 0 to
+ * keep the title's. The title is still told the size in its own file's AVI
+ * header and gets frames at that size, scaled from the replacement (a title
+ * may copy each frame into a buffer sized for its own movie); the length is
+ * the replacement's. So it may be another container or resolution, e.g. a PC
+ * release's movie. */
+extern int (*sail_movie_redirect_hook)(const char* host_path, char* out, unsigned out_size);
 
 #ifdef __cplusplus
 }
