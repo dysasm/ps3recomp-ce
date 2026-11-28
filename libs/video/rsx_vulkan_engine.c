@@ -31,6 +31,35 @@
  * borderless here); RSX_HDR and the rest of its settings as the D3D12
  * backend too (eng_read_hdr), in scRGB or, where the driver offers no scRGB,
  * HDR10.
+ *
+ * The scene-feedback copies (a draw that samples the target it draws into
+ * samples a snapshot of it, copied whole each time; Drakengard 3's Chapter 5
+ * bosses ask for 200 to 560 a frame) have switches of their own, all off
+ * unless set to 1 (rsx_vulkan_snapshot_rect.inc, _channels.inc), and none
+ * applies with MSAA or HDR on:
+ *   RSX_SNAPSHOT_DIRTY_RECTS      a later copy in a submit covers only what
+ *                                 the draws since the last one could write
+ *                                 (their scissors; the reviewed vertex
+ *                                 program's own bounds)
+ *   RSX_SNAPSHOT_BOUNDS_BOX       those bounds from the vertices' box first
+ *   RSX_SNAPSHOT_ALPHA_REUSE      no copy for a reviewed soft-particle draw
+ *                                 that reads the snapshot's alpha alone,
+ *                                 while nothing has changed that alpha
+ *   RSX_SNAPSHOT_READER_CULL      no copy for a draw wholly behind the eye
+ *   RSX_SNAPSHOT_SCOPED_BARRIERS  the copy's dependencies on its two images
+ *                                 only, not on everything before it
+ *   RSX_SNAPSHOT_IMAGE_BARRIERS   image barriers' stages from their layouts
+ *   RSX_SNAPSHOT_CPU_SHADOW       the stage keeps a CPU copy of what draws
+ *                                 stage; on by itself with the three
+ *                                 switches that look at vertices and
+ *                                 constants (the first, third and fourth)
+ * The reviewed programs are three of Drakengard 3's particle programs, known
+ * by the text the translator makes of them (eng_snap_vs_hash,
+ * eng_snap_fp_kind): a change to that text turns the second to fourth off
+ * without a word, so the log says once when one is met with a switch on.
+ * To look: RSX_SNAPSHOT_STATS=1 (a line a second: copies asked, reused, in
+ * part, whole), RSX_SNAPSHOT_CHANNEL_STATS=1 (copies and reuses a submit),
+ * RSX_SNAPSHOT_FIND=<folder> (the particle pipelines, their programs' text).
  */
 #if (defined(_WIN32) || defined(__linux__)) && defined(PS3RECOMP_HAVE_VULKAN)
 
@@ -63,11 +92,14 @@
 #define _strdup strdup
 #define _aligned_free free   /* the draw engine's buffer_wrap blocks: posix_memalign off Windows */
 #endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "rsx_draw_engine.h"
+#include "rsx_vp_decompiler.h"   /* the point-size blocks of a vertex program's text */
 #include "rsx_texture_layout.h"
 #include "rsx_shader_spirv.h"
 #include "rsx_vulkan_engine.h"
@@ -206,6 +238,7 @@ typedef struct {
     u32 gw, gh;                /* guest pixels */
     VkImageLayout layout;      /* the owner's */
     int retired;
+    VkComponentSwizzle sample_alpha; /* logical alpha's physical component for a view */
     /* MSAA: the multisampled twin a 3D pass draws into (eng_ms_*), resolved
      * into this image at the end of every such pass. ms_stale: this image
      * was written another way, so the twin is refreshed before its next pass. */
@@ -232,6 +265,8 @@ typedef struct {
      * highlight plane at its second output (eng_hdr_plane_*): the build with
      * that second attachment, for a pass into one target while HDR is on. */
     int hdr_plane;
+    int snapshot_linear_position; /* exact, reviewed DOD3 vertex program */
+    int snapshot_alpha_kind; /* reviewed particle FP: readers 1/2, alpha-preserving writer 3 */
     VkPipeline psoh[3]; int failedh[3];
 } EngPipeline;
 
@@ -276,6 +311,7 @@ typedef struct {
 
 typedef struct {
     VkBuffer buf; MemAlloc mem; u8* mapped;
+    u8* cpu_copy;      /* optional cached CPU copy of eng_stage_copy writes */
     u32 cap;
     u32 base, used;   /* in a chain: where it starts in the records' offsets, and its fill */
     u64 fence;        /* the submit that last used it */
@@ -895,6 +931,23 @@ static void eng_obj_release(void* user, u32 handle)
 
 static void eng_submit(u32 present_surface, int wait);
 
+/* Bounds inspection must not read write-combined upload memory. Preserve
+ * cached copies only for stage_copy data (constants/vertices/indices); row
+ * uploads reserve directly and never need CPU inspection. The flag is fixed
+ * for the process, and allocation failure retains the original safe path.
+ * On with RSX_SNAPSHOT_CPU_SHADOW=1, and with any switch that inspects:
+ * without the copy those have nothing to read (eng_snap_data). */
+static int eng_stage_cpu_copy_enabled(void)
+{
+    static int enabled=-1;
+    if(enabled<0) {
+        static const char* const names[]={"RSX_SNAPSHOT_CPU_SHADOW","RSX_SNAPSHOT_DIRTY_RECTS",
+                                          "RSX_SNAPSHOT_ALPHA_REUSE","RSX_SNAPSHOT_READER_CULL"};
+        enabled=0;
+        for(u32 i=0;i<sizeof names/sizeof names[0];i++) {const char* e=getenv(names[i]);if(e && !strcmp(e,"1")) enabled=1;}
+    }
+    return enabled;
+}
 static int eng_stage_make(EngStage* s, u32 cap)
 {
     s->buf = make_buffer((VkDeviceSize)cap + ENG_UBO_RANGE,
@@ -904,10 +957,12 @@ static int eng_stage_make(EngStage* s, u32 cap)
     if (!s->buf) return 0;
     s->mapped = mem_ptr(&s->mem);
     s->cap = cap;
+    if(s->mapped && eng_stage_cpu_copy_enabled()) s->cpu_copy=(u8*)malloc(cap);
     return s->mapped != NULL;
 }
 static void eng_stage_free(EngStage* s)
 {
+    free(s->cpu_copy);
     if (s->buf) vkDestroyBuffer(s_dev, s->buf, NULL);
     mem_free(&s->mem);
     memset(s, 0, sizeof *s);
@@ -981,7 +1036,14 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
 {
     if (!bytes) { *out_off = 0; return 1; }
     if (!eng_stage_reserve(bytes, out_off)) return 0;
-    memcpy(eng_stage_ptr(*out_off), src, bytes);
+    EngStage* s=&s_stage[s_chain[s_chain_n-1]];
+    if(s->cpu_copy) {
+        u8* copy=s->cpu_copy+(*out_off-s->base);
+        memcpy(copy,src,bytes);
+        /* Use this exact byte snapshot for both consumers, even if the
+         * caller's source changes while the upload is being prepared. */
+        memcpy(eng_stage_ptr(*out_off),copy,bytes);
+    } else memcpy(eng_stage_ptr(*out_off),src,bytes);
     return 1;
 }
 
@@ -1480,6 +1542,74 @@ static VkShaderModule eng_fp_module(const char* ps_hlsl)
     return fs;
 }
 
+/* The programs the snapshot switches know are recognised by the text the
+ * translator made of them when they were looked at (its length and FNV-1a).
+ * That text has grown since: every vertex program now carries the point-size
+ * blocks (rsx_vp_decompiler.h). A vertex program's text less those blocks is
+ * the text that was looked at, so it is hashed without them. */
+static u64 eng_snap_vs_hash(const char* hlsl, size_t* len_out)
+{
+    static const char* const cut[] = { RSX_VP_HLSL_PSIZE_MEMBER, RSX_VP_HLSL_PSIZE_ROW, RSX_VP_HLSL_PSIZE_FUNC,
+                                       RSX_VP_HLSL_PSIZE_STORE("o[6].x") };
+    static size_t cut_len[4];
+    if (!cut_len[0]) for (u32 k = 0; k < 4; k++) cut_len[k] = strlen(cut[k]);
+    u64 h = 1469598103934665603ull;
+    size_t n = 0;
+    for (const char* p = hlsl; *p;) {
+        u32 k = 0;
+        if (*p == '#') for (; k < 4; k++) if (!strncmp(p, cut[k], cut_len[k])) break;
+        if (*p == '#' && k < 4) { p += cut_len[k]; continue; }
+        h ^= (u8)*p++;
+        h *= 1099511628211ull;
+        n++;
+    }
+    *len_out = n;
+    return h;
+}
+
+/* The fragment programs: two soft-particle readers (1, 2) and a writer that
+ * leaves alpha as it is (3). The first of each pair is the text of the
+ * translator they were looked at with; the second, the same program as the
+ * translator writes it since it clamps a source operand to its precision. */
+static int eng_snap_fp_kind(size_t len, u64 hash)
+{
+    static const struct { size_t len; u64 hash; int kind; } known[] = {
+        { 5373, 0x6913a23a6ffb37ceull, 1 }, { 5442, 0x852f3fc5e0383977ull, 2 }, { 3119, 0xb05289fbe01da8fcull, 3 },
+    };
+    for (u32 i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].len == len && known[i].hash == hash) return known[i].kind;
+    return 0;
+}
+
+/* RSX_SNAPSHOT_FIND=<folder>: every pipeline on the reviewed vertex program
+ * or on one of the fragment programs is named in the log, and its fragment
+ * program's text is written there (ps_<length>_<hash>.hlsl), to look at. */
+static void eng_snap_find(const EngPipeline* p, const char* vs, size_t vs_len, u64 vs_hash, const char* ps, size_t ps_len,
+                          u64 ps_hash, u32 stride, u32 mask, u32 count)
+{
+    static const char* dir = (const char*)1;
+    if (dir == (const char*)1) { dir = getenv("RSX_SNAPSHOT_FIND"); if (dir && !*dir) dir = NULL; }
+    if (!dir) return;
+    const int particle_layout = stride == 64 && mask == 293 && count == 4;
+    if (!p->snapshot_linear_position && !p->snapshot_alpha_kind && !particle_layout) return;
+    fprintf(stderr, "[snapshot-find] vs %zu/%016llx (as written %zu)%s, ps %zu/%016llx kind %d; blend %d sf_a %u df_a %u "
+                    "eq_a %x mask %08x depth_write %d\n",
+            vs_len, (unsigned long long)vs_hash, strlen(vs), p->snapshot_linear_position ? " REVIEWED" : "", ps_len,
+            (unsigned long long)ps_hash, p->snapshot_alpha_kind, (int)p->rs.blend_enable, (unsigned)p->rs.sf_a,
+            (unsigned)p->rs.df_a, (unsigned)p->rs.eq_a, (unsigned)p->rs.color_mask, (int)p->rs.depth_write);
+    char path[1024];
+    snprintf(path, sizeof path, "%s/ps_%zu_%016llx%s.hlsl", dir, ps_len, (unsigned long long)ps_hash,
+             p->snapshot_linear_position ? "_on_reviewed_vs" : "");
+    FILE* f = fopen(path, "wb");
+    if (f) { fwrite(ps, 1, ps_len, f); fclose(f); }
+    if (p->snapshot_linear_position || particle_layout) {
+        snprintf(path, sizeof path, "%s/vs_%zu_%016llx%s.hlsl", dir, vs_len, (unsigned long long)vs_hash,
+                 p->snapshot_linear_position ? "_reviewed" : "");
+        f = fopen(path, "wb");
+        if (f) { fwrite(vs, 1, strlen(vs), f); fclose(f); }
+    }
+}
+
 static u32 eng_pipeline_create_locked(const char* vs_hlsl, const char* ps_hlsl, const rsx_be_render_state* rs,
                                       const rsx_vertex_layout_plan* layout, u32 vertex_stride,
                                       rsx_be_format rt_fmt, u32 rt_count)
@@ -1503,6 +1633,25 @@ static u32 eng_pipeline_create_locked(const char* vs_hlsl, const char* ps_hlsl, 
     p->rt_count = rt_count;
     p->cube_mask = eng_cube_mask(ps_hlsl);
     p->hdr_plane = strstr(ps_hlsl, "rsx_hdr_plane") != NULL;
+    size_t vs_len = 0;
+    const u64 vs_hash = eng_snap_vs_hash(vs_hlsl, &vs_len);
+    p->snapshot_linear_position = vertex_stride == 64 && layout->mask == 293 &&
+        layout->count == 4 && layout->attrs[0] == 0 && vs_len == 13949 && vs_hash == 0x703b54230ab7e48dull;
+    const size_t ps_len=strlen(ps_hlsl);
+    const u64 ps_hash=fnv1a64(ps_hlsl,ps_len,1469598103934665603ull);
+    p->snapshot_alpha_kind = eng_snap_fp_kind(ps_len, ps_hash);
+    if ((p->snapshot_linear_position || p->snapshot_alpha_kind) && eng_stage_cpu_copy_enabled()) {
+        static u8 said[4];
+        static const char* const what[4] = { "vertex program", "soft-particle reader (1)", "soft-particle reader (2)",
+                                             "alpha-keeping writer" };
+        const int met[2] = { p->snapshot_linear_position ? 0 : -1, p->snapshot_alpha_kind ? p->snapshot_alpha_kind : -1 };
+        for (int k = 0; k < 2; k++)
+            if (met[k] >= 0 && met[k] < 4 && !said[met[k]]) {
+                said[met[k]] = 1;
+                fprintf(stderr, "[rsx engine/vulkan] scene-feedback switches: the reviewed %s is in use\n", what[met[k]]);
+            }
+    }
+    eng_snap_find(p, vs_hlsl, vs_len, vs_hash, ps_hlsl, ps_len, ps_hash, vertex_stride, layout->mask, layout->count);
     p->live = 1;
     return ++s_pipe_count;
 }
@@ -1718,6 +1867,7 @@ static u32 eng_surface_view(void* user, u32 surface, u32 remap, u32 rsx_format)
     EngObj* v = &s_obj[handle - 1];
     o = eng_obj(surface);
     v->alias = surface; v->fmt = o->fmt; v->w = o->w; v->h = o->h; v->gw = o->gw; v->gh = o->gh; v->mips = 1; v->faces = 1;
+    v->sample_alpha=eng_mapping(remap,rsx_format).a;
     v->view = make_view(o->img, o->fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, eng_mapping(remap, rsx_format));
     s_view[s_view_count].surface = surface; s_view[s_view_count].remap = remap;
     s_view[s_view_count].format = rsx_format; s_view[s_view_count].view = handle;

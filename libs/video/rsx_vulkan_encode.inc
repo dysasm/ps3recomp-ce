@@ -5,13 +5,56 @@
 
 static VkImageMemoryBarrier s_bar[64]; static u32 s_nbar; static int s_bar_global;
 
+/* Layout-specific image dependencies for the feedback-copy path. Global
+ * dependencies and unfamiliar layouts retain the original broad barrier.
+ * So does an image that arrives UNDEFINED: that is a swap chain image fresh
+ * from its acquire, and its change has to stay behind the semaphore the
+ * submit waits for at the transfer stage; from the top of the pipe it did
+ * not (WRITE_AFTER_READ against vkAcquireNextImageKHR in the validation
+ * layer's synchronisation checks). */
+static int snap_layout_scope(VkImageLayout layout, VkPipelineStageFlags* stage, VkAccessFlags* access)
+{
+    switch(layout) {
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+        *stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        *access=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;return 1;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+        *stage=VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        *access=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;return 1;
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+        *stage=VK_PIPELINE_STAGE_TRANSFER_BIT;*access=VK_ACCESS_TRANSFER_READ_BIT;return 1;
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+        *stage=VK_PIPELINE_STAGE_TRANSFER_BIT;*access=VK_ACCESS_TRANSFER_WRITE_BIT;return 1;
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+        *stage=VK_PIPELINE_STAGE_VERTEX_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        *access=VK_ACCESS_SHADER_READ_BIT;return 1;
+    default:return 0;
+    }
+}
+
 static void bar_flush(void)
 {
     if (!s_nbar && !s_bar_global) return;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+    VkPipelineStageFlags src_stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,dst_stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    static int images=-1;
+    if(images<0) {const char* e=getenv("RSX_SNAPSHOT_IMAGE_BARRIERS");images=e && !strcmp(e,"1");}
+    if(images && !s_bar_global && s_nbar && s_ms_n<=1 && !s_hdr_on) {
+        VkPipelineStageFlags ss=0,ds=0;VkAccessFlags sa[64],da[64];int known=1;
+        for(u32 i=0;i<s_nbar;i++) {
+            VkPipelineStageFlags a,b;
+            if(!snap_layout_scope(s_bar[i].oldLayout,&a,&sa[i]) ||
+               !snap_layout_scope(s_bar[i].newLayout,&b,&da[i])) {known=0;break;}
+            ss|=a;ds|=b;
+        }
+        if(known) {
+            src_stage=ss;dst_stage=ds;
+            for(u32 i=0;i<s_nbar;i++) {s_bar[i].srcAccessMask=sa[i];s_bar[i].dstAccessMask=da[i];}
+        }
+    }
+    vkCmdPipelineBarrier(s_cmd, src_stage, dst_stage, 0,
                          s_bar_global ? 1 : 0, &mb, 0, NULL, s_nbar, s_bar);
     s_nbar = 0; s_bar_global = 0;
 }
@@ -37,6 +80,24 @@ static void img_layout(VkImage img, VkImageLayout* cur, VkImageAspectFlags aspec
 static void obj_layout(EngObj* o, VkImageLayout to) { if (o) img_layout(o->img, &o->layout, obj_aspect(o), to); }
 /* Does the object need a change to be in `to`? */
 static int obj_needs(const EngObj* o, VkImageLayout to) { return o && o->layout != to; }
+/* A memory dependency on an object that keeps its layout: what was written
+ * to it is there for what reads or writes it next. */
+static void obj_depend(EngObj* o)
+{
+    if (!o || !o->img) return;
+    if (s_nbar == 64) bar_flush();
+    VkImageMemoryBarrier* b = &s_bar[s_nbar++];
+    memset(b, 0, sizeof *b);
+    b->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    b->srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    b->dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    b->oldLayout = b->newLayout = o->layout;
+    b->srcQueueFamilyIndex = b->dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b->image = o->img;
+    b->subresourceRange.aspectMask = obj_aspect(o);
+    b->subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
+    b->subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
+}
 
 /* ---- rendering instances -------------------------------------------------------------- */
 
@@ -174,6 +235,37 @@ static void eng_vp_sc(const EngRecord* r, int scaled, u32 tw, u32 th, VkViewport
 }
 
 static VkImageView null_view(int cube) { EngObj* o = eng_obj(cube ? s_null_cube : s_null_tex); return o ? o->view : VK_NULL_HANDLE; }
+
+#include "rsx_vulkan_snapshot_rect.inc"
+#include "rsx_vulkan_snapshot_channels.inc"
+
+/* RSX_SNAPSHOT_STATS=1: once a second, what the scene-feedback copies came
+ * to -- the copies asked for a frame, how many of them were not made (the
+ * snapshot reused), came to nothing, were made in part and were made whole,
+ * and the megapixels copied a frame. */
+static struct { u32 frames, asked, reused, empty, part, whole, narrow; u64 pixels; double t0; } s_snap_stat;
+static int eng_snap_stats_enabled(void)
+{
+    static int enabled=-1;
+    if(enabled<0) {const char* e=getenv("RSX_SNAPSHOT_STATS");enabled=e && !strcmp(e,"1");}
+    return enabled;
+}
+static void eng_snap_stats_frame(void)
+{
+    if(!eng_snap_stats_enabled()) return;
+    struct timespec ts; timespec_get(&ts,TIME_UTC);
+    const double now=(double)ts.tv_sec+ts.tv_nsec*1e-9;
+    if(!s_snap_stat.frames && !s_snap_stat.t0) s_snap_stat.t0=now;
+    s_snap_stat.frames++;
+    if(now-s_snap_stat.t0<1.0) return;
+    const double f=s_snap_stat.frames;
+    fprintf(stderr,"[snapshot-stats] %.1f fps; a frame: %.1f copies asked, %.1f reused, %.1f empty, %.1f in part, "
+                   "%.1f whole, %.2f MP copied; %.1f behind the source's own barrier\n",
+            f/(now-s_snap_stat.t0),s_snap_stat.asked/f,s_snap_stat.reused/f,s_snap_stat.empty/f,s_snap_stat.part/f,
+            s_snap_stat.whole/f,(double)s_snap_stat.pixels/f*1e-6,s_snap_stat.narrow/f);
+    memset(&s_snap_stat,0,sizeof s_snap_stat);
+    s_snap_stat.t0=now;
+}
 
 /* ---- MSAA --------------------------------------------------------------------------
  *
@@ -635,6 +727,8 @@ static void eng_encode_depth_resolve(const EngRecord* r)
 
 static void eng_encode_records(void)
 {
+    int last_encoded_color_copy = -1;
+    eng_snap_channels_prepare();
     s_in_render = 0; s_cur_pso = VK_NULL_HANDLE; s_cur_set = VK_NULL_HANDLE; s_cur_set_key = 0;
     s_cur_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
     for (u32 i = 0; i < s_clear_new_n; i++) {
@@ -656,6 +750,7 @@ static void eng_encode_records(void)
     s_clear_new_n = 0;
     for (u32 i = 0; i < s_rec_count; i++) {
         const EngRecord* r = &s_rec[i];
+        eng_snap_channels_note_write(r);
         switch (r->kind) {
         case ENG_REC_DRAW:
             eng_encode_draw(r);
@@ -757,18 +852,67 @@ static void eng_encode_records(void)
         case ENG_REC_COLOR_COPY: {
             EngObj* src = eng_owner(r->depth); EngObj* dst = eng_owner(r->resolve_dst);
             if (!src || !dst) break;
+            s_snap_stat.asked++;
+            if(eng_snap_channels_can_skip(i,src,dst)) {s_snap_skipped[i]=1;s_ch_skipped++;s_snap_stat.reused++;break;}
+            VkRect2D dirty = {{0,0},{src->w < dst->w ? src->w : dst->w,src->h < dst->h ? src->h : dst->h}};
+            const u64 whole_px=(u64)dirty.extent.width*dirty.extent.height;
+            const u32 whole_w=dirty.extent.width,whole_h=dirty.extent.height;
+            if(!eng_snap_any_reuse_enabled() || s_ch_valid[(u32)(dst-s_obj)]) eng_snap_copy_rect(i,src,&dirty);
+            /* The rectangle is the source's (its scissors): the copy has to
+             * fit the snapshot as well, as the whole copy always did. */
+            if((u32)dirty.offset.x>=whole_w || (u32)dirty.offset.y>=whole_h) dirty.extent.width=dirty.extent.height=0;
+            else {
+                if((u32)dirty.offset.x+dirty.extent.width>whole_w) dirty.extent.width=whole_w-(u32)dirty.offset.x;
+                if((u32)dirty.offset.y+dirty.extent.height>whole_h) dirty.extent.height=whole_h-(u32)dirty.offset.y;
+            }
+            if (!dirty.extent.width || !dirty.extent.height) {eng_snap_channels_mark_copy(src,dst,0);s_snap_stat.empty++;break;}
+            {const u64 px=(u64)dirty.extent.width*dirty.extent.height;
+             s_snap_stat.pixels+=px; if(px<whole_px) s_snap_stat.part++; else s_snap_stat.whole++;}
+            static int scoped = -1;
+            if (scoped < 0) { const char* e=getenv("RSX_SNAPSHOT_SCOPED_BARRIERS"); scoped=e && !strcmp(e,"1"); }
+            const int narrow = scoped && s_ms_n<=1 && !s_hdr_on;
+            /* The feedback chain's preceding pass contains exactly one
+             * reviewed draw: one colour target, no depth/stencil writes.
+             * Its only write is synchronized by src's image barrier.
+             * The copy's only write is dst, transitioned before sampling.
+             * Keep the general memory barrier for every other case. */
+            int only_source = 0;
+            if (narrow && i>=2 && last_encoded_color_copy==(int)i-2 && s_in_render && s_cur_nrt==1 &&
+                eng_owner(s_cur_rt[0])==src) {
+                const EngRecord* d=&s_rec[i-1];const EngRecord* c0=&s_rec[i-2];
+                if(d->kind==ENG_REC_DRAW && d->pipeline && d->pipeline<=s_pipe_count &&
+                   d->nrt==1 && eng_owner(d->rt[0])==src &&
+                   s_pipe[d->pipeline-1].snapshot_linear_position &&
+                   !s_pipe[d->pipeline-1].rs.depth_write && !s_pipe[d->pipeline-1].rs.stencil_enable &&
+                   c0->kind==ENG_REC_COLOR_COPY && eng_owner(c0->depth)==src) only_source=1;
+            }
+            /* The pass that ends here also stored its depth and stencil
+              * (render_begin loads and stores them every pass), and the next
+              * loads them: with the general barrier gone, that image gets a
+              * dependency of its own. */
+            EngObj* pass_depth = only_source ? eng_owner(s_cur_depth) : NULL;
             render_end();
+            /* A snapshot still in the copy's layout was written by a copy
+             * nothing has read since (its draw was dropped): this copy waits
+             * for that one. */
+            const int after_copy = dst->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             obj_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             obj_layout(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            if (after_copy) s_bar_global=1;
+            else if (only_source) { s_bar_global=0; obj_depend(pass_depth); s_snap_stat.narrow++; }
             bar_flush();
             VkImageCopy c = {0};
             c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
-            c.extent.width = src->w < dst->w ? src->w : dst->w;
-            c.extent.height = src->h < dst->h ? src->h : dst->h;
+            c.srcOffset.x=c.dstOffset.x=dirty.offset.x;
+            c.srcOffset.y=c.dstOffset.y=dirty.offset.y;
+            c.extent.width = dirty.extent.width;
+            c.extent.height = dirty.extent.height;
             c.extent.depth = 1;
             vkCmdCopyImage(s_cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            s_bar_global = 1;
+            eng_snap_channels_mark_copy(src,dst,1);
+            last_encoded_color_copy=(int)i;
+            s_bar_global = narrow ? 0 : 1;
             break; }
         case ENG_REC_DEPTH_RESOLVE:
             eng_encode_depth_resolve(r);
@@ -777,6 +921,7 @@ static void eng_encode_records(void)
     }
     render_end();
     bar_flush();
+    eng_snap_channels_finish();
 }
 
 /* ---- submit ------------------------------------------------------------------------- */
@@ -808,6 +953,7 @@ static void eng_submit(u32 present_surface, int wait)
     if (!s_walker_tid) s_walker_tid = GetCurrentThreadId();
     if (!s_ready) { s_rec_count = 0; eng_stage_submitted(0); s_vis_npending = 0; return; }
     if (!s_rec_count && !present_surface) return;
+    if (present_surface) eng_snap_stats_frame();
     eng_poll_submits();
 
     s_slot = s_submit_seq % ENG_FRAMES;
