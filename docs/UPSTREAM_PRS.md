@@ -10,6 +10,7 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 
 | PR | Author | Title | Why |
 |---|---|---|---|
+| [#845](https://github.com/sp00nznet/ps3recomp/pull/845) | MatRanc | `ppu_hle`: a PRX export sees its stack arguments past the eighth (#664) | copies 0x100 bytes of the caller's parameter save area (`r1 + 0x30`) into the isolated PRX re-entry frame |
 | [#850](https://github.com/sp00nznet/ps3recomp/pull/850) | n0madic | `rsx_present_thread.h`: define `rsx_present_thread_now` on Windows too | fixes Windows Vulkan builds that call `rsx_present_thread_now`, with a standalone monotonicity test |
 | [#854](https://github.com/sp00nznet/ps3recomp/pull/854) | erikomis | `ppu_lifter`: `mfspr` 268/269 read the time base | fixes `mfspr` TBL/TBU reads returning stale GPR values instead of `ppu_timebase_now()` |
 | [#874](https://github.com/sp00nznet/ps3recomp/pull/874) | petralithic | tools: the SPU image tools start under `python -I` | inserts the tools directory on `sys.path` before importing `spu_elf` under isolated mode |
@@ -72,7 +73,6 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 | [#833](https://github.com/sp00nznet/ps3recomp/pull/833) | MatRanc | cellSpurs: avoid clearing running early in ShutdownJobChain | trial: conflict resolved: comment and test message merged |
 | [#841](https://github.com/sp00nznet/ps3recomp/pull/841) | MaChInEgUn3 | spu: SPU_LS_PROBES=0 compiles the LS diagnostics gate out of lifted code | trial: merged cleanly |
 | [#842](https://github.com/sp00nznet/ps3recomp/pull/842) | MaChInEgUn3 | PS3_SAMPLE: keep thread handles between rounds; PS3_SAMPLE_RANKS; say when SAMP_MAXT is hit | trial: merged cleanly |
-| [#845](https://github.com/sp00nznet/ps3recomp/pull/845) | MatRanc | ppu_hle: a PRX export sees its stack arguments past the eighth (#664) | trial: merged cleanly |
 | [#846](https://github.com/sp00nznet/ps3recomp/pull/846) | MatRanc | spurs_policy: wklCurrentAddr is the policy module's EA (#664) | trial: merged cleanly |
 | [#848](https://github.com/sp00nznet/ps3recomp/pull/848) | pclapida | spurs: pass a task's taskset and id to its dispatch, not through globals | needs a port: draft |
 | [#852](https://github.com/sp00nznet/ps3recomp/pull/852) | Simon3Sarkis | ppu_lifter: fres and frsqrte return the console's table estimates (#823) | trial: merged cleanly |
