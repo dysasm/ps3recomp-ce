@@ -663,6 +663,11 @@ if(PS3RECOMP_BUILD_TESTS)
     # The guest write watch (default off) on synthetic guest memory.
     add_executable(test_vm_write_watch tests/test_vm_write_watch.c runtime/memory/vm_watch.c)
     target_include_directories(test_vm_write_watch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    if(WIN32)
+        # The Windows watch path commits reserved pages (vm_commit_reserved):
+        # the fork's stand-in commits everything, as for the SPU tests.
+        target_sources(test_vm_write_watch PRIVATE runtime/spu/tests/fork_runtime_standins.c)
+    endif()
     if(NOT WIN32)
         target_link_libraries(test_vm_write_watch PRIVATE Threads::Threads)
     endif()
