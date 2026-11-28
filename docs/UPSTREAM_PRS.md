@@ -1,0 +1,95 @@
+# Upstream pull requests
+
+This trunk is sp00nznet/ps3recomp with soyjxck's fork merged on top and our own
+runtime work after it. The pull requests that were open on sp00nznet/ps3recomp
+on 2026-11-28 are reviewed here one at a time: the whole diff is read, the tree
+is built and tested with it (unit tests, the tools/test_*.py suites, CI on all
+platforms), and anything that changes code a title runs is checked in a game
+before it is merged. A merged pull request keeps its author's commits, in a
+merge commit named `Merge sp00nznet/ps3recomp#N`.
+
+Our own open pull requests there (#855-#869) are already in this trunk, as the
+commits they were cut from.
+
+The notes marked "trial" come from a first, all-at-once integration that was
+withdrawn so each pull request could be reviewed on its own; they say how the
+merge went, not whether the change is right.
+
+## Rejected
+
+| PR | Author | Title | Why |
+|---|---|---|---|
+| [#769](https://github.com/sp00nznet/ps3recomp/pull/769) | DriifterSelf | cellL10n: implement cellL10nConvertStr wrapper and fallback UTF-8 conversion | the trunk's cellL10nConvertStr already converts on big-endian guest memory; this PR reads guest addresses as host pointers |
+| [#779](https://github.com/sp00nznet/ps3recomp/pull/779) | DriifterSelf | spu: unconditionally overlay SPURS kernel LS context for all jobs | the trunk overlays LS 0x170/0x1C0/0x210 only for JOBCRT Ver13/Ver14 jobs, which read them; for every other job those bytes are its own code or data, and this PR overwrote them |
+
+## Already covered here
+
+| PR | Author | Title | Why |
+|---|---|---|---|
+| [#582](https://github.com/sp00nznet/ps3recomp/pull/582) | rigaz29 | spu_context: the local-store diagnostics behind one gate | the trunk has the SPU LS diagnostics gate (#841 and soyjxck's fork) |
+| [#748](https://github.com/sp00nznet/ps3recomp/pull/748) | tekulvw | feat(video): opt-in D3D12 backend for the register-file draw engine | soyjxck's fork has the D3D12 draw-engine backend (rsx_d3d12_engine.c) |
+| [#815](https://github.com/sp00nznet/ps3recomp/pull/815) | djrobson5 | rsx engine: keep 2D-engine methods out of the 3D register bank | the trunk's draw engine already strips the subchannel the same way |
+| [#844](https://github.com/sp00nznet/ps3recomp/pull/844) | MatRanc | ppu_lifter: PPU float results that match the console (#823) | #852 brings the console's fres/frsqrte tables; the trunk has its own NaN handling |
+| [#853](https://github.com/sp00nznet/ps3recomp/pull/853) | nynjardin | cellFs: a read or write buffer in the null page answers CELL_EFAULT | the trunk already answers CELL_EFAULT for a null-page buffer (fs_bad_read_buf) |
+| [#872](https://github.com/sp00nznet/ps3recomp/pull/872) | petralithic | lv2 sync: look up the per-call diagnostic switches once | per-call switches already go through the trunk's environment cache (env_cache.h) |
+
+## To evaluate
+
+| PR | Author | Title | Notes |
+|---|---|---|---|
+| [#555](https://github.com/sp00nznet/ps3recomp/pull/555) | rigaz29 | rsx_d3d12: keep compiled guest shaders on disk | trial: conflict resolved: next to the trunk's env-switch cache |
+| [#584](https://github.com/sp00nznet/ps3recomp/pull/584) | rigaz29 | rsx_d3d12: build guest shaders and pipelines on worker threads | needs a port: D3D12 legacy backend worker threads; 7 hunks |
+| [#630](https://github.com/sp00nznet/ps3recomp/pull/630) | rigaz29 | SPURS: a worker picks its next workload itself; profiling for policy modules | needs a port: SPURS scheduling series (rigaz29); 15 hunks |
+| [#631](https://github.com/sp00nznet/ps3recomp/pull/631) | rigaz29 | SPU: position-independent code pieces, job-module lifting, functions by reachability | needs a port: SPU lifting series (rigaz29); 21 hunks |
+| [#632](https://github.com/sp00nznet/ps3recomp/pull/632) | rigaz29 | SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | needs a port: SPU float/x86 series (rigaz29); 7 hunks |
+| [#633](https://github.com/sp00nznet/ps3recomp/pull/633) | rigaz29 | Saves under PS3_HDD0_ROOT and their backups, the wall clock on Windows, usleep on a high-resolution timer, lwmutex words in place | needs a port: saves under PS3_HDD0_ROOT, Windows clock; 5 hunks incl. CI |
+| [#650](https://github.com/sp00nznet/ps3recomp/pull/650) | MatRanc | trace: PS3RECOMP_TRACE, a per-thread frame timeline in Chrome trace JSON | needs a port: trace timeline; 5 hunks in SPURS/SPU |
+| [#687](https://github.com/sp00nznet/ps3recomp/pull/687) | undecuple | ppu/spu: correctly rounded fused multiply-add on MinGW (ps3_fma.h) | trial: conflict resolved: the trunk's NaN-priority fmadd, now through ps3_fma |
+| [#706](https://github.com/sp00nznet/ps3recomp/pull/706) | MatRanc | sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
+| [#712](https://github.com/sp00nznet/ps3recomp/pull/712) | pedrowallybandeira | cellSpurs: run a job chain's jobs in parallel up to maxContention (opt-in, SPURS_JC_PARALLEL=1) | needs a port: parallel job chains (opt-in); 7 hunks |
+| [#716](https://github.com/sp00nznet/ps3recomp/pull/716) | MaChInEgUn3 | spu_helpers: shufb in 9 vector operations, no byte swaps | trial: conflict resolved: the PR's shufb replaces the trunk's 10-op version |
+| [#718](https://github.com/sp00nznet/ps3recomp/pull/718) | n0madic | rsx draw engine: a converted-vertex cache; a repeated draw is not fetched, converted and staged again | needs a port: draw-engine converted-vertex cache; 16 hunks |
+| [#734](https://github.com/sp00nznet/ps3recomp/pull/734) | tekulvw | fix(fs): keep plain opens of SDATA raw; cache decrypted NPD files outside the source tree | trial: conflict resolved: test stubs next to the trunk's; test_ppu_fs_sdata_open failed after the trial merge |
+| [#735](https://github.com/sp00nznet/ps3recomp/pull/735) | tekulvw | feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | needs a port: lifted longjmp (opt-in); 8 hunks |
+| [#740](https://github.com/sp00nznet/ps3recomp/pull/740) | tekulvw | feat(osk): opt-in SDL2 OSK dialog on the Vulkan game window | needs a port: SDL2 OSK for the Linux Vulkan window; the Vulkan presenter was reworked |
+| [#745](https://github.com/sp00nznet/ps3recomp/pull/745) | tekulvw | feat(video): opt-in FIFO consumer busy accounting | needs a port: FIFO busy accounting; 12 hunks |
+| [#749](https://github.com/sp00nznet/ps3recomp/pull/749) | tekulvw | feat(osk): opt-in macOS AppKit host for the native OSK | trial: conflict resolved: Cmd-Q stays with the menu bar's Quit; Command-key events still reach NSApp |
+| [#750](https://github.com/sp00nznet/ps3recomp/pull/750) | tekulvw | feat(osk): opt-in Windows host for the native OSK | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
+| [#751](https://github.com/sp00nznet/ps3recomp/pull/751) | tekulvw | docs: track every opt-in flag and check the list against the sources | trial: merged cleanly; its checker (tools/test_opt_in_flags.py) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
+| [#757](https://github.com/sp00nznet/ps3recomp/pull/757) | n0madic | rsx_vp_decompiler: read the transform branch bits at run time, one program for every value | needs a port: run-time VP branch bits; 6 hunks |
+| [#766](https://github.com/sp00nznet/ps3recomp/pull/766) | DriifterSelf | cellSpurs: implement _cellSpursLFQueuePushBody and register NID (closes #686) | trial: conflict resolved |
+| [#772](https://github.com/sp00nznet/ps3recomp/pull/772) | DriifterSelf | rsx_d3d12: expand cubemap detection and FP decompilation to all 16 units | trial: merged cleanly |
+| [#773](https://github.com/sp00nznet/ps3recomp/pull/773) | DriifterSelf | rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | trial: merged cleanly |
+| [#781](https://github.com/sp00nznet/ps3recomp/pull/781) | DriifterSelf | tools/spu: iterate lifting with --code-end fallback and discovered targets | trial: conflict resolved: the retry loop keeps the trunk's --return-entries |
+| [#786](https://github.com/sp00nznet/ps3recomp/pull/786) | xuxinsss | spurs: add initial Task2 HLE entry points | trial: merged cleanly |
+| [#807](https://github.com/sp00nznet/ps3recomp/pull/807) | tekulvw | fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
+| [#808](https://github.com/sp00nznet/ps3recomp/pull/808) | tekulvw | fix(metal): never let a window nobody can see pace the presenter | needs a port: Metal present guard; same as #807 for Metal |
+| [#809](https://github.com/sp00nznet/ps3recomp/pull/809) | tekulvw | fix(spurs): make JoinTaskset wait for the taskset's tasks to exit | trial: merged cleanly |
+| [#812](https://github.com/sp00nznet/ps3recomp/pull/812) | djrobson5 | cellVdec: write an RGB picture only after the FIFO walker has caught up | trial: conflict resolved: after the trunk's ring-recycle wake |
+| [#824](https://github.com/sp00nznet/ps3recomp/pull/824) | mmkzer0 | audio: a lock-free SPSC frame ring for pull-model host backends | trial: merged cleanly |
+| [#825](https://github.com/sp00nznet/ps3recomp/pull/825) | mmkzer0 | cellPad: share PadHostState, add a framework-free GameController mapping | trial: conflict resolved: the trunk's poll interval kept |
+| [#833](https://github.com/sp00nznet/ps3recomp/pull/833) | MatRanc | cellSpurs: avoid clearing running early in ShutdownJobChain | trial: conflict resolved: comment and test message merged |
+| [#841](https://github.com/sp00nznet/ps3recomp/pull/841) | MaChInEgUn3 | spu: SPU_LS_PROBES=0 compiles the LS diagnostics gate out of lifted code | trial: merged cleanly |
+| [#842](https://github.com/sp00nznet/ps3recomp/pull/842) | MaChInEgUn3 | PS3_SAMPLE: keep thread handles between rounds; PS3_SAMPLE_RANKS; say when SAMP_MAXT is hit | trial: merged cleanly |
+| [#845](https://github.com/sp00nznet/ps3recomp/pull/845) | MatRanc | ppu_hle: a PRX export sees its stack arguments past the eighth (#664) | trial: merged cleanly |
+| [#846](https://github.com/sp00nznet/ps3recomp/pull/846) | MatRanc | spurs_policy: wklCurrentAddr is the policy module's EA (#664) | trial: merged cleanly |
+| [#848](https://github.com/sp00nznet/ps3recomp/pull/848) | pclapida | spurs: pass a task's taskset and id to its dispatch, not through globals | needs a port: draft |
+| [#850](https://github.com/sp00nznet/ps3recomp/pull/850) | n0madic | rsx_present_thread.h: define rsx_present_thread_now on Windows too | trial: conflict resolved: CMake test blocks next to the audio ring's |
+| [#852](https://github.com/sp00nznet/ps3recomp/pull/852) | Simon3Sarkis | ppu_lifter: fres and frsqrte return the console's table estimates (#823) | trial: merged cleanly |
+| [#854](https://github.com/sp00nznet/ps3recomp/pull/854) | erikomis | ppu_lifter: mfspr 268/269 read the time base | trial: merged cleanly |
+| [#859](https://github.com/sp00nznet/ps3recomp/pull/859) | erikomis | spu: serve sys_spu_thread_receive_event for lifted threads; group_terminate stops them | trial: merged cleanly |
+| [#870](https://github.com/sp00nznet/ps3recomp/pull/870) | pclapida | cellGcm: let a title keep the walker on a park that an SPU job will fill | needs a port: draft |
+| [#871](https://github.com/sp00nznet/ps3recomp/pull/871) | petralithic | lv2: SPU group join answers EFAULT for NULL outputs and reaps finished host threads | trial: merged cleanly |
+| [#873](https://github.com/sp00nznet/ps3recomp/pull/873) | petralithic | cellSaveData: implement cellSaveDataListAutoSave | trial: conflict resolved: next to the trunk's EnableOverlay |
+| [#874](https://github.com/sp00nznet/ps3recomp/pull/874) | petralithic | tools: the SPU image tools start under python -I | trial: merged cleanly |
+| [#877](https://github.com/sp00nznet/ps3recomp/pull/877) | petralithic | Apple silicon: a clock read without a hardware divide, and a NEON reservation-lost poll | trial: merged cleanly |
+| [#878](https://github.com/sp00nznet/ps3recomp/pull/878) | xuxinsss | D3D12: honor guest sampler LOD bounds | trial: merged cleanly |
+| [#879](https://github.com/sp00nznet/ps3recomp/pull/879) | xuxinsss | D3D12: decode complete fragment programs beyond 4 KiB | trial: conflict resolved: the trunk's cube-map aware rsx_fp_decompile_ex gets the full size; its test (test_d3d12_long_fp) needs RSX_FP_HLSL_BUFFER_SIZE in a header and rsx_fp_texture_units, which this tree's fragment decompiler does not have |
+| [#880](https://github.com/sp00nznet/ps3recomp/pull/880) | xuxinsss | Template: honor the Vulkan option on Windows | trial: merged cleanly |
+| [#881](https://github.com/sp00nznet/ps3recomp/pull/881) | xuxinsss | cellSaveData: preserve missing AutoLoad2 errors and retain legacy AutoLoad compatibility | trial: merged cleanly; test_savedata_autoload_missing failed after the trial merge |
+| [#882](https://github.com/sp00nznet/ps3recomp/pull/882) | xuxinsss | tests: publish PM hop completion before waking the next worker | trial: merged cleanly |
+| [#883](https://github.com/sp00nznet/ps3recomp/pull/883) | xuxinsss | SPURS: route user events by their captured instance owner | needs a port: SPURS event routing; 15 conflict hunks in cellSpurs/spu_workload/spurs_job |
+| [#884](https://github.com/sp00nznet/ps3recomp/pull/884) | xuxinsss | SPURS: keep event bindings tied to the attached queue incarnation | needs a port: stacked on #883 |
+| [#885](https://github.com/sp00nznet/ps3recomp/pull/885) | xuxinsss | Vulkan: honor guest point size and selected sprite coordinates | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
+| [#886](https://github.com/sp00nznet/ps3recomp/pull/886) | xuxinsss | D3D12: expand non-indexed guest points with selected sprite coordinates | trial: cherry-picked, without the shared test-fixture commits (#882 is merged); its test (test_d3d12_point_upload) needs the same draw-engine stand-ins as test_d3d12_drop_stats |
+| [#887](https://github.com/sp00nznet/ps3recomp/pull/887) | xuxinsss | D3D12: refresh sampled current-depth snapshots before drawing | needs a port: needs rsx_fp_texture_units from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
