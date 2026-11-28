@@ -1162,6 +1162,11 @@ void cellGcm_intr_thread_main(void)
         ppu_gcm_pump();
     }
 }
+#else
+/* GCM_INTR_THREAD is Windows only and nothing calls this here, but
+ * tools/gen_hle_nids.py registers every cellGcm_* definition it finds, #ifdef
+ * or not, so the generated table needs the symbol on every platform. */
+void cellGcm_intr_thread_main(void) {}
 #endif
 
 /* GCM_HANDLER_THREAD=1: deliver the guest's vblank/flip/user handlers only on a
