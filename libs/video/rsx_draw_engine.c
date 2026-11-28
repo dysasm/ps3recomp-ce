@@ -4913,9 +4913,14 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     if (!g.ready || !dc.n_packets) return;
     eng_draw_stats_tick();
     if (g_rsx_knob_draw_ns > 0) {
+#ifdef _WIN32
         LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         const long long end = a.QuadPart + (long long)g_rsx_knob_draw_ns * f.QuadPart / 1000000000;
         do { QueryPerformanceCounter(&b); } while (b.QuadPart < end);
+#else
+        const unsigned long long end = eng_churn_now_ns() + (unsigned long long)g_rsx_knob_draw_ns;
+        while (eng_churn_now_ns() < end) { }
+#endif
     }
 
     const u32 prim = g.rsx.current_primitive;
