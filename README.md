@@ -1,6 +1,8 @@
-# ps3recomp
+# ps3recomp-ce
 
-> **ps3recomp-ce** (community edition): [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) with [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, plus my own runtime work. I review open community pull requests one at a time before merging them, and keep their authors' commits; [docs/UPSTREAM_PRS.md](docs/UPSTREAM_PRS.md) records each verdict.
+[![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml)
+
+> **ps3recomp-ce** (community edition): [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) with [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, plus my own runtime, HLE, and input work. I review open community pull requests one at a time before merging them; [docs/UPSTREAM_PRS.md](docs/UPSTREAM_PRS.md) records each verdict and merge convention.
 
 ### *Because the Cell processor deserves a second life*
 
