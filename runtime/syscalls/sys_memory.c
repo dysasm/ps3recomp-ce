@@ -416,8 +416,14 @@ int64_t sys_memory_get_page_attribute(ppu_context* ctx)
     if (attr_out != 0) {
         write_be32(attr_out + 0x00, 0);          /* attribute    (hi) */
         write_be32(attr_out + 0x04, 0x00040000); /* attribute    (lo) PROT_READ_WRITE-ish */
+        /* access_right: any thread kind (PPU 0x8 | handler 0x4 | SPU 0x2 |
+         * raw SPU 0x1) for ordinary memory, PPU only for the stack area
+         * (vm.h: 0xD0000000-0xDFFFFFFF). libspurs_jq's _cellSpursCreateJobQueue
+         * tests the SPU bit of its job queue's memory and fails with
+         * 0x80410A02 when it is clear (sp00nznet/ps3recomp#664). */
+        const uint32_t access = (addr >= 0xD0000000u && addr <= 0xDFFFFFFFu) ? 0x8u : 0xFu;
         write_be32(attr_out + 0x08, 0);          /* access_right (hi) */
-        write_be32(attr_out + 0x0C, 0x00000008); /* access_right (lo) PPU_THREAD-ish */
+        write_be32(attr_out + 0x0C, access);     /* access_right (lo) */
         write_be32(attr_out + 0x10, page_size);  /* page_size */
         write_be32(attr_out + 0x14, 0);          /* pad */
     }
