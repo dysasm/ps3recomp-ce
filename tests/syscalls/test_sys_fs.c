@@ -35,6 +35,13 @@ const char* edat_resolve(const char* host_path, char* buf, size_t cap)
 const char* cellGame_get_hdd_title_id(void) { return NULL; }
 /* the fork's write watch, told of a read into guest memory: no page is watched */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* vm.h's vm_commit (vm_watch.c): this VM is calloc'd, nothing to commit */
+int vm_commit_reserved(void* p, uint64_t n) { (void)p; (void)n; return 1; }
+/* ppu_fs.cpp's low-64 KB read-buffer check (CELL_EFAULT on hardware). This
+ * test's whole VM is the first 128 KB, so accept every buffer and keep the
+ * syscalls under test reachable. */
+int fs_bad_read_buf(ppu_context* ctx, const char* kind, int fd, uint32_t buf, uint64_t len)
+{ (void)ctx; (void)kind; (void)fd; (void)buf; (void)len; return 0; }
 
 /* ---- harness ------------------------------------------------------------- */
 static int failures;

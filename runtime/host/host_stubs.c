@@ -144,3 +144,13 @@ const uint64_t function_table_count = 0;
  * arms a watch. (rsx_replay links this file for them too.) */
 uint32_t g_ww_dyn = 0;
 void ppu_vm_slow_any_update(void) { }
+
+/* ppu_fs.cpp - the low-64 KB read-buffer check that sys_fs.c's sys_fs_read
+ * shares with cellFsRead. That range is unmapped on a PS3, so the kernel
+ * answers CELL_EFAULT; the same answer here, without the guest stack dump a
+ * host with no guest has nothing for. */
+int fs_bad_read_buf(ppu_context* ctx, const char* kind, int fd, uint32_t buf, uint64_t len)
+{
+    (void)ctx; (void)kind; (void)fd;
+    return len && buf < 0x10000u;
+}
