@@ -1,10 +1,6 @@
 # ps3recomp
 
-> **ps3recomp-ce** (community edition): [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp)
-> with [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, plus
-> our own runtime work. Open community pull requests are reviewed one at a time
-> before they are merged, with their authors' commits kept;
-> [docs/UPSTREAM_PRS.md](docs/UPSTREAM_PRS.md) records each verdict.
+> **ps3recomp-ce** (community edition): [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) with [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, plus my own runtime work. I review open community pull requests one at a time before merging them, and keep their authors' commits; [docs/UPSTREAM_PRS.md](docs/UPSTREAM_PRS.md) records each verdict.
 
 ### *Because the Cell processor deserves a second life*
 
