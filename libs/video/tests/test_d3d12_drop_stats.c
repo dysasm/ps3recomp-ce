@@ -26,6 +26,17 @@ u32 gcm_io_offset_to_ea(u32 offset) { (void)offset; no_guest("IO map"); return 0
 void vm_write32(uint32_t a, uint32_t v) { (void)a; (void)v; no_guest("memory write"); }
 void ps3_ms(const char* key) { (void)key; }
 unsigned long long ps3_ms_now(void) { return 0; }
+/* The draw engines the backend hands the frame to when one is active: none here. */
+int  rsx_d3d12_engine_init(u32 width, u32 height, const char* title) { (void)width; (void)height; (void)title; return 0; }
+void rsx_d3d12_engine_shutdown(void) {}
+int  rsx_d3d12_engine_active(void) { return 0; }
+int  rsx_d3d12_engine_pump_messages(void) { return 0; }
+int  rsx_vulkan_engine_init(u32 width, u32 height, const char* title) { (void)width; (void)height; (void)title; return 0; }
+void rsx_vulkan_engine_shutdown(void) {}
+int  rsx_vulkan_engine_active(void) { return 0; }
+int  rsx_vulkan_engine_pump_messages(void) { return 0; }
+int  rsx_vulkan_engine_wanted(void) { return 0; }
+uint32_t g_rsx_engine_frame = 0;
 
 static int failures, checks;
 #define CHECK(v, name) do { checks++; if (!(v)) { failures++; fprintf(stderr, "FAIL %s\n", name); } \
