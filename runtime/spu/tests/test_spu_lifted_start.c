@@ -1340,3 +1340,6 @@ void sys_rsx_init(lv2_syscall_table* t) { (void)t; }
 void spu_raw_note_image(uint32_t ea, uint32_t src) { (void)ea; (void)src; }
 int32_t spu_registry_fallback(uint32_t tid, uint32_t args, uint32_t size, void* user)
 { (void)tid; (void)args; (void)size; (void)user; return -1; }
+/* lv2_register.c's weak reference to sys_memory.c: ld64 rejects an undefined
+ * weak symbol without dynamic_lookup, so this fixture defines it. */
+int sys_memory_in_user_windows(uint32_t addr) { (void)addr; return 0; }
