@@ -1,19 +1,10 @@
 # Upstream pull requests
 
-This trunk is sp00nznet/ps3recomp with soyjxck's fork merged on top and our own
-runtime work after it. The pull requests that were open on sp00nznet/ps3recomp
-on 2026-11-28 are reviewed here one at a time: the whole diff is read, the tree
-is built and tested with it (unit tests, the tools/test_*.py suites, CI on all
-platforms), and anything that changes code a title runs is checked in a game
-before it is merged. A merged pull request keeps its author's commits, in a
-merge commit named `Merge sp00nznet/ps3recomp#N`.
+This trunk is sp00nznet/ps3recomp with soyjxck's fork merged on top and my own runtime work after it. I review the pull requests that were open on sp00nznet/ps3recomp on 2026-11-28 one at a time: I read the whole diff, build and test the tree with it (unit tests, the tools/test_*.py suites, CI on all platforms), and check anything that changes code a title runs in a game before merging it. A merged pull request keeps its author's commits, in a merge commit named `Merge sp00nznet/ps3recomp#N`.
 
-Our own open pull requests there (#855-#869) are already in this trunk, as the
-commits they were cut from.
+My own open pull requests there (#855-#869) are already in this trunk, as the commits they were cut from.
 
-The notes marked "trial" come from a first, all-at-once integration that was
-withdrawn so each pull request could be reviewed on its own; they say how the
-merge went, not whether the change is right.
+The notes marked "trial" come from a first, all-at-once integration that I withdrew so each pull request could be reviewed on its own; they say how the merge went, not whether the change is right.
 
 ## Rejected
 
