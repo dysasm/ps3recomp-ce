@@ -9,7 +9,7 @@ static int fixture_clock_gettime(clockid_t id,struct timespec* ts)
 #include "../cellPad.c"
 #undef clock_gettime
 #include <assert.h>
-#include <sys/mman.h>
+#include "pad_test_host.h"
 #include <sys/stat.h>
 
 uint8_t* vm_base;
@@ -27,13 +27,17 @@ u32 cellGcm_flip_request_count(void){return 0;}
 static int device,attached;
 static u16 device_buttons;
 void SDL_GameControllerUpdate(void){}
+#if PAD_SDL3
+SDL_JoystickID* SDL_GetJoysticks(int* count){if(count)*count=0;return NULL;}
+#else
 SDL_bool SDL_IsGameController(int n){(void)n;return SDL_FALSE;}
+#endif
 SDL_bool SDL_GameControllerGetAttached(SDL_GameController* gc)
 {return gc==(SDL_GameController*)&device && attached;}
 void SDL_GameControllerClose(SDL_GameController* gc){(void)gc;}
-int SDL_GameControllerRumble(SDL_GameController* gc,Uint16 lo,Uint16 hi,Uint32 ms)
-{(void)gc;(void)lo;(void)hi;(void)ms;return 0;}
-Uint8 SDL_GameControllerGetButton(SDL_GameController* gc,SDL_GameControllerButton b)
+PADT_RUMBLE_RET SDL_GameControllerRumble(SDL_GameController* gc,Uint16 lo,Uint16 hi,Uint32 ms)
+{(void)gc;(void)lo;(void)hi;(void)ms;return PADT_RUMBLE_OK;}
+PADT_BUTTON_RET SDL_GameControllerGetButton(SDL_GameController* gc,SDL_GameControllerButton b)
 {
     (void)gc;
     if(b==SDL_CONTROLLER_BUTTON_B)return !!(device_buttons&CELL_PAD_CTRL_CIRCLE);

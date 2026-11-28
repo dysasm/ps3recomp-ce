@@ -16,6 +16,12 @@
  * (it is delay-loaded, see CMakeLists.txt), XInput when it is not or when
  * PAD_BACKEND=xinput asks for it. A missing DLL costs the Sony pads, not the
  * start of the exe or the Xbox pads.
+ *
+ * Define PS3RECOMP_PAD_USE_SDL3 (CMake: PS3RECOMP_PAD_SDL3=ON) to build that
+ * same backend against SDL 3 instead (SDL3.dll on Windows). It reads the pads
+ * the same way; what SDL 3 adds is a DualShock 3 read as itself on Windows,
+ * through Sony's sixaxis.sys or DsHidMini's SXS mode, with its pressure-
+ * sensitive buttons (see pad_sdl_start and pad_sdl_read).
  */
 
 #include <time.h>
@@ -45,6 +51,17 @@ static double pad_clock(unsigned long long t0_ms)
  * Backend selection
  * -----------------------------------------------------------------------*/
 
+/* PAD_BACKEND_SDL2 is the SDL backend, whichever SDL it is built against;
+ * PAD_SDL3 says it is SDL 3. */
+#if defined(PS3RECOMP_PAD_USE_SDL3)
+  #define PAD_SDL3 1
+  #ifndef PS3RECOMP_PAD_USE_SDL2
+    #define PS3RECOMP_PAD_USE_SDL2 1
+  #endif
+#else
+  #define PAD_SDL3 0
+#endif
+
 #if defined(PS3RECOMP_PAD_USE_SDL2) && defined(_WIN32)
   #define PAD_BACKEND_SDL2  1
   #define PAD_BACKEND_XINPUT 1   /* both; s_pad_use_sdl picks one at run time */
@@ -71,8 +88,18 @@ static double pad_clock(unsigned long long t0_ms)
   #include <xinput.h>
 #endif
 
-#if PAD_BACKEND_SDL2
+#if PAD_BACKEND_SDL2 && PAD_SDL3
+  /* The backend is written in SDL 2's names. SDL 3 renamed its game
+   * controller API (SDL_GameController -> SDL_Gamepad and so on), and its own
+   * SDL_oldnames.h maps the old names onto the new ones. The few calls whose
+   * meaning changed (device indices, the results of init and of the base
+   * path, the event switches) are written out for SDL 3 where they are used. */
+  #define SDL_ENABLE_OLD_NAMES
+  #include <SDL3/SDL.h>
+  #define PAD_SDL_DLL L"SDL3.dll"
+#elif PAD_BACKEND_SDL2
   #include <SDL2/SDL.h>
+  #define PAD_SDL_DLL L"SDL2.dll"
 #endif
 
 /* Which backend reads the pads: 1 = SDL2, 0 = XInput (both are built only on
@@ -636,10 +663,16 @@ static void pad_sdl_load_mappings(void)
     const char* path = getenv("PAD_MAPPINGS");
     char beside[1024];
     if (!path || !*path) {
+#if PAD_SDL3
+        const char* base = SDL_GetBasePath();   /* SDL 3 keeps it */
+        if (!base) return;
+        snprintf(beside, sizeof beside, "%sgamecontrollerdb.txt", base);
+#else
         char* base = SDL_GetBasePath();
         if (!base) return;
         snprintf(beside, sizeof beside, "%sgamecontrollerdb.txt", base);
         SDL_free(base);
+#endif
         path = beside;
     }
     const int n = SDL_GameControllerAddMappingsFromFile(path);
@@ -696,14 +729,32 @@ static int pad_sdl_start(void)
      * what counts. Xbox and PlayStation pads are the same either way. Set
      * whether or not the subsystem is already up, so it holds for the first
      * controller. SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1 in the environment
-     * still wins over this. */
+     * still wins over this. (SDL 3 has no such hint: its buttons are named
+     * by position, SOUTH/EAST/WEST/NORTH, for every pad.) */
+#ifdef SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#endif
+#if PAD_SDL3
+    /* Extended reports over Bluetooth, which carry the rumble (SDL 3's
+     * default too; the two SDL 2 hints below are this one there). */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+#ifdef _WIN32
+    /* A DualShock 3 read as itself: SDL 3's driver for Sony's sixaxis.sys,
+     * which DsHidMini's SXS mode speaks too, gives the pad's rumble, player
+     * LEDs and pressure-sensitive buttons. SDL 2 has no way to read a DS3 on
+     * Windows but as an XInput or DirectInput pad (DsHidMini's other modes).
+     * SDL_JOYSTICK_HIDAPI_PS3_SIXAXIS_DRIVER=0 in the environment turns it
+     * off. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3_SIXAXIS_DRIVER, "1");
+#endif
+#else
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE
     /* Extended reports over Bluetooth, which carry the rumble. */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
 #endif
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
+#endif
 #endif
 #ifdef _WIN32
     /* No SDL_PumpEvents runs anywhere here: SDL's own joystick thread owns
@@ -721,16 +772,26 @@ static int pad_sdl_start(void)
      * audio backend says the same, as either may start SDL first. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 #endif
+#if PAD_SDL3
+  #define PAD_SDL_INIT_FAILED(f) (!SDL_InitSubSystem(f))   /* true on success */
+#else
+  #define PAD_SDL_INIT_FAILED(f) (SDL_InitSubSystem(f) != 0)
+#endif
     if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0 &&
-        SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+        PAD_SDL_INIT_FAILED(SDL_INIT_GAMECONTROLLER)) {
         printf("[cellPad] SDL_InitSubSystem(GAMECONTROLLER) failed: %s\n", SDL_GetError());
         fflush(stdout);
         return 0;   /* no pad: the keyboard fallback */
     }
     /* State is read by polling; nobody drains SDL's event queue, so stop it
      * from filling with every stick movement. */
+#if PAD_SDL3
+    SDL_SetJoystickEventsEnabled(false);
+    SDL_SetGamepadEventsEnabled(false);
+#else
     SDL_JoystickEventState(SDL_IGNORE);
     SDL_GameControllerEventState(SDL_IGNORE);
+#endif
     pad_sdl_load_mappings();
     if (getenv("PAD_DEADZONE")) {
         const int pct = atoi(getenv("PAD_DEADZONE"));
@@ -778,55 +839,115 @@ static int pad_sdl_kind(SDL_GameController* gc)
 /* A joystick SDL has no controller mapping for is not opened. Say so, once
  * a device, with what identifies it: a report of "my pad does nothing" can
  * then name the pad, and the mode it is in. */
-static void pad_sdl_note_unmapped(int d)
+/* A device in SDL's list as it is now: SDL 2 names one by its index in the
+ * list, SDL 3 by its instance id (it has no device indices). */
+#if PAD_SDL3
+typedef SDL_JoystickID PadSdlDev;
+#define pad_sdl_dev_id(d)       (d)
+#define pad_sdl_dev_is_pad(d)   SDL_IsGamepad(d)
+#define pad_sdl_dev_guid(d)     SDL_GetJoystickGUIDForID(d)
+#define pad_sdl_dev_name(d)     SDL_GetJoystickNameForID(d)
+#define pad_sdl_dev_vendor(d)   SDL_GetJoystickVendorForID(d)
+#define pad_sdl_dev_product(d)  SDL_GetJoystickProductForID(d)
+#define pad_sdl_dev_open(d)     SDL_OpenGamepad(d)
+#define pad_sdl_id_valid(id)    ((id) != 0)
+#define pad_sdl_guid_string(g, s, n) SDL_GUIDToString((g), (s), (n))
+#else
+typedef int PadSdlDev;
+#define pad_sdl_dev_id(d)       SDL_JoystickGetDeviceInstanceID(d)
+#define pad_sdl_dev_is_pad(d)   SDL_IsGameController(d)
+#define pad_sdl_dev_guid(d)     SDL_JoystickGetDeviceGUID(d)
+#define pad_sdl_dev_name(d)     SDL_JoystickNameForIndex(d)
+#define pad_sdl_dev_vendor(d)   SDL_JoystickGetDeviceVendor(d)
+#define pad_sdl_dev_product(d)  SDL_JoystickGetDeviceProduct(d)
+#define pad_sdl_dev_open(d)     SDL_GameControllerOpen(d)
+#define pad_sdl_id_valid(id)    ((id) >= 0)
+#define pad_sdl_guid_string(g, s, n) SDL_JoystickGetGUIDString((g), (s), (n))
+#endif
+
+static void pad_sdl_note_unmapped(PadSdlDev d)
 {
     static SDL_JoystickID noted[16];
     static int count;
-    const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
+    const SDL_JoystickID id = pad_sdl_dev_id(d);
     for (int i = 0; i < count; i++)
         if (noted[i] == id) return;
     if (count == (int)(sizeof noted / sizeof noted[0])) return;
     noted[count++] = id;
     char guid[40];
-    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(d), guid, sizeof guid);
-    const char* name = SDL_JoystickNameForIndex(d);
+    pad_sdl_guid_string(pad_sdl_dev_guid(d), guid, sizeof guid);
+    const char* name = pad_sdl_dev_name(d);
     printf("[cellPad] %s [%04x:%04x, %s]: no controller mapping for it, left out "
            "(its XInput mode, or a gamecontrollerdb.txt entry, makes it a pad)\n",
-           name ? name : "joystick", SDL_JoystickGetDeviceVendor(d), SDL_JoystickGetDeviceProduct(d), guid);
+           name ? name : "joystick", pad_sdl_dev_vendor(d), pad_sdl_dev_product(d), guid);
+    fflush(stdout);
+}
+
+static void pad_sdl_open_one(PadSdlDev d)
+{
+    if (!pad_sdl_dev_is_pad(d)) { pad_sdl_note_unmapped(d); return; }
+    const SDL_JoystickID id = pad_sdl_dev_id(d);
+    if (!pad_sdl_id_valid(id)) return;
+    int slot = -1, open = 0;
+    for (int i = 0; i < PAD_MAX_HOST_PORTS && !open; i++) {
+        SDL_GameController* gc = s_sdl_controllers[i];
+        if (!gc) { if (slot < 0) slot = i; continue; }
+        open = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc)) == id;
+    }
+    if (open || slot < 0) return;
+    const SDL_JoystickGUID guid = pad_sdl_dev_guid(d);
+    int back = 0;
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++)
+        if (!s_sdl_controllers[i] && s_sdl_had[i] && !memcmp(&s_sdl_last_guid[i], &guid, sizeof guid)) {
+            slot = i; back = 1; break;
+        }
+    SDL_GameController* gc = pad_sdl_dev_open(d);
+    if (!gc) return;
+    s_sdl_controllers[slot] = gc;
+    s_sdl_last_guid[slot] = guid;
+    s_sdl_had[slot] = 1;
+    s_host_kind[slot] = pad_sdl_kind(gc);
+    SDL_GameControllerRumble(gc, 0, 0, 0);   /* a new pad starts with its motors off */
+    const char* name = SDL_GameControllerName(gc);
+    printf("[cellPad] port %d: %s [%04x:%04x]%s\n", slot, name ? name : "controller",
+           SDL_GameControllerGetVendor(gc), SDL_GameControllerGetProduct(gc), back ? " (reconnected)" : "");
     fflush(stdout);
 }
 
 static void pad_sdl_open_new(void)
 {
+#if PAD_SDL3
+    int num = 0;
+    SDL_JoystickID* ids = SDL_GetJoysticks(&num);
+    for (int k = 0; ids && k < num; k++) pad_sdl_open_one(ids[k]);
+    SDL_free(ids);
+#else
     const int num = SDL_NumJoysticks();
-    for (int d = 0; d < num; d++) {
-        if (!SDL_IsGameController(d)) { pad_sdl_note_unmapped(d); continue; }
-        const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
-        if (id < 0) continue;
-        int slot = -1, open = 0;
-        for (int i = 0; i < PAD_MAX_HOST_PORTS && !open; i++) {
-            SDL_GameController* gc = s_sdl_controllers[i];
-            if (!gc) { if (slot < 0) slot = i; continue; }
-            open = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc)) == id;
-        }
-        if (open || slot < 0) continue;
-        const SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(d);
-        int back = 0;
-        for (int i = 0; i < PAD_MAX_HOST_PORTS; i++)
-            if (!s_sdl_controllers[i] && s_sdl_had[i] && !memcmp(&s_sdl_last_guid[i], &guid, sizeof guid)) {
-                slot = i; back = 1; break;
-            }
-        SDL_GameController* gc = SDL_GameControllerOpen(d);
-        if (!gc) continue;
-        s_sdl_controllers[slot] = gc;
-        s_sdl_last_guid[slot] = guid;
-        s_sdl_had[slot] = 1;
-        s_host_kind[slot] = pad_sdl_kind(gc);
-        SDL_GameControllerRumble(gc, 0, 0, 0);   /* a new pad starts with its motors off */
-        const char* name = SDL_GameControllerName(gc);
-        printf("[cellPad] port %d: %s [%04x:%04x]%s\n", slot, name ? name : "controller",
-               SDL_GameControllerGetVendor(gc), SDL_GameControllerGetProduct(gc), back ? " (reconnected)" : "");
-        fflush(stdout);
+    for (int d = 0; d < num; d++) pad_sdl_open_one(d);
+#endif
+}
+
+/* A DualShock 3 read by SDL's own PS3 driver (macOS; Windows through
+ * sixaxis.sys or DsHidMini's SXS mode under SDL 3) has pressure-sensitive
+ * buttons, and SDL hands them over as ten more joystick axes after the six of
+ * the sticks and triggers, in the order of its button enum: South (Cross),
+ * East (Circle), West (Square), North (Triangle), L1, R1, Up, Down, Left,
+ * Right. -32768 is released, 32767 pressed all the way. A DS3 that SDL reads
+ * some other way (an XInput or DirectInput mode) has no such axes and keeps
+ * the 0/255 of its digital buttons. */
+#define PAD_SDL_DS3_PRESSURE_AXES 16
+static void pad_sdl_ds3_pressure(SDL_GameController* gc, PadHostState* hs)
+{
+    SDL_Joystick* js = SDL_GameControllerGetJoystick(gc);
+    if (!js || SDL_JoystickNumAxes(js) < PAD_SDL_DS3_PRESSURE_AXES) return;
+    u8* const order[10] = {
+        &hs->press_cross, &hs->press_circle, &hs->press_square, &hs->press_triangle,
+        &hs->press_l1, &hs->press_r1,
+        &hs->press_up, &hs->press_down, &hs->press_left, &hs->press_right,
+    };
+    for (int k = 0; k < 10; k++) {
+        const int v = ((int)SDL_JoystickGetAxis(js, 6 + k) + 32768) / 257;
+        *order[k] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
     }
 }
 
@@ -915,6 +1036,7 @@ static void pad_sdl_read(PadHostState* st)
         hs->press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
         hs->press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
         hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+        if (s_host_kind[i] == CELL_PAD_HOST_PS3) pad_sdl_ds3_pressure(gc, hs);
     }
 }
 
@@ -1276,19 +1398,25 @@ static void pad_merge_hosts(void)
 static void pad_init_backend(void)
 {
 #if PAD_BACKEND_SDL2 && PAD_BACKEND_XINPUT
-    /* SDL2.dll is delay-loaded: load it from the exe's folder (or System32)
-     * here, and the first SDL call binds to it. Without it, XInput. */
+    /* SDL2.dll (SDL3.dll) is delay-loaded: load it from the exe's folder (or
+     * System32) here, and the first SDL call binds to it. Without it, XInput. */
     const char* want = getenv("PAD_BACKEND");
     s_pad_use_sdl = !(want && (want[0] == 'x' || want[0] == 'X'));
     if (s_pad_use_sdl &&
-        !LoadLibraryExW(L"SDL2.dll", NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-        printf("[cellPad] no SDL2.dll beside the exe: XInput pads only\n");
+        !LoadLibraryExW(PAD_SDL_DLL, NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        printf("[cellPad] no %ls beside the exe: XInput pads only\n", PAD_SDL_DLL);
         s_pad_use_sdl = 0;
     }
     if (s_pad_use_sdl) {
+#if PAD_SDL3
+        const int v = SDL_GetVersion();
+        printf("[cellPad] SDL %d.%d.%d: Xbox, DualShock 3/4, DualSense and other pads\n",
+               SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+#else
         SDL_version v;
         SDL_GetVersion(&v);
         printf("[cellPad] SDL %d.%d.%d: Xbox, DualShock 4, DualSense and other pads\n", v.major, v.minor, v.patch);
+#endif
         pad_sdl_init();
     } else {
         if (want && *want) printf("[cellPad] PAD_BACKEND=%s: XInput\n", want);
@@ -1775,9 +1903,19 @@ skip_inject: ;
             { CELL_PAD_BTN_OFFSET_DIGITAL2, 0x08, CELL_PAD_BTN_OFFSET_PRESS_R1 },
             { CELL_PAD_BTN_OFFSET_DIGITAL2, 0x01, CELL_PAD_BTN_OFFSET_PRESS_L2 },
             { CELL_PAD_BTN_OFFSET_DIGITAL2, 0x02, CELL_PAD_BTN_OFFSET_PRESS_R2 } };
-        for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++)
-            if ((data->button[pm[k].word] & pm[k].bit) && data->button[pm[k].off] < 255)
+        /* Only where the host reported no pressure: a DualShock 3 read with
+         * its pressure-sensitive buttons (pad_sdl_ds3_pressure) sets the
+         * digital bit at a light touch and its pressure a little at a time,
+         * as on the console, and keeps that. Every other source gives 0 or
+         * 255 there. L2/R2 carry the analog trigger of any pad and keep
+         * reading full once their digital bit is set, as before. */
+        for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++) {
+            const int trig = pm[k].off == CELL_PAD_BTN_OFFSET_PRESS_L2 ||
+                             pm[k].off == CELL_PAD_BTN_OFFSET_PRESS_R2;
+            const u16 v = data->button[pm[k].off];
+            if ((data->button[pm[k].word] & pm[k].bit) && (trig ? v < 255 : v == 0))
                 data->button[pm[k].off] = 255;
+        }
     }
 
     /* Sensor data (only meaningful if SENSOR_ON) */

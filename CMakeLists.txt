@@ -251,6 +251,33 @@ endif()
 # the pads XInput never sees (DualShock 4, DualSense, Switch Pro, ...); audio
 # stays on WASAPI.
 option(PS3RECOMP_PAD_SDL2 "Windows: read controllers through SDL2 instead of XInput" OFF)
+# PS3RECOMP_PAD_SDL3 (Windows): the same pad backend built against SDL3
+# (SDL3.dll, delay-loaded the same way) instead of SDL2; it wins over
+# PS3RECOMP_PAD_SDL2. What SDL3 adds for a PS3 title is a DualShock 3 read as
+# itself -- through Sony's sixaxis.sys or DsHidMini's SXS mode, with rumble and
+# the pressure-sensitive buttons -- where SDL2 sees one only as an XInput or
+# DirectInput pad. Off Windows the toolkit stays on SDL2, which cellAudio
+# needs there as well. Point SDL3_DIR at an SDL3 package (the official
+# SDL3-devel-<v>-VC.zip has one in cmake/).
+option(PS3RECOMP_PAD_SDL3 "Windows: read controllers through SDL3 instead of XInput" OFF)
+if(WIN32 AND PS3RECOMP_PAD_SDL3)
+    find_package(SDL3 CONFIG QUIET)
+    if(TARGET SDL3::SDL3)
+        target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_PAD_USE_SDL3)
+        target_link_libraries(ps3recomp_runtime PRIVATE SDL3::SDL3)
+        if(MSVC)
+            # cellPad.c loads SDL3.dll itself at cellPadInit; without it, XInput.
+            target_link_options(ps3recomp_runtime INTERFACE "/DELAYLOAD:SDL3.dll")
+            target_link_libraries(ps3recomp_runtime INTERFACE delayimp)
+        endif()
+        message(STATUS "  SDL3:         ${SDL3_VERSION} (input backend; XInput when SDL3.dll is missing)")
+        set(PS3RECOMP_PAD_SDL2 OFF)
+    else()
+        message(FATAL_ERROR
+            "PS3RECOMP_PAD_SDL3 is on but SDL3 was not found. Pass "
+            "-DSDL3_DIR=<SDL3-devel-VC>/cmake, or -DPS3RECOMP_PAD_SDL3=OFF.")
+    endif()
+endif()
 if(WIN32 AND PS3RECOMP_PAD_SDL2)
     target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_PAD_USE_SDL2)
 endif()

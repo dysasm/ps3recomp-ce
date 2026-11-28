@@ -10,7 +10,7 @@
  */
 #include "../cellPad.c"
 #include <assert.h>
-#include <sys/mman.h>
+#include "pad_test_host.h"
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 int g_resv_store_active;
