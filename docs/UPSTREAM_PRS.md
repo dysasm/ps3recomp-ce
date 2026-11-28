@@ -6,6 +6,16 @@ My own open pull requests there (#855-#869) are already in this trunk, as the co
 
 The notes marked "trial" come from a first, all-at-once integration that I withdrew so each pull request could be reviewed on its own; they say how the merge went, not whether the change is right.
 
+## Merged
+
+| PR | Author | Title | Why |
+|---|---|---|---|
+| [#850](https://github.com/sp00nznet/ps3recomp/pull/850) | n0madic | `rsx_present_thread.h`: define `rsx_present_thread_now` on Windows too | fixes Windows Vulkan builds that call `rsx_present_thread_now`, with a standalone monotonicity test |
+| [#854](https://github.com/sp00nznet/ps3recomp/pull/854) | erikomis | `ppu_lifter`: `mfspr` 268/269 read the time base | fixes `mfspr` TBL/TBU reads returning stale GPR values instead of `ppu_timebase_now()` |
+| [#874](https://github.com/sp00nznet/ps3recomp/pull/874) | petralithic | tools: the SPU image tools start under `python -I` | inserts the tools directory on `sys.path` before importing `spu_elf` under isolated mode |
+| [#880](https://github.com/sp00nznet/ps3recomp/pull/880) | xuxinsss | Template: honor the Vulkan option on Windows | guards the D3D12 template declarations behind `!defined(PS3RECOMP_RSX_VULKAN)` |
+| [#882](https://github.com/sp00nznet/ps3recomp/pull/882) | xuxinsss | tests: publish PM hop completion before waking the next worker | fixes a counter race in `bench_spurs_pm_hop.c` and prints full diagnostics on failure |
+
 ## Rejected
 
 | PR | Author | Title | Why |
@@ -65,20 +75,15 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 | [#845](https://github.com/sp00nznet/ps3recomp/pull/845) | MatRanc | ppu_hle: a PRX export sees its stack arguments past the eighth (#664) | trial: merged cleanly |
 | [#846](https://github.com/sp00nznet/ps3recomp/pull/846) | MatRanc | spurs_policy: wklCurrentAddr is the policy module's EA (#664) | trial: merged cleanly |
 | [#848](https://github.com/sp00nznet/ps3recomp/pull/848) | pclapida | spurs: pass a task's taskset and id to its dispatch, not through globals | needs a port: draft |
-| [#850](https://github.com/sp00nznet/ps3recomp/pull/850) | n0madic | rsx_present_thread.h: define rsx_present_thread_now on Windows too | trial: conflict resolved: CMake test blocks next to the audio ring's |
 | [#852](https://github.com/sp00nznet/ps3recomp/pull/852) | Simon3Sarkis | ppu_lifter: fres and frsqrte return the console's table estimates (#823) | trial: merged cleanly |
-| [#854](https://github.com/sp00nznet/ps3recomp/pull/854) | erikomis | ppu_lifter: mfspr 268/269 read the time base | trial: merged cleanly |
 | [#859](https://github.com/sp00nznet/ps3recomp/pull/859) | erikomis | spu: serve sys_spu_thread_receive_event for lifted threads; group_terminate stops them | trial: merged cleanly |
 | [#870](https://github.com/sp00nznet/ps3recomp/pull/870) | pclapida | cellGcm: let a title keep the walker on a park that an SPU job will fill | needs a port: draft |
 | [#871](https://github.com/sp00nznet/ps3recomp/pull/871) | petralithic | lv2: SPU group join answers EFAULT for NULL outputs and reaps finished host threads | trial: merged cleanly |
 | [#873](https://github.com/sp00nznet/ps3recomp/pull/873) | petralithic | cellSaveData: implement cellSaveDataListAutoSave | trial: conflict resolved: next to the trunk's EnableOverlay |
-| [#874](https://github.com/sp00nznet/ps3recomp/pull/874) | petralithic | tools: the SPU image tools start under python -I | trial: merged cleanly |
 | [#877](https://github.com/sp00nznet/ps3recomp/pull/877) | petralithic | Apple silicon: a clock read without a hardware divide, and a NEON reservation-lost poll | trial: merged cleanly |
 | [#878](https://github.com/sp00nznet/ps3recomp/pull/878) | xuxinsss | D3D12: honor guest sampler LOD bounds | trial: merged cleanly |
 | [#879](https://github.com/sp00nznet/ps3recomp/pull/879) | xuxinsss | D3D12: decode complete fragment programs beyond 4 KiB | trial: conflict resolved: the trunk's cube-map aware `rsx_fp_decompile_ex` gets the full size; its test (`test_d3d12_long_fp`) needs `RSX_FP_HLSL_BUFFER_SIZE` in a header and `rsx_fp_texture_units`, which this tree's fragment decompiler does not have |
-| [#880](https://github.com/sp00nznet/ps3recomp/pull/880) | xuxinsss | Template: honor the Vulkan option on Windows | trial: merged cleanly |
 | [#881](https://github.com/sp00nznet/ps3recomp/pull/881) | xuxinsss | cellSaveData: preserve missing AutoLoad2 errors and retain legacy AutoLoad compatibility | trial: merged cleanly; `test_savedata_autoload_missing` failed after the trial merge |
-| [#882](https://github.com/sp00nznet/ps3recomp/pull/882) | xuxinsss | tests: publish PM hop completion before waking the next worker | trial: merged cleanly |
 | [#883](https://github.com/sp00nznet/ps3recomp/pull/883) | xuxinsss | SPURS: route user events by their captured instance owner | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
 | [#884](https://github.com/sp00nznet/ps3recomp/pull/884) | xuxinsss | SPURS: keep event bindings tied to the attached queue incarnation | needs a port: stacked on #883 |
 | [#885](https://github.com/sp00nznet/ps3recomp/pull/885) | xuxinsss | Vulkan: honor guest point size and selected sprite coordinates | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
