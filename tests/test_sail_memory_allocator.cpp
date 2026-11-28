@@ -12,7 +12,8 @@ uint8_t* vm_base;
 uint32_t ppu_vm_size=0x10000;
 uint32_t g_ww_lo=0,g_ww_hi=0;
 int g_resv_store_active=0;
-/* the fork's runtime: no profiler, no frames drawn, no syscall in flight */
+/* the fork's runtime: no profiler, no frames drawn, no syscall in flight, no SPU reservation */
+int g_spu_coh_armed;
 uint32_t g_rsx_engine_frame;
 uint32_t g_sc_inflight[64];
 int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name)
@@ -47,6 +48,21 @@ extern "C" void ppu_dump_guest_stack(ppu_context*,const char*) {}
 extern "C" void ppu_dump_bctrl_ring(uint32_t,const char*) {}
 extern "C" void ppu_guest_callstack(const char*) {}
 uint32_t g_ydkj_real_spurs_ea=0,g_ydkj_real_taskset_ea=0;
+/* cellSail.c's host movie decoder (sail_movie.h) and millisecond clock: this
+ * test checks allocator layout and opens no stream. */
+struct sail_movie;
+extern "C" {
+sail_movie* sail_movie_open(const char*) { return nullptr; }
+sail_movie* sail_movie_open_sized(const char*,int,int) { return nullptr; }
+void sail_movie_close(sail_movie*) {}
+int sail_movie_width(const sail_movie*) { return 0; }
+int sail_movie_height(const sail_movie*) { return 0; }
+void sail_movie_fps(const sail_movie*,unsigned* n,unsigned* d) { if (n) *n=0; if (d) *d=1; }
+long long sail_movie_duration_us(const sail_movie*) { return 0; }
+int sail_movie_video_at(sail_movie*,long long,const unsigned char** p) { if (p) *p=nullptr; return 0; }
+const float* sail_movie_audio(const sail_movie*,unsigned* f) { if (f) *f=0; return nullptr; }
+unsigned long long ps3_ms_now(void) { return 0; }
+}
 
 static_assert(sizeof(CellSailMemAllocatorFuncs)==8, "guest callback pair");
 static_assert(sizeof(CellSailMemAllocator)==12, "guest allocator record");

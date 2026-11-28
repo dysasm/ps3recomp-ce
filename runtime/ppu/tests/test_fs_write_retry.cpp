@@ -31,6 +31,8 @@ void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellS
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)
 { (void)kind; (void)fd; (void)off; (void)size; (void)got; (void)t_start; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 }
 /* ps3_dev_flash_path (runtime/platform), which host_path calls for /dev_flash. */
 #include "../../platform/ps3_dev_flash.c"
