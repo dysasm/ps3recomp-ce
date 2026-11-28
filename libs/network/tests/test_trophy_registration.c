@@ -21,13 +21,24 @@ void spu_lockline_unlock(void) {}
 void cellMsgDialog_tick(void) {}
 void np_psnr_pump(void) {}
 void ps3_np_eula_tick(void) {}
-static unsigned calls;
+static unsigned calls, saw_complete;
+static u64 last_status;
 static void callback(u32 opd, u64 context, u64 status, u64 completed, u64 total,
                      u64 arg, u64 a, u64 b, u64 c)
 {
     assert(opd == 0x300 && context == 1 && arg == 0xCAFE);
-    assert(!completed && !total && !a && !b && !c);
-    assert(status == (calls ? 8 : 3)); calls++;
+    assert(!a && !b && !c);
+    if (!calls) {
+        assert(status == 3 && !completed && !total);
+    } else {
+        /* VSH processing sequence: SETUP (5), PROGRESS (6), FINALIZE (7),
+         * then PROCESSING_COMPLETE (8). */
+        assert(status >= 5 && status <= 8 && status >= last_status);
+        assert(completed <= total);
+        if (status == 8) { assert(!completed && !total); saw_complete++; }
+    }
+    last_status = status;
+    calls++;
 }
 int main(void)
 {
@@ -49,8 +60,10 @@ int main(void)
     /* Registration installed the set: nothing more to install. */
     assert(sceNpTrophyGetRequiredDiskSpace(1, 1, (void*)0x208, 0) == CELL_OK);
     assert(vm_read64(0x208) == 0);
-    cellSysutilCheckCallback(); assert(calls == 2);
-    cellSysutilCheckCallback(); assert(calls == 2);
+    cellSysutilCheckCallback();
+    assert(saw_complete == 1 && last_status == 8 && calls > 2);
+    const unsigned after = calls;
+    cellSysutilCheckCallback(); assert(calls == after);
     assert(sceNpTrophyTerm() == CELL_OK);
     char file[256]; snprintf(file, sizeof(file), "%s/NPWR00000.json", root);
     assert(unlink(file) == 0); assert(rmdir(root) == 0); free(vm_base);

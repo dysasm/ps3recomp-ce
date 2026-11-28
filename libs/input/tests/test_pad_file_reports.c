@@ -23,6 +23,13 @@ void spu_coh_notify_write(uint32_t a){(void)a;}
 void spu_lockline_lock(void){}
 void spu_lockline_unlock(void){}
 u32 cellGcm_flip_request_count(void){return 0;}
+#ifdef __APPLE__
+/* cellPad.c's weak references to rsx_metal_backend.m: ld64 rejects an
+ * undefined weak symbol without dynamic_lookup, so the standalone fixture
+ * defines them (no Metal window here). */
+int rsx_metal_backend_key_down(unsigned keycode){(void)keycode;return 0;}
+int rsx_metal_backend_window_focused(void){return 0;}
+#endif
 
 static int device,attached;
 static u16 device_buttons;
@@ -124,13 +131,13 @@ int main(int argc,char** argv)
         s_max_connect=7;
         s_pad_initialized=0;assert(cellPadGetData(0,guest)==(s32)CELL_PAD_ERROR_NOT_OPENED);
         s_pad_initialized=1;assert(file_size(path)>0);
-        assert(read_pad(1)==0 && file_size(path)>0); /* disconnected nonzero port */
+        assert(cellPadGetData(1,guest)==(s32)CELL_PAD_ERROR_NO_DEVICE && file_size(path)>0); /* disconnected nonzero port */
         assert(cellPadClearBuf(0)==CELL_OK);
         assert(cellPadClearBuf(7)==(s32)CELL_PAD_ERROR_NO_DEVICE);
         assert(cellPadClearBuf(CELL_MAX_PADS)==(s32)CELL_PAD_ERROR_INVALID_PARAMETER);
         assert(read_pad(0)==0 && !file_size(path));
         assert(cellPadClearBuf(0)==CELL_OK);
-        for(unsigned n=0;n<100;n++)assert(read_pad(1)==0);
+        for(unsigned n=0;n<100;n++)assert(cellPadGetData(1,guest)==(s32)CELL_PAD_ERROR_NO_DEVICE);
         held_reports(2,CELL_PAD_CTRL_CROSS,0);
     }else if(!strcmp(mode,"physical")){
         s_sdl_controllers[0]=(SDL_GameController*)&device;attached=1;
