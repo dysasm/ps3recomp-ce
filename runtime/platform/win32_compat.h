@@ -194,6 +194,9 @@ typedef struct {
 #define TIMERR_NOERROR         0u
 
 #define CREATE_SUSPENDED       0x00000004u
+/* Windows: the stack size is a reservation, not a commit. POSIX threads get
+ * the size as given, so the flag is accepted and has no further effect. */
+#define STACK_SIZE_PARAM_IS_A_RESERVATION 0x00010000u
 #define CREATE_EVENT_MANUAL_RESET 0x00000001u
 #define CREATE_EVENT_INITIAL_SET  0x00000002u
 #define CONDITION_VARIABLE_LOCKMODE_SHARED 0x1u
