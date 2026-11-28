@@ -238,7 +238,8 @@ void cellPad_set_host_input(cellPad_host_input_fn fn, void* user);
 void cellPad_set_merge_host_pads(int on);
 
 /* Which backend reads the host's pads. XInput tells no pad family apart (all
- * read as CELL_PAD_HOST_XBOX); SDL2 does. */
+ * read as CELL_PAD_HOST_XBOX); SDL does. CELL_PAD_BACKEND_SDL2 is the SDL
+ * backend whether it is built against SDL 2 or SDL 3 (PS3RECOMP_PAD_USE_SDL3). */
 #define CELL_PAD_BACKEND_XINPUT 1
 #define CELL_PAD_BACKEND_SDL2   2
 int cellPad_host_backend(void);

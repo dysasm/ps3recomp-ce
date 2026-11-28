@@ -17,12 +17,13 @@
  * on a pad (they take precedence over libSDL2's), over a fake device list
  * that behaves like Homebrew's SDL2 (sdl2-compat on SDL3): a device index
  * resolves through a list refreshed only by SDL_NumJoysticks, so code that
- * never calls it keeps seeing the switched-off controller.
+ * never calls it keeps seeing the switched-off controller. Under SDL 3
+ * (-DPS3RECOMP_PAD_USE_SDL3) there are no device indices: SDL_GetJoysticks
+ * lists the instance ids, and the backend opens a pad by its id.
  */
 #include "../cellPad.c"
 #include <assert.h>
-#include <unistd.h>
-#include <sys/mman.h>
+#include "pad_test_host.h"
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 int g_resv_store_active;
@@ -62,6 +63,34 @@ static FakePad* fake_by_id(int id)
     return NULL;
 }
 
+static SDL_GameController* fake_open(FakePad* p)
+{
+    if (!p || !p->present) return NULL;
+    p->opens++; p->closed = 0;
+    return (SDL_GameController*)p;
+}
+static SDL_JoystickGUID fake_guid(FakePad* p)
+{
+    SDL_JoystickGUID g; memset(&g, 0, sizeof g);
+    if (p) g.data[0] = (Uint8)p->guid;
+    return g;
+}
+#if PAD_SDL3
+/* SDL 3: the list is of instance ids, allocated for the caller to SDL_free. */
+SDL_JoystickID* SDL_GetJoysticks(int* count)
+{
+    SDL_JoystickID* ids = (SDL_JoystickID*)SDL_malloc(sizeof(SDL_JoystickID) * (s_nfp + 1));
+    int n = 0;
+    for (int i = 0; i < s_nfp; i++) if (s_fp[i].present) ids[n++] = (SDL_JoystickID)s_fp[i].id;
+    ids[n] = 0;
+    if (count) *count = n;
+    return ids;
+}
+bool SDL_IsGamepad(SDL_JoystickID id) { FakePad* p = fake_by_id((int)id); return p && p->present; }
+SDL_GUID SDL_GetJoystickGUIDForID(SDL_JoystickID id) { return fake_guid(fake_by_id((int)id)); }
+const char* SDL_GetJoystickNameForID(SDL_JoystickID id) { (void)id; return "Fake DualSense"; }
+SDL_Gamepad* SDL_OpenGamepad(SDL_JoystickID id) { return fake_open(fake_by_id((int)id)); }
+#else
 int SDL_NumJoysticks(void)
 {
     s_ncached = 0;
@@ -71,54 +100,40 @@ int SDL_NumJoysticks(void)
 static FakePad* fake_at(int idx) { return idx >= 0 && idx < s_ncached ? fake_by_id(s_cached[idx]) : NULL; }
 SDL_bool SDL_IsGameController(int idx) { FakePad* p = fake_at(idx); return p && p->present ? SDL_TRUE : SDL_FALSE; }
 SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int idx) { FakePad* p = fake_at(idx); return p ? p->id : -1; }
-SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int idx)
-{
-    SDL_JoystickGUID g; memset(&g, 0, sizeof g);
-    FakePad* p = fake_at(idx);
-    if (p) g.data[0] = (Uint8)p->guid;
-    return g;
-}
+SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int idx) { return fake_guid(fake_at(idx)); }
 const char* SDL_JoystickNameForIndex(int idx) { (void)idx; return "Fake DualSense"; }
-SDL_GameController* SDL_GameControllerOpen(int idx)
-{
-    FakePad* p = fake_at(idx);
-    if (!p || !p->present) return NULL;
-    p->opens++; p->closed = 0;
-    return (SDL_GameController*)p;
-}
+SDL_GameController* SDL_GameControllerOpen(int idx) { return fake_open(fake_at(idx)); }
+#endif
 void SDL_GameControllerClose(SDL_GameController* gc) { ((FakePad*)gc)->closed = 1; }
 SDL_bool SDL_GameControllerGetAttached(SDL_GameController* gc) { return ((FakePad*)gc)->present ? SDL_TRUE : SDL_FALSE; }
 SDL_Joystick* SDL_GameControllerGetJoystick(SDL_GameController* gc) { return (SDL_Joystick*)gc; }
-SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick* js) { return js ? ((FakePad*)js)->id : -1; }
+SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick* js) { return js ? (SDL_JoystickID)((FakePad*)js)->id : (SDL_JoystickID)-1; }
 #if SDL_VERSION_ATLEAST(2, 0, 14)
 SDL_GameControllerType SDL_GameControllerGetType(SDL_GameController* gc) { (void)gc; return SDL_CONTROLLER_TYPE_PS5; }
 #elif SDL_VERSION_ATLEAST(2, 0, 12)
 SDL_GameControllerType SDL_GameControllerGetType(SDL_GameController* gc) { (void)gc; return SDL_CONTROLLER_TYPE_PS4; }
 #endif
 const char* SDL_GameControllerName(SDL_GameController* gc) { (void)gc; return "Fake DualSense"; }
-SDL_bool SDL_GameControllerHasRumble(SDL_GameController* gc) { (void)gc; return SDL_TRUE; }
-int SDL_GameControllerRumble(SDL_GameController* gc, Uint16 lo, Uint16 hi, Uint32 ms)
+Uint16 SDL_GameControllerGetVendor(SDL_GameController* gc) { (void)gc; return 0x054c; }
+Uint16 SDL_GameControllerGetProduct(SDL_GameController* gc) { (void)gc; return 0x0ce6; }
+PADT_RUMBLE_RET SDL_GameControllerRumble(SDL_GameController* gc, Uint16 lo, Uint16 hi, Uint32 ms)
 {
     (void)ms;
     FakePad* p = (FakePad*)gc;
     assert(!p->closed);
     p->rumble_lo = lo; p->rumble_hi = hi; p->rumble_calls++;
-    return 0;
+    return PADT_RUMBLE_OK;
 }
-Uint8 SDL_GameControllerGetButton(SDL_GameController* gc, SDL_GameControllerButton b)
+PADT_BUTTON_RET SDL_GameControllerGetButton(SDL_GameController* gc, SDL_GameControllerButton b)
 {
-    return (Uint8)((((FakePad*)gc)->buttons >> b) & 1u);
+    return (PADT_BUTTON_RET)((((FakePad*)gc)->buttons >> b) & 1u);
 }
 Sint16 SDL_GameControllerGetAxis(SDL_GameController* gc, SDL_GameControllerAxis a) { (void)gc; (void)a; return 0; }
 void SDL_GameControllerUpdate(void) {}
 Uint32 SDL_WasInit(Uint32 flags) { (void)flags; return flags; }
-int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
+PADT_INIT_RET SDL_InitSubSystem(Uint32 flags) { (void)flags; return PADT_INIT_OK; }
 const char* SDL_GetError(void) { return "fake"; }
-int SDL_JoystickEventState(int state) { return state; }
-int SDL_GameControllerEventState(int state) { return state; }
-/* No pad thread: the guest's polls sweep (pad_poll_sdl2's fallback). */
-SDL_Thread* SDL_CreateThread(SDL_ThreadFunction fn, const char* name, void* data)
-{ (void)fn; (void)name; (void)data; return NULL; }
+/* No pad thread (pad_test_host.h): the guest's polls sweep (pad_poll_sdl2's fallback). */
 
 /* ---- helpers ---------------------------------------------------------------- */
 static void poll_once(void)

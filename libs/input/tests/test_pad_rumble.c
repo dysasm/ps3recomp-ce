@@ -4,13 +4,16 @@
  *   clang -std=gnu17 -I include $(sdl2-config --cflags) -I "$(sdl2-config --prefix)/include" \
  *         libs/input/tests/test_pad_rumble.c $(sdl2-config --libs) -o /tmp/test_pad_rumble && /tmp/test_pad_rumble
  *
+ * SDL 3: add -DPS3RECOMP_PAD_USE_SDL3 and build against SDL3 instead. Windows
+ * (clang-cl, SDL2.dll / SDL3.dll copied beside the exe): see pad_test_host.h.
+ *
  * No controller is opened. The test defines the SDL game-controller calls the
  * SDL backend makes (they take precedence over libSDL2's), hands port 0 a fake
  * controller, and records what reaches SDL_GameControllerRumble.
  */
 #include "../cellPad.c"
 #include <assert.h>
-#include <sys/mman.h>
+#include "pad_test_host.h"
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 int g_resv_store_active;
@@ -29,16 +32,20 @@ static int s_fake_gc, s_gone_gc;
 static int s_calls;
 static Uint16 s_lo, s_hi;
 static Uint32 s_ms;
-int SDL_GameControllerRumble(SDL_GameController* gc, Uint16 lo, Uint16 hi, Uint32 ms)
+PADT_RUMBLE_RET SDL_GameControllerRumble(SDL_GameController* gc, Uint16 lo, Uint16 hi, Uint32 ms)
 {
     assert(gc == (SDL_GameController*)&s_fake_gc);
     s_calls++; s_lo = lo; s_hi = hi; s_ms = ms;
-    return 0;
+    return PADT_RUMBLE_OK;
 }
 void SDL_GameControllerUpdate(void) {}
+#if PAD_SDL3
+SDL_JoystickID* SDL_GetJoysticks(int* count) { if (count) *count = 0; return NULL; }
+#else
 SDL_bool SDL_IsGameController(int i) { (void)i; return SDL_FALSE; }
+#endif
 SDL_bool SDL_GameControllerGetAttached(SDL_GameController* gc) { return gc == (SDL_GameController*)&s_fake_gc; }
-Uint8 SDL_GameControllerGetButton(SDL_GameController* gc, SDL_GameControllerButton b) { (void)gc; (void)b; return 0; }
+PADT_BUTTON_RET SDL_GameControllerGetButton(SDL_GameController* gc, SDL_GameControllerButton b) { (void)gc; (void)b; return 0; }
 Sint16 SDL_GameControllerGetAxis(SDL_GameController* gc, SDL_GameControllerAxis a) { (void)gc; (void)a; return 0; }
 void SDL_GameControllerClose(SDL_GameController* gc) { (void)gc; }
 
@@ -65,6 +72,7 @@ static void test_set_act_direct(void)
     vm_base = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(vm_base != MAP_FAILED);
     s_pad_initialized = 1;
+    PADT_USE_SDL();
 
     /* No controller on port 0: the state is kept, nothing is sent. */
     set_act(0, 1, 200, CELL_OK);
@@ -102,7 +110,7 @@ static void test_set_act_direct(void)
     assert(s_sdl_controllers[0] == NULL && s_rumble[0].lo == 0 && s_rumble[0].sent_ms == 0);
 
     /* Ports past the host's, bad arguments, a closed library. */
-    set_act(5, 1, 1, CELL_OK);
+    set_act(5, 1, 1, (s32)CELL_PAD_ERROR_NO_DEVICE);   /* no host pad can be there */
     set_act(CELL_PAD_MAX_PORT_NUM, 1, 1, (s32)CELL_PAD_ERROR_INVALID_PARAMETER);
     assert(cellPadSetActDirect(0, NULL) == (s32)CELL_PAD_ERROR_INVALID_PARAMETER);
     s_pad_initialized = 0;

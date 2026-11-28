@@ -48,6 +48,11 @@ CI builds with the compilers on GitHub's `windows-latest`, `ubuntu-latest` and `
 - Optional: SDL2 (`vcpkg install sdl2:x64-windows`) with `-DPS3RECOMP_PAD_SDL2=ON`
   reads controllers through SDL2 instead of XInput (DualShock 4, DualSense,
   Switch Pro and other non-Xbox pads, wired or Bluetooth)
+- Optional: SDL3 (the official `SDL3-devel-<v>-VC.zip`, `-DSDL3_DIR=<it>/cmake`) with
+  `-DPS3RECOMP_PAD_SDL3=ON`: the same pad backend built against SDL3 (`SDL3.dll`,
+  delay-loaded), which also reads a DualShock 3 through Sony's sixaxis.sys or
+  DsHidMini's SXS mode, pressure-sensitive buttons included. Run its tests with
+  `python tools/test_pad_win.py --sdl 3 --sdl-root <SDL3-devel-VC dir>`
 
 **Linux:**
 - GCC or Clang

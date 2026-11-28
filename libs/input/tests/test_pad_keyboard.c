@@ -16,8 +16,7 @@
  */
 #include "../cellPad.c"
 #include <assert.h>
-#include <unistd.h>
-#include <sys/mman.h>
+#include "pad_test_host.h"
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 int g_resv_store_active;
@@ -31,20 +30,19 @@ void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 
 /* ---- the fake SDL: no controller, a keyboard the test drives ----------------- */
-static Uint8 s_keys[SDL_NUM_SCANCODES];
+static PADT_KEYSTATE s_keys[PADT_NUM_SCANCODES];
 static int   s_focus;
 
+#if PAD_SDL3
+SDL_JoystickID* SDL_GetJoysticks(int* count) { if (count) *count = 0; return NULL; }
+#else
 int SDL_NumJoysticks(void) { return 0; }
-int SDL_PeepEvents(SDL_Event* ev, int n, SDL_eventaction action, Uint32 lo, Uint32 hi)
-{
-    (void)ev; (void)n; (void)action; (void)lo; (void)hi;
-    return 0;
-}
+#endif
 Uint32 SDL_WasInit(Uint32 flags) { (void)flags; return flags; }
-int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
+PADT_INIT_RET SDL_InitSubSystem(Uint32 flags) { (void)flags; return PADT_INIT_OK; }
 const char* SDL_GetError(void) { return "fake"; }
 void SDL_GameControllerUpdate(void) {}
-const Uint8* SDL_GetKeyboardState(int* numkeys) { if (numkeys) *numkeys = SDL_NUM_SCANCODES; return s_keys; }
+const PADT_KEYSTATE* SDL_GetKeyboardState(int* numkeys) { if (numkeys) *numkeys = PADT_NUM_SCANCODES; return s_keys; }
 SDL_Window* SDL_GetKeyboardFocus(void) { return s_focus ? (SDL_Window*)&s_keys : NULL; }
 
 /* ---- helpers ---------------------------------------------------------------- */
@@ -85,6 +83,11 @@ static void keys(int a, int b, int c)
 
 int main(void)
 {
+#ifdef _WIN32
+    /* Windows reads the keyboard with GetAsyncKeyState, not through SDL. */
+    printf("test_pad_keyboard: skipped (Windows keyboard source)\n");
+    return 0;
+#endif
     vm_base = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(vm_base != MAP_FAILED);
     assert(cellPadInit(4) == CELL_OK);
