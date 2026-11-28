@@ -27,6 +27,8 @@ void ps3_vfs_ps3game_fallback(char* path, size_t cap) { (void)path; (void)cap; }
 void ydkj_host_bt(const char* tag) { (void)tag; }
 /* the fork's runtime: no page is watched, read timing off */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellSysutil's */
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)

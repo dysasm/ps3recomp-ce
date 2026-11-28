@@ -28,6 +28,11 @@ VS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
 
 
 def main():
+    # Run without arguments (the CI loop over tools/test_*.py), there is no SDL
+    # to build against: skip. A pad test run passes --sdl and --sdl-root.
+    if len(sys.argv) == 1:
+        print("SKIP: needs --sdl {2,3} --sdl-root <SDL devel folder>")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sdl", choices=("2", "3"), required=True)
     ap.add_argument("--sdl-root", required=True, help="unpacked SDL<n>-devel-<v>-VC folder")

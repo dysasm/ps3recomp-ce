@@ -29,6 +29,8 @@ void ps3_vfs_ps3game_fallback(char* path, size_t cap) { (void)path; (void)cap; }
 void ydkj_host_bt(const char* tag) { (void)tag; }
 /* the fork's runtime: no page is watched, read timing off */
 void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+/* fs_bad_read_buf's caller dump (ppu_loader.cpp): no guest stack here */
+extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag) { (void)ctx; (void)tag; }
 void (*g_ps3_fs_host_path)(char* out, size_t cap, const char* guest);   /* cellSysutil's */
 double fs_read_time_start(void) { return 0.0; }
 void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uint64_t got, double t_start)
@@ -77,7 +79,7 @@ static int make_sparse(const char* path)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    static uint8_t mem[1 << 16];
+    static uint8_t mem[1 << 17];   /* the read buffer is above the unmapped first 64 KB */
     vm_base = mem; ppu_vm_size = sizeof mem;
 
     const char* dir = argc > 1 ? argv[1] : NULL;
@@ -114,9 +116,9 @@ int main(int argc, char** argv)
         CHECK(rd64(0x508) == MARK_OFF, "cellFsLseek(SET) position 0x%llX (want 0x%llX)",
               (unsigned long long)rd64(0x508), (unsigned long long)MARK_OFF);
 
-        memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x600; ctx.gpr[5] = 4; ctx.gpr[6] = 0x510;
+        memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0x10600; ctx.gpr[5] = 4; ctx.gpr[6] = 0x510;
         cellFsRead(&ctx);
-        CHECK(rd64(0x510) == 4 && memcmp(mem + 0x600, "MARK", 4) == 0, "cellFsRead after the seek reads the marker");
+        CHECK(rd64(0x510) == 4 && memcmp(mem + 0x10600, "MARK", 4) == 0, "cellFsRead after the seek reads the marker");
 
         memset(&ctx, 0, sizeof ctx); ctx.gpr[3] = fd; ctx.gpr[4] = 0; ctx.gpr[5] = 2 /* END */; ctx.gpr[6] = 0x518;
         cellFsLseek(&ctx);
