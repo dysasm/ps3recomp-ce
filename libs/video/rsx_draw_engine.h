@@ -502,6 +502,16 @@ const rsx_texture_standin_ctx* rsx_draw_engine_standin_ctx(void);
  * cached texture is asked again at its next use. Any thread. */
 void rsx_draw_engine_texture_standins_changed(void);
 
+/* A port's post-processor for decompiled fragment program HLSL. Called at
+ * pipeline creation (after rsx_fp_decompile_buffered_ex, when no file in
+ * RSX_FP_OVERRIDE_DIR replaced the shader) with the program's structural ID,
+ * guest microcode bytes, and the mutable HLSL buffer (capacity `cap` bytes).
+ * Return nonzero if `hlsl` was modified; return 0 to keep it unchanged. */
+typedef int (*rsx_fp_postprocess_fn)(void* user, u64 fp_struct_id,
+                                     const u8* fp_uc, u32 fp_size,
+                                     char* hlsl, size_t cap);
+void rsx_draw_engine_set_fp_postprocess(rsx_fp_postprocess_fn fn, void* user);
+
 /* A backend's occlusion-query result: the samples that passed for the query
  * that GET_REPORT named report_index. Forwarded to the GCM report table. */
 void rsx_draw_engine_query_result(u32 report_index, u64 count);
