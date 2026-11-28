@@ -23,13 +23,6 @@ void spu_coh_notify_write(uint32_t a){(void)a;}
 void spu_lockline_lock(void){}
 void spu_lockline_unlock(void){}
 u32 cellGcm_flip_request_count(void){return 0;}
-#ifdef __APPLE__
-/* cellPad.c's weak references to rsx_metal_backend.m: ld64 rejects an
- * undefined weak symbol without dynamic_lookup, so the standalone fixture
- * defines them (no Metal window here). */
-int rsx_metal_backend_key_down(unsigned keycode){(void)keycode;return 0;}
-int rsx_metal_backend_window_focused(void){return 0;}
-#endif
 
 static int device,attached;
 static u16 device_buttons;
