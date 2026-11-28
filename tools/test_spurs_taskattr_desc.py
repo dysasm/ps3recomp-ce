@@ -33,6 +33,16 @@ FIXTURE = r'''
 extern "C" {
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
+/* vm_write* observer stand-ins: no SPU or write watch runs in this fixture. */
+int g_resv_store_active;
+int g_spu_coh_armed;
+uint32_t g_ww_lo, g_ww_hi;
+void ppu_resv_break_store(uint64_t ea) { (void)ea; }
+int spu_coh_is_reserved(uint32_t ea) { (void)ea; return 0; }
+void spu_lockline_lock(void) {}
+void spu_lockline_unlock(void) {}
+void spu_coh_notify_write(uint32_t ea) { (void)ea; }
+void ps3_ww_report_inline(uint32_t ea, uint64_t value, int width) { (void)ea; (void)value; (void)width; }
 int32_t _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute*, uint32_t,
         uint32_t, uint64_t, uint64_t, uint32_t, const void*, const void*);
 }
@@ -46,52 +56,72 @@ static void put32(uint32_t ea, uint32_t v) {
     memory[ea+0]=uint8_t(v>>24); memory[ea+1]=uint8_t(v>>16);
     memory[ea+2]=uint8_t(v>>8);  memory[ea+3]=uint8_t(v);
 }
+static uint32_t rd32(uint32_t ea) {
+    return (uint32_t(memory[ea+0])<<24) | (uint32_t(memory[ea+1])<<16) |
+           (uint32_t(memory[ea+2])<<8)  |  uint32_t(memory[ea+3]);
+}
+static uint64_t rd64(uint32_t ea) {
+    return (uint64_t(rd32(ea))<<32) | rd32(ea+4);
+}
+static bool zero16(uint32_t ea) {
+    return !rd32(ea) && !rd32(ea+4) && !rd32(ea+8) && !rd32(ea+12);
+}
 int main() {
     unsetenv("SPURS_TASKATTR_DESC");
     unsetenv("SPURS_TASKATTR_LEGACY");
     vm_base = memory; ppu_vm_size = sizeof(memory);
     std::memset(memory, 0, sizeof memory);
 
+    /* Big-endian CellSpursTaskAttribute guest offsets (libs/spurs/cellSpurs.c):
+     * +0x08 eaElf (u64), +0x10 eaContext (u64), +0x18 sizeContext (u32),
+     * +0x20 inline 16-byte lsPattern, +0x30 inline 16-byte argument. */
+    constexpr uint32_t ATTR = 0x8000;
+    constexpr uint32_t OFF_ELF = 0x08, OFF_CTX = 0x10, OFF_SZ = 0x18,
+                       OFF_LSP = 0x20, OFF_ARG = 0x30;
+
     /* MLB Bink shape: r7 = descriptor, r8 = 0.  The context EA is a heap
      * address in 0x10..0x2F (here 0x200), the size a real save-area size. */
     put32(0x10000, 0x12000); /* [0] context EA  */
     put32(0x10004, 0xC00);   /* [1] context size */
     put32(0x10008, 0x000);   /* [2] lsPattern (may be 0) */
-    CellSpursTaskAttribute* A = reinterpret_cast<CellSpursTaskAttribute*>(memory + 0x8000);
+    /* Sentinel 16-byte CellSpursTaskArgument at 0x300 for the R8-form check. */
+    put32(0x300, 0xCAFEBABEu); put32(0x304, 0x11223344u);
+    put32(0x308, 0x55667788u); put32(0x30C, 0x99AABBCCu);
     auto call = [&](uint64_t ctx, uint32_t sz) {
-        std::memset(A, 0, sizeof *A);
+        std::memset(memory + ATTR, 0, sizeof(CellSpursTaskAttribute));
         return _cellSpursTaskAttributeInitialize(
-            reinterpret_cast<CellSpursTaskAttribute*>(static_cast<uintptr_t>(0x8000)),
+            reinterpret_cast<CellSpursTaskAttribute*>(static_cast<uintptr_t>(ATTR)),
             1, 0x330000, 0x1234, ctx, sz, nullptr, nullptr);
     };
     expect(call(0x10000, 0) == 0, "descriptor call succeeds");
-    expect(A->eaElf == 0x1234, "eaElf carried");
-    expect(A->eaContext == 0x12000, "descriptor context EA decoded");
-    expect(A->sizeContext == 0xC00, "descriptor context size decoded");
-    expect(A->lsPattern_ea == 0, "zero lsPattern preserved");
-    expect(A->argument_ea == 0, "r8 remains the argument");
+    expect(rd64(ATTR + OFF_ELF) == 0x1234, "eaElf carried");
+    expect(rd64(ATTR + OFF_CTX) == 0x12000, "descriptor context EA decoded");
+    expect(rd32(ATTR + OFF_SZ) == 0xC00, "descriptor context size decoded");
+    expect(zero16(ATTR + OFF_LSP), "zero lsPattern preserved");
+    expect(zero16(ATTR + OFF_ARG), "r8 remains the argument");
 
     /* A heap-range context EA (0x16xxxxxx) must also be accepted: the earlier
      * <0x10000000 bound was wrong for this title's heap. */
     put32(0x10000, 0x16000000u);
     expect(call(0x10000, 0) == 0, "heap-EA descriptor call succeeds");
-    expect(A->eaContext == 0x16000000u, "heap-range context EA decoded");
-    expect(A->sizeContext == 0xC00, "descriptor size decoded with heap EA");
+    expect(rd64(ATTR + OFF_CTX) == 0x16000000u, "heap-range context EA decoded");
+    expect(rd32(ATTR + OFF_SZ) == 0xC00, "descriptor size decoded with heap EA");
 
     /* YDKJ/Jackbox R8 form: r8 = CellSpursTaskArgument* (nonzero).  It must
      * not be mistaken for a descriptor even though r7 looks descriptor-like. */
     expect(call(0x10000, 0x300) == 0, "R8-form call succeeds");
-    expect(A->eaContext == 0x10000, "R8 form keeps r7 as the context EA");
-    expect(A->sizeContext == 0x300, "R8 form keeps r8 as the size/arg");
-    expect(A->argument_ea == 0x300, "R8 form uses r8 as the argument");
-    expect(A->lsPattern_ea == 0, "R8 form leaves lsPattern zero");
+    expect(rd64(ATTR + OFF_CTX) == 0x10000, "R8 form keeps r7 as the context EA");
+    expect(rd32(ATTR + OFF_SZ) == 0x300, "R8 form keeps r8 as the size/arg");
+    expect(rd32(ATTR + OFF_ARG) == 0xCAFEBABEu && rd32(ATTR + OFF_ARG + 12) == 0x99AABBCCu,
+           "R8 form copies inline argument from r8");
+    expect(zero16(ATTR + OFF_LSP), "R8 form leaves lsPattern zero");
 
     /* r8 = 0 but implausible descriptor: stay on the R8 path. */
     put32(0x10000, 0); put32(0x10004, 0xC00); put32(0x10008, 0);
     expect(call(0x10000, 0) == 0, "implausible-descriptor call succeeds");
-    expect(A->eaContext == 0x10000, "implausible descriptor keeps r7");
-    expect(A->sizeContext == 0, "implausible descriptor leaves size 0");
-    expect(A->argument_ea == 0, "implausible descriptor leaves arg 0");
+    expect(rd64(ATTR + OFF_CTX) == 0x10000, "implausible descriptor keeps r7");
+    expect(rd32(ATTR + OFF_SZ) == 0, "implausible descriptor leaves size 0");
+    expect(zero16(ATTR + OFF_ARG), "implausible descriptor leaves arg 0");
 
     std::printf("PASS: %u task-attribute descriptor checks\n", checks);
 }
