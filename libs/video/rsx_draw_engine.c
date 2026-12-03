@@ -76,7 +76,7 @@ extern u32 ppu_vm_size;
 
 /* VPConst: the transform constants, vp_posscale, vp_posoffset, and the Metal
  * translator's vp_pointsize row (rsx_vp_decompiler.h). */
-#define ENG_VP_CB_BYTES    ((RSX_DSP_NUM_CONSTANTS + 3) * 16u)
+#define ENG_VP_CB_BYTES    ((RSX_DSP_NUM_CONSTANTS + RSX_DSP_TAIL_CONSTANTS) * 16u)
 #define ENG_FP_MAX_BYTES   0x10000u
 
 #define M_ALPHA_TEST_ENABLE   0x0304
@@ -229,10 +229,11 @@ static struct {
     /* staging: decoded texture levels, the constant blocks, the index list */
     u8* tex_staging;
     u32 tex_staging_cap;
-    u8* vp_cb;
-    u32 vp_cb_gen;           /* rsx.const_gen vp_cb was filled at        */
+    /* The vertex constant block is rsx.constants with its tail rows: handed
+     * over from there, not from a copy. */
+    u32 vp_cb_gen;           /* rsx.const_gen the tail rows were filled at */
     int vp_cb_valid;
-    int vp_cb_bound;         /* the backend's last staged block is vp_cb */
+    int vp_cb_bound;         /* the backend's last staged block is this one */
     u8* fp_cb;
     u32 fp_cb_cap;
     u32* indices;
@@ -5331,9 +5332,9 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     }
 #endif
     rsx_vp_set_epilogue_branch_bits(xf, rsx_dsp_reg(&g.rsx, 0x1FF8u));
-    /* The 8 KB block is copied and staged again only when a constant, the
-     * viewport or the point size changed since the last draw; otherwise the
-     * backend rebinds what it already staged. RSX_VS_CB_ALWAYS=1 stages it
+    /* The 8 KB block is staged again only when a constant, the viewport or
+     * the point size changed since the last draw; otherwise the backend
+     * rebinds what it already staged. RSX_VS_CB_ALWAYS=1 stages it
      * every draw. */
     static int vs_cb_always = -1;
     if (vs_cb_always < 0) vs_cb_always = getenv("RSX_VS_CB_ALWAYS") ? 1 : 0;
@@ -5341,12 +5342,11 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     eng_point_row(point_row);
     const int vs_cb_same = !vs_cb_always && g.vp_cb_valid &&
         g.vp_cb_gen == g.rsx.const_gen &&
-        !memcmp(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf) &&
-        !memcmp(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row);
+        !memcmp(g.rsx.constants[RSX_DSP_NUM_CONSTANTS], xf, sizeof xf) &&
+        !memcmp(g.rsx.constants[RSX_DSP_NUM_CONSTANTS + 2], point_row, sizeof point_row);
     if (!vs_cb_same) {
-        memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
-        memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
-        memcpy(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row);
+        memcpy(g.rsx.constants[RSX_DSP_NUM_CONSTANTS], xf, sizeof xf);
+        memcpy(g.rsx.constants[RSX_DSP_NUM_CONSTANTS + 2], point_row, sizeof point_row);
         g.vp_cb_gen = g.rsx.const_gen;
         g.vp_cb_valid = 1;
         g.vp_cb_bound = 0;
@@ -5448,7 +5448,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     g.be->bind_pipeline(g.be->user, pipeline);
     if (vs_cb_always || !g.vp_cb_bound || !g.be->reuse_vs_constants ||
         !g.be->reuse_vs_constants(g.be->user))
-        g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
+        g.be->bind_vs_constants(g.be->user, g.rsx.constants, ENG_VP_CB_BYTES);
     g.vp_cb_bound = 1;
     g.be->bind_ps_constants(g.be->user, g.fp_cb, fp_bytes);
     g.be->bind_textures(g.be->user, textures, samplers, tex_mask);
@@ -6251,14 +6251,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
       eng_churn_reset(s_churn_on ? eng_churn_now_ns() : 0); }
     eng_method_watch_init();
     eng_run_class_init();
-    g.vp_cb = (u8*)calloc(1, ENG_VP_CB_BYTES);
-    if (!g.vp_cb) return -1;
     g.vp_cb_valid = 0;
     g.vp_cb_bound = 0;
-    if (g.be->init && g.be->init(g.be->user, g.width, g.height) != 0) {
-        free(g.vp_cb); g.vp_cb = NULL;
+    if (g.be->init && g.be->init(g.be->user, g.width, g.height) != 0)
         return -1;
-    }
     rsx_dispatch_sink sink;
     memset(&sink, 0, sizeof sink);
     sink.clear            = sink_clear;
@@ -6308,7 +6304,7 @@ void rsx_draw_engine_shutdown(void)
     free(dc.refs); free(dc.cuts); free(dc.verts);
     rsx_vertex_remap_destroy(&dc.ref_remap);
     memset(&dc, 0, sizeof dc);
-    free(g.tex_staging); free(g.vp_cb); free(g.fp_cb); free(g.indices);
+    free(g.tex_staging); free(g.fp_cb); free(g.indices);
     const rsx_draw_backend* be = g.be;
     memset(&g, 0, sizeof g);
     g.be = be;
