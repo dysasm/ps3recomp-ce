@@ -1,6 +1,6 @@
 # Upstream pull requests
 
-This trunk is `sp00nznet/ps3recomp` with soyjxck's fork merged on top and my own runtime work after it. I review the pull requests that were open on `sp00nznet/ps3recomp` on 2026-11-28 one at a time: I read the whole diff, build and test the tree with it (unit tests, the `tools/test_*.py` suites, CI on all platforms), and check anything that changes code a title runs in a game before merging it. A merged pull request keeps its author's commits, in a merge commit named `Merge sp00nznet/ps3recomp#N`.
+This trunk is `sp00nznet/ps3recomp` with soyjxck's fork merged on top and my own runtime work after it. I review the pull requests that were open on `sp00nznet/ps3recomp` on 2026-12-04 one at a time: I read the whole diff, build and test the tree with it (unit tests, the `tools/test_*.py` suites, CI on all platforms), and check anything that changes code a title runs in a game before merging it. A merged pull request keeps its author's commits, in a merge commit named `Merge sp00nznet/ps3recomp#N`.
 
 My own open pull requests there (#855-#869) are already in this trunk, as the commits they were cut from.
 
@@ -22,8 +22,7 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 
 | PR | Author | Title | Why |
 |---|---|---|---|
-| [#769](https://github.com/sp00nznet/ps3recomp/pull/769) | DriifterSelf | cellL10n: implement cellL10nConvertStr wrapper and fallback UTF-8 conversion | the trunk's `cellL10nConvertStr` already converts on big-endian guest memory; this PR reads guest addresses as host pointers |
-| [#779](https://github.com/sp00nznet/ps3recomp/pull/779) | DriifterSelf | spu: unconditionally overlay SPURS kernel LS context for all jobs | the trunk overlays LS `0x170`/`0x1C0`/`0x210` only for `JOBCRT` Ver13/Ver14 jobs, which read them; for every other job those bytes are its own code or data, and this PR overwrote them |
+| [#769](https://github.com/sp00nznet/ps3recomp/pull/769) | DriifterSelf | cellL10n: implement cellL10nConvertStr wrapper and fallback UTF-8 conversion | the trunk's `l10n_convert_str` already converts on big-endian guest memory; revised 2026-12-01 to take guest EAs, but still passes `vm_base + ea` as host-endian pointers to `UTF32toUTF8`/`UCS2toUTF8` |
 
 ## Already covered here
 
@@ -60,11 +59,12 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 | [#750](https://github.com/sp00nznet/ps3recomp/pull/750) | tekulvw | feat(osk): opt-in Windows host for the native OSK | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
 | [#751](https://github.com/sp00nznet/ps3recomp/pull/751) | tekulvw | docs: track every opt-in flag and check the list against the sources | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
 | [#757](https://github.com/sp00nznet/ps3recomp/pull/757) | n0madic | rsx_vp_decompiler: read the transform branch bits at run time, one program for every value | needs a port: run-time VP branch bits; 6 hunks |
-| [#766](https://github.com/sp00nznet/ps3recomp/pull/766) | DriifterSelf | cellSpurs: implement _cellSpursLFQueuePushBody and register NID (closes #686) | trial: conflict resolved |
+| [#766](https://github.com/sp00nznet/ps3recomp/pull/766) | DriifterSelf | cellSpurs: implement _cellSpursLFQueuePushBody and register NID (closes #686) | updated 2026-12-01: merges cleanly |
 | [#772](https://github.com/sp00nznet/ps3recomp/pull/772) | DriifterSelf | rsx_d3d12: expand cubemap detection and FP decompilation to all 16 units | trial: merged cleanly |
 | [#773](https://github.com/sp00nznet/ps3recomp/pull/773) | DriifterSelf | rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | trial: merged cleanly |
-| [#781](https://github.com/sp00nznet/ps3recomp/pull/781) | DriifterSelf | tools/spu: iterate lifting with --code-end fallback and discovered targets | trial: conflict resolved: the retry loop keeps the trunk's `--return-entries` |
-| [#786](https://github.com/sp00nznet/ps3recomp/pull/786) | xuxinsss | spurs: add initial Task2 HLE entry points | trial: merged cleanly |
+| [#779](https://github.com/sp00nznet/ps3recomp/pull/779) | DriifterSelf | spu: add opt-in PS3RECOMP_SPU_JOB_KERNEL_OVERLAY for non-Ver13 SPURS jobs | revised 2026-12-01: now opt-in behind `PS3RECOMP_SPU_JOB_KERNEL_OVERLAY` and skips `0x210` (previously rejected when unconditional); merges cleanly |
+| [#781](https://github.com/sp00nznet/ps3recomp/pull/781) | DriifterSelf | tools/spu: add opt-in --code-end-at-word fallback for trailing data in SPU ELFs | updated 2026-12-01: now opt-in; merges cleanly |
+| [#786](https://github.com/sp00nznet/ps3recomp/pull/786) | xuxinsss | spurs: implement Task2 creation, join, and taskset teardown | updated 2026-11-29: expanded to 21 files; needs a port (conflicts in `cellSpurs.c` and `spu_workload.c`; stack order `#848 -> #786 -> #883 -> #884`) |
 | [#807](https://github.com/sp00nznet/ps3recomp/pull/807) | tekulvw | fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
 | [#808](https://github.com/sp00nznet/ps3recomp/pull/808) | tekulvw | fix(metal): never let a window nobody can see pace the presenter | needs a port: Metal present guard; same as #807 for Metal |
 | [#809](https://github.com/sp00nznet/ps3recomp/pull/809) | tekulvw | fix(spurs): make JoinTaskset wait for the taskset's tasks to exit | trial: merged cleanly |
@@ -89,3 +89,16 @@ The notes marked "trial" come from a first, all-at-once integration that I withd
 | [#885](https://github.com/sp00nznet/ps3recomp/pull/885) | xuxinsss | Vulkan: honor guest point size and selected sprite coordinates | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
 | [#886](https://github.com/sp00nznet/ps3recomp/pull/886) | xuxinsss | D3D12: expand non-indexed guest points with selected sprite coordinates | trial: cherry-picked, without the shared test-fixture commits (#882 is merged); its test (`test_d3d12_point_upload`) needs the same draw-engine stand-ins as `test_d3d12_drop_stats` |
 | [#887](https://github.com/sp00nznet/ps3recomp/pull/887) | xuxinsss | D3D12: refresh sampled current-depth snapshots before drawing | needs a port: needs `rsx_fp_texture_units` from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
+| [#888](https://github.com/sp00nznet/ps3recomp/pull/888) | MatRanc | spu: fast return in spu_drain_call when pc matches return_pc | merges cleanly |
+| [#889](https://github.com/sp00nznet/ps3recomp/pull/889) | MatRanc | spu: defer clock_gettime in spu_lockline_lock past brief spins | merges cleanly |
+| [#890](https://github.com/sp00nznet/ps3recomp/pull/890) | MatRanc | video/vulkan: direct UBO copy for VS/PS constants (skip s_e2.ucpu staging) | draft; merges cleanly |
+| [#891](https://github.com/sp00nznet/ps3recomp/pull/891) | MatRanc | spu: O(1) per-image flat dispatch table for spu_lifted_lookup | draft; merges cleanly |
+| [#892](https://github.com/sp00nznet/ps3recomp/pull/892) | MatRanc | video/vulkan: expand framebuffer cache to 1024 with O(1) hash lookup | merges cleanly |
+| [#893](https://github.com/sp00nznet/ps3recomp/pull/893) | MatRanc | video/vulkan: copy only 1x1 center pixel on non-dump readback presents | merges cleanly |
+| [#894](https://github.com/sp00nznet/ps3recomp/pull/894) | MatRanc | spu_workload: re-check WAIT_SIGNAL every 2 ms instead of every 1 s | merges cleanly |
+| [#895](https://github.com/sp00nznet/ps3recomp/pull/895) | MatRanc | video/metal: persistent MTLBinaryArchive pipeline cache and PS3RECOMP_METAL_VSYNC toggle | conflicts in `rsx_metal_backend.m`; likely already covered (trunk has `PS3RECOMP_METAL_ARCHIVE` and `RSX_VSYNC`) |
+| [#896](https://github.com/sp00nznet/ps3recomp/pull/896) | MatRanc | video/vertex: SSE4.1 & ARM64 NEON vertex compaction, WC stream writes, and fast index remap | needs a port: conflicts in `rsx_vertex_compact.c` and `rsx_vertex_compact.h` |
+| [#898](https://github.com/sp00nznet/ps3recomp/pull/898) | MatRanc | video/hud: opt-in zero-dependency FPS & frametime HUD overlay (PS3RECOMP_HUD=1) | needs a port: conflicts in `rsx_metal_backend.m` |
+| [#899](https://github.com/sp00nznet/ps3recomp/pull/899) | DriifterSelf | spurs: throttle _cellSpursSendSignal and 4096-command idle chain logs | conflicts in `cellSpurs.c` (trunk already rate-limits `_cellSpursSendSignal`; the 4096-command log is still unthrottled) |
+| [#900](https://github.com/sp00nznet/ps3recomp/pull/900) | robbe1912 | fix(rsx): count presents in title FPS | merges cleanly |
+| [#901](https://github.com/sp00nznet/ps3recomp/pull/901) | robbe1912 | perf(spurs): add an optional lane count | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
