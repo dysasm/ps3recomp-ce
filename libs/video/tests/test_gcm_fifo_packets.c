@@ -60,6 +60,7 @@ int  rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g,
 void rsx_draw_engine_note_flip(u32 buffer_id) { (void)buffer_id; }
 void rsx_draw_engine_guest_read(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
 void rsx_draw_engine_guest_wrote(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
+void rsx_draw_engine_set_display_buffer(u32 b, u32 l, u32 o, u32 p, u32 w, u32 h) { (void)b; (void)l; (void)o; (void)p; (void)w; (void)h; }
 
 /* ---- what the walk did --------------------------------------------------- */
 typedef struct { u32 kind, a, b, regs, get; } Event;
@@ -236,7 +237,7 @@ static u32 walk(u32 from, u32 put, u32 seed, u32* passes, u8** mem_out)
     s_fifo_getoff = from; s_fifo_calloff = 0; s_sema_offset = 0; s_last_ring_off = 0;
     s_ref_qhead = s_ref_qtail = 0; s_report_dma = 0xFEED0000u; s_zpass_query_open = 0;
     s_flip_pending = 0; s_flip_request_count = 0; s_fifo_flips_reached = s_fifo_flips_queued = 0;
-    s_prepared_id = -1; s_fifo_back_jumps = 0; park_off = 0; s_pos_flip_io = GCM_NO_POS_FLIP;
+    s_prepared_mask = 0; s_fifo_back_jumps = 0; park_off = 0; s_pos_flip_io = GCM_NO_POS_FLIP;
     memset(s_report_data, 0, sizeof s_report_data);
     s_report_clock_ready = 0;   /* its stamps only rise: from the same start each time */
     /* A pass with nothing to do, for the watchdogs: they count passes, and a
