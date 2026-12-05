@@ -1,6 +1,6 @@
 # Missing automatic save slots
 
-`cellSaveDataAutoLoad2` preserves `CELL_SAVEDATA_ERROR_NODATA` by default.
+`cellSaveDataAutoLoad2` reports a missing slot as an error by default: when `funcStat` answers `CELL_SAVEDATA_CBRESULT_ERR_NODATA`, the call returns `CELL_SAVEDATA_ERROR_CBRESULT` (`0x8002B401`), as measured in RPCS3 on a PhyreEngine title's first boot (the title then offers to create a save).
 Reporting success after an absent slot leaves the caller's previous file buffer
 unchanged. Eternal Sonata interpreted that as another valid preview, showing
 copies of slot 1 in empty slots.
