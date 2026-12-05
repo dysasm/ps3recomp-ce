@@ -102,12 +102,22 @@ int main(int argc, char** argv)
         const uint8_t* fs = seen_files + i * 56;
         char path[1200];
         snprintf(path, sizeof path, "%s/%s", dir, (const char*)fs + 40);
-        struct stat st;
-        assert(stat(path, &st) == 0);
+        /* cellSaveData.c undefines the st_*time macros (CellSaveDataFileStat
+         * has fields of those names), so read the platform's own fields, as
+         * the module does. */
+        HOST_STAT_T st;
+        assert(HOST_STAT(path, &st) == 0);
+#ifdef _WIN32
+        const long long host_mtime = (long long)st.st_mtime;
+#elif defined(__APPLE__)
+        const long long host_mtime = (long long)st.st_mtimespec.tv_sec;
+#else
+        const long long host_mtime = (long long)st.st_mtim.tv_sec;
+#endif
         printf("%s size %lld mtime %lld (host %lld)\n", (const char*)fs + 40,
-               (long long)be64(fs + 8), (long long)be64(fs + 24), (long long)st.st_mtime);
+               (long long)be64(fs + 8), (long long)be64(fs + 24), host_mtime);
         assert(be64(fs + 8) == (int64_t)st.st_size);
-        assert(be64(fs + 24) == (int64_t)st.st_mtime && be64(fs + 24) > 0);
+        assert(be64(fs + 24) == host_mtime && be64(fs + 24) > 0);
         assert(be64(fs + 16) > 0 && be64(fs + 32) > 0);        /* atime, ctime set */
     }
 
