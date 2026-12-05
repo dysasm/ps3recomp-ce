@@ -107,6 +107,21 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(f["a"]["name"], "cellFsOpen")
         self.assertEqual(f["diffs"][0][0], "ret")
 
+    def test_hashed_run_against_raw_bytes(self):
+        # The port hashes a written run past 32 bytes; an RPCS3 capture made with
+        # --max-hex 256 keeps the same 84 bytes raw. Same bytes: no divergence.
+        text = bytes(range(0x20, 0x74))
+        h = "#%016x" % calltrace.fnv1a64(text)
+        a = [call(1, 0, "cellConv", 0, args=[0x100, 0x200, 0x300] + [0] * 5, wr=[[2, 0, 84, h]], argc=3)]
+        b = [call(0x1000000, 0, "cellConv", 0, args=[0x100, 0x200, 0x300] + [0] * 5,
+                  wr=[[2, 0, 84, text.hex()]], argc=3)]
+        out, r = self.run_diff(a, b)
+        self.assertIsNone(r["first"][0]["diffs"])
+        # Other bytes under the same length still diverge.
+        b2 = [dict(b[0], wr=[[2, 0, 84, bytes(84).hex()]])]
+        out, r = self.run_diff(a, b2)
+        self.assertEqual(r["first"][0]["diffs"][0][0], "mem")
+
     def test_resync_over_extra_call(self):
         a = [call(1, 0, "cellA", 0), call(1, 1, "cellExtra", 0), call(1, 2, "cellB", 0), call(1, 3, "cellC", 0)]
         b = [call(0x1000000, 0, "cellA", 0), call(0x1000000, 1, "cellB", 0), call(0x1000000, 2, "cellC", 0),

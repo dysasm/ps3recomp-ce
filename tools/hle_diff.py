@@ -41,7 +41,7 @@ import sys
 from collections import defaultdict, OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from calltrace import Trace, key_of, u, syscall_names  # noqa: E402
+from calltrace import Trace, key_of, u, syscall_names, fnv1a64  # noqa: E402
 
 # Results that depend on when or with what input the call ran: their return
 # value and written memory are not compared (the call itself still aligns).
@@ -286,6 +286,20 @@ def cmp_words(da, db, mapper):
     return True
 
 
+def runs_same_hashed(la, da, lb, db):
+    """One side wrote a run as "#fnv1a64" (longer than the tracer's max hex),
+    the other as raw hex of the same length (an RPCS3 capture made with a
+    larger --max-hex): equal when the raw bytes hash to the same value."""
+    if la != lb or da.startswith("#") == db.startswith("#"):
+        return False
+    hashed, raw = (da, db) if da.startswith("#") else (db, da)
+    try:
+        b = bytes.fromhex(raw)
+    except ValueError:
+        return False
+    return len(b) == la and hashed.lower() == "#%016x" % fnv1a64(b)
+
+
 def runs_same_mapped(addr, da, db, mapper):
     """Two equal-length written runs at guest address `addr` that differ only
     by --addr-map translation. A run is byte-granular (bytes a call wrote with
@@ -379,6 +393,7 @@ def compare(ca, cb, mapper, volatile, arity, win, kinds=None):
                 (la, da), (lb, db) = wa[k], wb[k]
                 base = u(aa[k[0]]) if aa and k[0] < len(aa) and aa[k[0]] is not None else 0
                 if da != db and not (la == lb and cmp_words(da, db, mapper)) and \
+                        not runs_same_hashed(la, da, lb, db) and \
                         not runs_same_mapped(((base or 0) & 0xFFFFFFFF) + k[1], da, db, mapper):
                     out.append(("mem", "arg%d+0x%X: %s vs %s" % (k[0], k[1], da[:24], db[:24])))
             else:
