@@ -230,6 +230,45 @@ static s32 marshal_cbresult_read_result(uint32_t addr)
     return (s32)vm_read32(addr + 0);
 }
 
+/* PS3_SAVEDATA_DUMP=<file>: append every struct handed to and read back from
+ * funcStat/funcFile as a JSON line {"tag","len","hex"} (guest bytes as they
+ * are, big-endian), and the FNV-1a 64 of each file buffer after its read or
+ * write. A debugger script on a reference emulator writes the same tags at
+ * the same callback entries and returns, so the two can be compared byte by
+ * byte. Off when unset. */
+static FILE* sd_dump_fp(void)
+{
+    static int s_init = 0;
+    static FILE* s_fp = NULL;
+    if (!s_init) {
+        s_init = 1;
+        const char* p = getenv("PS3_SAVEDATA_DUMP");
+        if (p && *p) s_fp = fopen(p, "a");
+    }
+    return s_fp;
+}
+
+static void sd_dump(const char* tag, uint32_t ea, uint32_t len)
+{
+    FILE* f = sd_dump_fp();
+    if (!f) return;
+    fprintf(f, "{\"tag\":\"%s\",\"len\":%u,\"hex\":\"", tag, len);
+    if (ea && len)
+        for (uint32_t i = 0; i < len; i++) fprintf(f, "%02x", vm_base[ea + i]);
+    fputs("\"}\n", f);
+    fflush(f);
+}
+
+static void sd_dump_hash(const char* tag, uint32_t ea, uint32_t len)
+{
+    FILE* f = sd_dump_fp();
+    if (!f) return;
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (uint32_t i = 0; ea && i < len; i++) { h ^= vm_base[ea + i]; h *= 0x100000001B3ull; }
+    fprintf(f, "{\"tag\":\"%s\",\"len\":%u,\"fnv\":\"%016llx\"}\n", tag, len, (unsigned long long)h);
+    fflush(f);
+}
+
 /* PS3 ABI layout of CellSaveDataStatGet (all big-endian on PPC, 32-bit pointers):
  *   s32 hddFreeSizeKB                     +0
  *   u32 isNewData                         +4
@@ -268,7 +307,10 @@ static s32 dispatch_func_file(uint32_t func_opd, uint32_t* userdata_ea,
     if (!cb_ea || !get_ea || !set_ea) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
     marshal_cbresult_init(cb_ea, CELL_SAVEDATA_CBRESULT_OK_NEXT, *userdata_ea);
     vm_write32(get_ea, exc_size);
+    sd_dump("file.get", get_ea, SAVEDATA_FILEGET_SIZE);
     g_ps3_guest_caller(func_opd, cb_ea, get_ea, set_ea, 0, 0, 0, 0, 0);
+    sd_dump("file.set", set_ea, SAVEDATA_FILESET_SIZE);
+    sd_dump("file.cb", cb_ea, SAVEDATA_CBRESULT_SIZE);
     *userdata_ea = vm_read32(cb_ea + 16);
     memset(out, 0, sizeof(*out));
     out->fileOperation = vm_read32(set_ea);
@@ -357,7 +399,12 @@ static s32 dispatch_func_stat_full(uint32_t func_opd, int is_new, const char* di
 
     printf("[cellSaveData] dispatching funcStat OPD=0x%08X (cb=0x%X get=0x%X set=0x%X, isNew=%d, userdata=0x%08X)\n",
            func_opd, cb_ea, get_ea, set_ea, is_new, *userdata_ea);
+    sd_dump("stat.get", get_ea, SAVEDATA_STATGET_SIZE);
+    sd_dump("stat.fileList", vm_read32(get_ea + 1636), vm_read32(get_ea + 1632) * 56u);
     g_ps3_guest_caller(func_opd, cb_ea, get_ea, set_ea, 0, 0, 0, 0, 0);
+    sd_dump("stat.set", set_ea, SAVEDATA_STATSET_SIZE);
+    sd_dump("stat.cb", cb_ea, SAVEDATA_CBRESULT_SIZE);
+    sd_dump("stat.setParam", vm_read32(set_ea), vm_read32(set_ea) ? 1552u : 0u);
 
     *userdata_ea = vm_read32(cb_ea + 16);
     if (output) {
@@ -598,9 +645,22 @@ static u32 savedata_file_type(const char* save_path, const char* name)
          ? CELL_SAVEDATA_FILETYPE_SECUREFILE : t;
 }
 
-/* Enumerate files in a save directory. Returns count, fills fileList up to max. */
+/* Seconds since 1970 from a Windows FILETIME (100 ns ticks since 1601). */
+#ifdef _WIN32
+static s64 savedata_filetime_unix(FILETIME ft)
+{
+    ULARGE_INTEGER t;
+    t.HighPart = ft.dwHighDateTime;
+    t.LowPart  = ft.dwLowDateTime;
+    return (s64)(t.QuadPart / 10000000ull) - 11644473600ll;
+}
+#endif
+
+/* Enumerate files in a save directory. Returns count, fills fileList up to max,
+ * and adds every data file's size, rounded up to whole KB on its own, to
+ * *data_kb (all files, also those past max): StatGet's sizeKB. */
 static u32 enumerate_save_files(const char* save_path,
-                                 CellSaveDataFileStat* fileList, u32 max)
+                                 CellSaveDataFileStat* fileList, u32 max, u32* data_kb)
 {
     u32 count = 0;
 
@@ -616,15 +676,21 @@ static u32 enumerate_save_files(const char* save_path,
         do {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || savedata_system_file(fd.cFileName))
                 continue;
+            ULARGE_INTEGER sz;
+            sz.HighPart = fd.nFileSizeHigh;
+            sz.LowPart  = fd.nFileSizeLow;
+            if (data_kb) *data_kb += (u32)((sz.QuadPart + 1023u) / 1024u);
             if (count < max && fileList) {
                 memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
                 fileList[count].fileType = savedata_file_type(save_path, fd.cFileName);
                 strncpy(fileList[count].fileName, fd.cFileName,
                         CELL_SAVEDATA_FILENAME_SIZE - 1);
-                ULARGE_INTEGER sz;
-                sz.HighPart = fd.nFileSizeHigh;
-                sz.LowPart  = fd.nFileSizeLow;
                 fileList[count].st_size = (u64)sz.QuadPart;
+                /* The file's times, as the POSIX branch below gives them; this
+                 * branch left them 0. */
+                fileList[count].st_atime = savedata_filetime_unix(fd.ftLastAccessTime);
+                fileList[count].st_mtime = savedata_filetime_unix(fd.ftLastWriteTime);
+                fileList[count].st_ctime = savedata_filetime_unix(fd.ftCreationTime);
             }
             count++;
         } while (FindNextFileA(hFind, &fd));
@@ -653,6 +719,7 @@ static u32 enumerate_save_files(const char* save_path,
             if (S_ISDIR(st.st_mode))
                 continue;
 #endif
+            if (data_kb) *data_kb += (u32)(((u64)st.st_size + 1023u) / 1024u);
             if (count < max && fileList) {
                 memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
                 fileList[count].fileType = savedata_file_type(save_path, de->d_name);
@@ -918,15 +985,15 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
     u32 file_list_max = setBuf ? vm_read32((u32)(uintptr_t)setBuf + 4) : 64;
     if (file_list_max > CELL_SAVEDATA_LISTITEM_MAX) return CELL_SAVEDATA_ERROR_PARAM;
     CellSaveDataFileStat* fileList = NULL;
-    u32 fileNum = 0;
+    u32 fileNum = 0, data_kb = 0;
 
     if (file_list_max > 0) {
         fileList = (CellSaveDataFileStat*)calloc(file_list_max, sizeof(CellSaveDataFileStat));
         if (!fileList) return CELL_SAVEDATA_ERROR_INTERNAL;
-        if (!is_new) {
-            fileNum = enumerate_save_files(save_path, fileList, file_list_max);
-        }
     }
+    /* fileNum and sizeKB count every file, also with fileListMax 0. */
+    if (!is_new)
+        fileNum = enumerate_save_files(save_path, fileList, file_list_max, &data_kb);
 
     CellSaveDataStatGet statGet;
     memset(&statGet, 0, sizeof(statGet));
@@ -959,8 +1026,15 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
     statGet.fileListNum = fileNum < file_list_max ? fileNum : file_list_max;
     statGet.fileList = fileList;
     statGet.bind = 0;
-    statGet.sizeKB = 0;
-    statGet.sysSizeKB = 0;
+    /* An existing save's sizes, as measured in RPCS3 (a PhyreEngine title's
+     * AutoLoad2/AutoSave2 funcStat): sysSizeKB is 35 whatever PARAM.SFO's size
+     * (2,736 and 5,000 bytes both gave 35), and sizeKB is every data file
+     * rounded up to whole KB on its own, plus sysSizeKB (215 + 82 + 35 = 332;
+     * with ICON0.PNG padded to 85,220 bytes, 215 + 84 + 35 = 334; rounding the
+     * total instead would give 333). Both were 0 since the module was written.
+     * A new save stays 0: not measured. */
+    statGet.sysSizeKB = is_new ? 0 : 35;
+    statGet.sizeKB = is_new ? 0 : (s32)(data_kb + 35u);
 
     /* Call stat callback */
     CellSaveDataCBResult cbResult;
@@ -1010,6 +1084,8 @@ static s32 savedata_execute_run(const char* dirName, int is_save,
                    fileSet.fileName ? fileSet.fileName : "", fileSet.fileOffset,
                    fileSet.fileSize, fileSet.fileBufSize, exc);
             if (exc < 0) { free(fileList); return exc; }
+            if (fileSet.fileBuf)
+                sd_dump_hash("file.buf", (uint32_t)((const uint8_t*)fileSet.fileBuf - vm_base), (u32)exc);
             exc_size = (u32)exc;
         }
     }
