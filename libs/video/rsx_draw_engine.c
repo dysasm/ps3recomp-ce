@@ -2150,7 +2150,12 @@ static u8 s_run_class[0x2000u >> 2];
 static void eng_run_class_init(void)
 {
     const char* e = getenv("RSX_METHOD_RUNS");
-    if (e && e[0] == '0') { memset(s_run_class, ENG_RUN_CALL, sizeof s_run_class); return; }
+    /* RSX_REG_LOG and RSX_REG_WATCH look at every write in rsx_dispatch_method,
+     * which a plain store would go around. */
+    if ((e && e[0] == '0') || getenv("RSX_REG_LOG") || getenv("RSX_REG_WATCH")) {
+        memset(s_run_class, ENG_RUN_CALL, sizeof s_run_class);
+        return;
+    }
     for (u32 m = 0; m < 0x2000u; m += 4u) {
         u8 c = rsx_dispatch_is_store(m) ? ENG_RUN_STORE : ENG_RUN_CALL;
         if (s_method_watch[m >> 2] == ENG_MW_TEXTURE && c == ENG_RUN_STORE) c = ENG_RUN_TEXTURE;
