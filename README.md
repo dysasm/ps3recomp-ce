@@ -2,7 +2,18 @@
 
 [![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml)
 
-> **ps3recomp-ce** (community edition): [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) with [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, plus my own runtime, HLE, and input work. I review open community pull requests one at a time before merging them; [docs/upstream/](docs/upstream/README.md) records each verdict and merge convention.
+**ps3recomp-ce** (community edition) is a PlayStation 3 static recompilation toolkit built on [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp): [soyjxck's fork](https://github.com/soyjxck/ps3recomp) merged on top, the community pull requests I have reviewed and merged one at a time, and my own runtime, HLE and renderer work. It began as a fork and is now its own trunk: everything `sp00nznet/ps3recomp` has published up to v0.20.0 and #847 is in it, and it is several hundred commits past that. It has no releases of its own yet, so build it from source ([Getting Started](#getting-started)).
+
+## How this trunk differs from upstream
+
+- **Firmware behaviour is measured, not assumed.** A change to an HLE module or syscall needs evidence from a reference: RPCS3's behaviour, logs and GDB (never its source), a probe ELF run in RPCS3, or a documented console measurement. A passing test or a game that runs is not enough. The rules are in [AGENTS.md](AGENTS.md), and [.agents/skills/pr-review](.agents/skills/pr-review/SKILL.md) is the review checklist by risk tier.
+- **A differential call trace against RPCS3.** `PS3_CALLTRACE=<file>` in a port and `tools/rpcs3_probe/rpcs3_calltrace.py` against RPCS3's GDB stub record every firmware call on both sides, and `tools/hle_diff.py` compares each call's return value and the memory written behind its pointer arguments ([docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md)). Eleven audit rounds with it have fixed struct layouts, endianness, error codes and callback ABIs across cellSync, cellSpurs, cellSail, cellSaveData, cellGem, cellPad, cellKb, cellMouse, cellVideoOut, cellL10n and more.
+- **soyjxck's runtime and renderers.** The register-file draw engine over D3D12 (the backend that runs games on Windows) and over Vulkan, internal resolution scaling, MSAA, HDR output and scene-feedback snapshots, plus SPU, SPURS, PPU and lv2 fixes that came from running retail titles. soyjxck's newer work is triaged as commit series and merged as it is checked.
+- **Two renderers on Windows.** `RSX_BACKEND=vulkan` runs the same draw engine over Vulkan 1.3 instead of D3D12, and falls back to D3D12 when Vulkan cannot start; it is built when the LunarG Vulkan SDK is installed. Its shader translations are cached on disk (`PS3RECOMP_SPIRV_CACHE`), shader and pipeline builds run in parallel, and a pipeline list made on the player's machine is rebuilt at start-up, as the D3D12 engine's is. On D3D12, DLSS, DLAA and FSR (with frame generation) are available to ports that build with those SDKs.
+- **Hooks for ports.** Things a port needs that are not firmware: asking before the window closes, silent audio output, playing a host file in place of a title's movie, a post-process hook on translated fragment programs, an SDL3 build of the pad backend and DS3 pressure buttons.
+- **Upstream intake is recorded.** Pull requests, releases and soyjxck's commits are collected daily by [dysasm/ps3recomp-upstream](https://github.com/dysasm/ps3recomp-upstream). Each verdict (merged, covered or rejected, with its evidence) is one line in [docs/upstream/triage.jsonl](docs/upstream/triage.jsonl), and [docs/upstream/QUEUE.md](docs/upstream/QUEUE.md) lists what is still open ([how it works](docs/upstream/README.md)).
+
+Most of what follows is upstream's description of ps3recomp, which still applies here.
 
 ### *Because the Cell processor deserves a second life*
 
@@ -10,8 +21,8 @@
 > Turn PS3 binaries into native executables. No emulator required.
 
 **[Join the sp00nznet recomp Discord](https://discord.gg/CRpzGWZFcu)** — the
-community hub for sp00nznet's recomp projects, where ps3recomp development
-happens in the open. Good place to ask questions, show a port you are working
+community hub for sp00nznet's recomp projects, where upstream ps3recomp
+development happens in the open. Good place to ask questions, show a port you are working
 on, or find out what people are stuck on before you duplicate the effort.
 
 ---
@@ -54,7 +65,7 @@ that.
 |---|---|---|---|
 | Runtime library builds | yes | yes | yes |
 | Lifter test suites + C unit tests | yes | yes | yes |
-| Render backend | D3D12 | Metal | Vulkan (opt-in); null (headless, CI) |
+| Render backend | D3D12; Vulkan (`RSX_BACKEND=vulkan`, built with the Vulkan SDK) | Metal | Vulkan (opt-in); null (headless, CI) |
 | Runs a recompiled game, in this tree | **yes** | **no** | **no** |
 
 **The POSIX boot path runs in CI, but not yet with a retail title in this
@@ -286,13 +297,7 @@ We've written extensive docs covering every aspect of the project. Whether you'r
 
 ## Getting Started
 
-**Downloads:** each [release](https://github.com/sp00nznet/ps3recomp/releases/latest)
-includes a prebuilt SDK bundle per platform (`ps3recomp-<version>-win-x64.zip`,
-`-mac-arm64.zip`, `-linux-x64.zip`) plus `SHA256SUMS.txt`. A bundle contains the
-runtime library, its headers, the Python dependency manifest and pipeline, and
-the project template with the support sources it builds. Point `PS3RECOMP_DIR`
-at the extracted bundle just as you would at a source checkout. `VERSION.txt`
-inside it says what that platform can and cannot do yet.
+**Downloads:** ps3recomp-ce has no release bundles yet; build it from a checkout of this repository and point `PS3RECOMP_DIR` at it. Upstream's [releases](https://github.com/sp00nznet/ps3recomp/releases/latest) ship prebuilt SDK bundles per platform (`ps3recomp-<version>-win-x64.zip`, `-mac-arm64.zip`, `-linux-x64.zip`), but they are upstream's code, not this trunk's.
 
 > **Prerequisites (building from source)**: Python 3.10+ (CI uses 3.12), CMake
 > 3.20+, Ninja, and a C17/C++20 compiler: clang-cl with Visual Studio 2022 on
@@ -304,8 +309,8 @@ inside it says what that platform can and cannot do yet.
 > older compiler version is tested.
 
 ```bash
-git clone https://github.com/sp00nznet/ps3recomp.git
-cd ps3recomp
+git clone https://github.com/dysasm/ps3recomp-ce.git
+cd ps3recomp-ce
 # macOS (on Linux, use: python3 -m venv .venv)
 "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
 source .venv/bin/activate
@@ -334,7 +339,7 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) for the full walkthrough.
 
 ## Game Ports Using ps3recomp
 
-*Status as of 2026-10-12. Each port's own README carries the live detail and the run recipe.*
+*Upstream's list, as of 2026-10-12: these ports build against `sp00nznet/ps3recomp`. Each port's own README carries the live detail and the run recipe.*
 
 ### In game
 
@@ -401,7 +406,7 @@ Want to port a game? Start with the [Getting Started](#getting-started) section,
 ## Building Blocks We Leverage
 
 - **RPCS3**: a behavioural reference for HLE modules and syscalls. We read what it does and then write our own. No RPCS3 (GPL) code belongs in this tree.
-- **Direct3D 12 / Metal / Vulkan**: RSX graphics translation. D3D12 is the backend that runs games in this tree today. Metal (macOS) and Vulkan (Linux, opt-in, see [docs/BUILDING.md](docs/BUILDING.md#the-vulkan-backend-linux-opt-in)) run guest shaders on the shared draw engine. CI draws with the headless null backend.
+- **Direct3D 12 / Metal / Vulkan**: RSX graphics translation. On Windows, D3D12 and Vulkan (`RSX_BACKEND=vulkan`) run games in this tree. Metal (macOS) and Vulkan (Linux, opt-in, see [docs/BUILDING.md](docs/BUILDING.md#the-vulkan-backend-linux-opt-in)) run guest shaders on the shared draw engine. CI draws with the headless null backend.
 - **SDL2**: input and audio off Windows. `cellPad` and `cellAudio` always use their SDL2 backends on non-Windows hosts, so SDL2 is required there; on Windows they use XInput and WASAPI. SDL2 does no windowing here; each graphics backend makes its own.
 - **FFmpeg** (optional, loaded at run time): video decode for cellVdec and ATRAC3plus for cellAtrac. It is never linked and never vendored.
 
@@ -438,6 +443,8 @@ licence requires.
 
 
 ## Changelog
+
+ps3recomp-ce has no releases yet; what it changes is in its commit history, and what it took from upstream and why is in [docs/upstream/log/](docs/upstream/log/). The release notes below are upstream's, `sp00nznet/ps3recomp` v0.20.0 and earlier, all of which this trunk contains.
 
 ### v0.20.0 — *"One Hundred Eleven"* (November 2026)
 
