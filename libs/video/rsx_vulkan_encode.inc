@@ -390,34 +390,30 @@ static VkPipeline eng_pso_ms(u32 pipeline, int cls)
     if (!pipeline || pipeline > s_pipe_count) return VK_NULL_HANDLE;
     EngPipeline* p = &s_pipe[pipeline - 1];
     if (p->psoms[cls]) return p->psoms[cls];
-    if (p->failedms[cls] || !p->vs) return VK_NULL_HANDLE;
-    AcquireSRWLockExclusive(&s_pipe_lock);
-    if (!p->psoms[cls] && !p->failedms[cls]) {
-        s_build_samples = (VkSampleCountFlagBits)s_ms_n;
-        p->psoms[cls] = p->fs ? eng_build_pso(p, cls, p->fs) : VK_NULL_HANDLE;
-        s_build_samples = VK_SAMPLE_COUNT_1_BIT;
-        if (!p->psoms[cls]) p->failedms[cls] = 1;
-    }
-    ReleaseSRWLockExclusive(&s_pipe_lock);
-    return p->psoms[cls];
+    if (p->failedms[cls] || !p->vs || s_ms_n <= 1) return VK_NULL_HANDLE;
+    int built;
+    const VkPipeline pso = eng_pso_build_slot(p, &p->psoms[cls], &p->failedms[cls], cls, 0, 0, 0, &built);
+    if (built) eng_list_note(p, ENG_LIST_MS(cls));
+    return pso;
 }
 /* A new sample count (or off): twins and MSAA builds dropped, the device idle. */
 static void eng_ms_apply(int want)
 {
     vkDeviceWaitIdle(s_dev);
     for (u32 i = 0; i < s_obj_count; i++) eng_ms_drop(&s_obj[i]);
+    const VkSampleCountFlags ok = s_props.limits.framebufferColorSampleCounts & s_props.limits.framebufferDepthSampleCounts &
+                                  s_props.limits.framebufferStencilSampleCounts;
+    u32 n = (u32)want;
+    while (n > 1 && !(ok & n)) n >>= 1;
     AcquireSRWLockExclusive(&s_pipe_lock);
     for (u32 i = 0; i < s_pipe_count; i++)
         for (int k = 0; k < 3; k++) {
             if (s_pipe[i].psoms[k]) vkDestroyPipeline(s_dev, s_pipe[i].psoms[k], NULL);
             s_pipe[i].psoms[k] = VK_NULL_HANDLE; s_pipe[i].failedms[k] = 0;
         }
-    ReleaseSRWLockExclusive(&s_pipe_lock);
-    const VkSampleCountFlags ok = s_props.limits.framebufferColorSampleCounts & s_props.limits.framebufferDepthSampleCounts &
-                                  s_props.limits.framebufferStencilSampleCounts;
-    u32 n = (u32)want;
-    while (n > 1 && !(ok & n)) n >>= 1;
     s_ms_n = n ? n : 1;
+    InterlockedIncrement(&s_pipe_gen);   /* an MSAA build begun at the old count is not put in */
+    ReleaseSRWLockExclusive(&s_pipe_lock);
     fprintf(stderr, "[RSX vulkan] MSAA %s\n", s_ms_n > 1 ? (s_ms_n == 2 ? "x2" : s_ms_n == 4 ? "x4" : "x8") : "off");
 }
 
@@ -458,19 +454,17 @@ static VkPipeline eng_pso_plane(u32 pipeline, int cls, int unscaled)
     if (!p->vs || !p->hdr_plane || p->rt_count != 1 || (unscaled && p->ps_plain && s_scale != 1.0f)) return VK_NULL_HANDLE;
     if (p->psoh[cls]) return p->psoh[cls];
     if (p->failedh[cls]) return VK_NULL_HANDLE;
-    AcquireSRWLockExclusive(&s_pipe_lock);
-    if (!p->psoh[cls] && !p->failedh[cls]) {
-        s_build_plane = 1;
-        p->psoh[cls] = p->fs ? eng_build_pso(p, cls, p->fs) : VK_NULL_HANDLE;
-        s_build_plane = 0;
-        if (!p->psoh[cls]) {
-            p->failedh[cls] = 1;
-            fprintf(stderr, "[rsx engine/vulkan] HDR: highlight-plane pipeline failed (pipeline %u)\n", pipeline);
-        }
+    int built;
+    const VkPipeline pso = eng_pso_build_slot(p, &p->psoh[cls], &p->failedh[cls], cls, 0, VK_SAMPLE_COUNT_1_BIT, 1, &built);
+    if (built) eng_list_note(p, ENG_LIST_PLANE(cls));
+    else if (!pso && p->failedh[cls]) {
+        static int said = 0;
+        if (said < 8 && ++said) fprintf(stderr, "[rsx engine/vulkan] HDR: highlight-plane pipeline failed (pipeline %u)\n", pipeline);
     }
-    ReleaseSRWLockExclusive(&s_pipe_lock);
-    return p->psoh[cls];
+    return pso;
 }
+
+#include "rsx_vulkan_pipeline_list.inc"
 
 static void eng_encode_draw(const EngRecord* r)
 {
@@ -1803,6 +1797,7 @@ static int eng_init_device(void)
 static void eng_shutdown(void* user)
 {
     (void)user;
+    eng_list_stop();   /* its workers build into s_pipe */
     if (s_dev) vkDeviceWaitIdle(s_dev);
     for (u32 i = 0; i < s_obj_count; i++) if (s_obj[i].kind) eng_obj_destroy(&s_obj[i]);
     s_obj_count = s_obj_free_count = s_retired_count = 0;
@@ -1811,10 +1806,12 @@ static void eng_shutdown(void* user)
             if (s_pipe[i].pso[k]) vkDestroyPipeline(s_dev, s_pipe[i].pso[k], NULL);
             if (s_pipe[i].pso1[k]) vkDestroyPipeline(s_dev, s_pipe[i].pso1[k], NULL);
             if (s_pipe[i].psoh[k]) vkDestroyPipeline(s_dev, s_pipe[i].psoh[k], NULL);
+            if (s_pipe[i].psoms[k]) vkDestroyPipeline(s_dev, s_pipe[i].psoms[k], NULL);
         }
         free(s_pipe[i].ps_plain);
     }
     s_pipe_count = 0;
+    memset(s_pipe_keys, 0, sizeof s_pipe_keys);
     for (u32 i = 0; i < s_mod_count; i++) vkDestroyShaderModule(s_dev, s_mod[i].mod, NULL);
     s_mod_count = 0;
     for (u32 i = 0; i < s_samp_count; i++) vkDestroySampler(s_dev, s_samp[i].smp, NULL);
@@ -1933,6 +1930,7 @@ int rsx_vulkan_engine_init(u32 width, u32 height, const char* title)
         rsx_draw_engine_set_backend(NULL);
         return -1;
     }
+    eng_list_start();   /* the device, the scale, MSAA and HDR are set */
     s_active = 1;
     fprintf(stderr, "[RSX vulkan] %s (%ux%u), register-file draw engine, vsync %d, internal resolution x%.2f (%ux%u)\n",
             s_headless ? "headless" : s_display == DISP_BORDERLESS ? "borderless" : "windowed",
@@ -1943,6 +1941,7 @@ int rsx_vulkan_engine_init(u32 width, u32 height, const char* title)
 void rsx_vulkan_engine_shutdown(void)
 {
     if (!s_active) return;
+    eng_list_stop();   /* before the draw engine and its pipelines go */
     rsx_draw_engine_shutdown();
     rsx_draw_engine_set_backend(NULL);
     eng_shutdown(NULL);
@@ -1961,6 +1960,7 @@ static void eng_rescale(void)
 {
     vkDeviceWaitIdle(s_dev);
     AcquireSRWLockExclusive(&s_pipe_lock);
+    InterlockedIncrement(&s_pipe_gen);   /* a build begun with the old fragment module is not put in */
     u32 np = 0;
     for (u32 i = 0; i < s_pipe_count; i++) {
         EngPipeline* p = &s_pipe[i];
@@ -1973,6 +1973,9 @@ static void eng_rescale(void)
             p->pso[k] = VK_NULL_HANDLE; p->failed[k] = 0;
             if (p->psoh[k]) vkDestroyPipeline(s_dev, p->psoh[k], NULL);
             p->psoh[k] = VK_NULL_HANDLE; p->failedh[k] = 0;
+            /* The MSAA build reads p->fs too: kept, it went on dividing WPOS by the old scale. */
+            if (p->psoms[k]) vkDestroyPipeline(s_dev, p->psoms[k], NULL);
+            p->psoms[k] = VK_NULL_HANDLE; p->failedms[k] = 0;
         }
         np++;
     }

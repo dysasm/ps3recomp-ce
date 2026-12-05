@@ -268,6 +268,13 @@ typedef struct {
     int snapshot_linear_position; /* exact, reviewed DOD3 vertex program */
     int snapshot_alpha_kind; /* reviewed particle FP: readers 1/2, alpha-preserving writer 3 */
     VkPipeline psoh[3]; int failedh[3];
+    /* What pipeline_create was given, for the pipeline list (rsx_vulkan_pipeline_list.inc):
+     * the programs by their text hash (eng_module's), the layout and target as asked for,
+     * the key eng_pipeline_create found it by, and the builds the list holds for it. */
+    u64 key, vs_h, ps_h;
+    rsx_vertex_layout_plan layout;
+    u32 rt_fmt_raw, rt_count_raw;   /* as asked for (rt_count is clamped) */
+    u32 lflags;
 } EngPipeline;
 
 typedef struct { u64 hash; VkShaderModule mod; } EngModule;
@@ -363,6 +370,11 @@ static VkBuffer s_zero_buf; static MemAlloc s_zero_mem;
 static VkPipeline s_depth_pso, s_depth_pack_pso;
 static VkShaderModule s_helper_vs, s_helper_ps_depth, s_helper_ps_pack;
 static SRWLOCK s_pipe_lock = SRWLOCK_INIT;
+static SRWLOCK s_mod_lock = SRWLOCK_INIT;    /* s_mod; taken inside s_pipe_lock, never around it */
+/* Bumped (under s_pipe_lock) when what a build reads changes -- a rescale gives the
+ * WPOS-reading pipelines new fragment modules, a new MSAA count -- so that a build
+ * made outside the lock meanwhile is thrown away instead of installed. */
+static volatile LONG s_pipe_gen;
 static SRWLOCK s_mem_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
 
@@ -1354,11 +1366,23 @@ int rsx_host_mouse_message(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, 
 
 /* ---- shaders and pipelines ---------------------------------------------------------- */
 
-/* A shader module for the HLSL text, translated once whatever references it. */
+/* A program text's identity: the module cache's key and the pipeline list's. */
+static u64 eng_text_hash(const char* hlsl, int stage)
+{
+    return fnv1a64(hlsl, strlen(hlsl), 1469598103934665603ull ^ (u64)stage);
+}
+
+/* A shader module for the HLSL text, translated once whatever references it.
+ * Thread-safe on its own lock, and the translation (glslang, 20-150 ms the
+ * first time) runs outside it: two threads may translate the same text at
+ * once, and the second module made is dropped. */
 static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
 {
-    const u64 hash = fnv1a64(hlsl, strlen(hlsl), 1469598103934665603ull ^ (u64)stage);
-    for (u32 i = 0; i < s_mod_count; i++) if (s_mod[i].hash == hash) return s_mod[i].mod;
+    const u64 hash = eng_text_hash(hlsl, stage);
+    AcquireSRWLockShared(&s_mod_lock);
+    for (u32 i = 0; i < s_mod_count; i++)
+        if (s_mod[i].hash == hash) { const VkShaderModule m = s_mod[i].mod; ReleaseSRWLockShared(&s_mod_lock); return m; }
+    ReleaseSRWLockShared(&s_mod_lock);
     u32* words = NULL; char log[2048];
     const u32 n = rsx_hlsl_to_spirv(hlsl, stage, &words, log, sizeof log);
     if (!n) {
@@ -1372,7 +1396,16 @@ static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
     const VkResult r = vkCreateShaderModule(s_dev, &mi, NULL, &m);
     free(words);
     if (r != VK_SUCCESS) return VK_NULL_HANDLE;
+    AcquireSRWLockExclusive(&s_mod_lock);
+    for (u32 i = 0; i < s_mod_count; i++)
+        if (s_mod[i].hash == hash) {   /* another thread's translation came first */
+            const VkShaderModule had = s_mod[i].mod;
+            ReleaseSRWLockExclusive(&s_mod_lock);
+            vkDestroyShaderModule(s_dev, m, NULL);
+            return had;
+        }
     if (s_mod_count < ENG_MAX_MODULES) { s_mod[s_mod_count].hash = hash; s_mod[s_mod_count].mod = m; s_mod_count++; }
+    ReleaseSRWLockExclusive(&s_mod_lock);
     return m;
 }
 
@@ -1390,12 +1423,14 @@ static u32 eng_cube_mask(const char* ps)
     return m;
 }
 
-/* The sample count eng_build_pso builds with: 1, or s_ms_n for the MSAA
- * builds -- set under s_pipe_lock, which every build holds. */
+/* The sample count the helpers' eng_build_pso builds with: 1, or s_ms_n for
+ * the MSAA twin refresh -- set under s_pipe_lock around that one build. A
+ * guest pipeline's builds pass theirs to eng_build_pso_ex instead, so that
+ * they can run outside the lock. */
 static VkSampleCountFlagBits s_build_samples = VK_SAMPLE_COUNT_1_BIT;
-/* 1: with the HDR highlight plane as one more attachment (eng_pso_plane). */
-static int s_build_plane;
-static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
+/* plane 1: with the HDR highlight plane as one more attachment (eng_pso_plane).
+ * Reads only p's fields, which do not change once p is made, and the device. */
+static VkPipeline eng_build_pso_ex(const EngPipeline* p, int cls, VkShaderModule fs, VkSampleCountFlagBits samples, int plane)
 {
     VkPipelineShaderStageCreateInfo st[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
                                               { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
@@ -1429,7 +1464,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     rz.frontFace = rs->front_face == 0x0901u ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
 
     VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    ms.rasterizationSamples = s_build_samples;
+    ms.rasterizationSamples = samples;
 
     VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = rs->depth_test ? VK_TRUE : VK_FALSE;
@@ -1472,7 +1507,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS];
     u32 natt = p->rt_count;
     for (u32 r = 0; r < natt; r++) { bas[r] = ba; fmts[r] = p->rt_fmt; }
-    if (s_build_plane && natt < RSX_BE_MAX_COLOR_TARGETS) {   /* the plane: written whole, never blended */
+    if (plane && natt < RSX_BE_MAX_COLOR_TARGETS) {   /* the plane: written whole, never blended */
         memset(&bas[natt], 0, sizeof bas[natt]);
         bas[natt].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -1505,6 +1540,55 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
         return VK_NULL_HANDLE;
     }
     return pso;
+}
+static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
+{
+    return eng_build_pso_ex(p, cls, fs, s_build_samples, 0);
+}
+
+/* One build of a guest pipeline into its slot: the module and the generation
+ * read under s_pipe_lock, the driver's compile outside it (tens of
+ * milliseconds the first time a machine meets a pipeline), the result put in
+ * under the lock again -- unless another thread's build got there first, or a
+ * rescale or a new MSAA count came meanwhile (s_pipe_gen), and then it is
+ * dropped. *built is set when this call is the one that filled the slot.
+ * alt: the WPOS-undivided fragment module (p->fs1, made here if need be).
+ * samples 0: the MSAA count in use (s_ms_n), read with the generation. */
+static VkPipeline eng_pso_build_slot(EngPipeline* p, VkPipeline* slot, int* failed, int cls, int alt,
+                                     u32 samples, int plane, int* built)
+{
+    *built = 0;
+    if (alt && !p->fs1) {
+        const VkShaderModule m = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
+        AcquireSRWLockExclusive(&s_pipe_lock);
+        if (!p->fs1) p->fs1 = m;
+        ReleaseSRWLockExclusive(&s_pipe_lock);
+    }
+    AcquireSRWLockShared(&s_pipe_lock);
+    VkPipeline have = *slot;
+    const int was_failed = *failed;
+    const VkShaderModule fs = alt ? p->fs1 : p->fs;
+    const LONG gen = s_pipe_gen;
+    if (!samples) samples = s_ms_n;
+    ReleaseSRWLockShared(&s_pipe_lock);
+    if (have || was_failed) return have;
+    if (!fs) {
+        AcquireSRWLockExclusive(&s_pipe_lock);
+        if (gen == s_pipe_gen && !*slot) *failed = 1;
+        ReleaseSRWLockExclusive(&s_pipe_lock);
+        return VK_NULL_HANDLE;
+    }
+    VkPipeline pso = eng_build_pso_ex(p, cls, fs, (VkSampleCountFlagBits)samples, plane);
+    AcquireSRWLockExclusive(&s_pipe_lock);
+    if (gen == s_pipe_gen && !*slot && !*failed) {
+        *slot = pso;
+        if (!pso) *failed = 1; else *built = 1;
+        pso = VK_NULL_HANDLE;
+    }
+    have = *slot;
+    ReleaseSRWLockExclusive(&s_pipe_lock);
+    if (pso) vkDestroyPipeline(s_dev, pso, NULL);   /* lost the race, or made for what changed since */
+    return have;
 }
 
 /* A fragment program at the current internal resolution. */
@@ -1610,18 +1694,16 @@ static void eng_snap_find(const EngPipeline* p, const char* vs, size_t vs_len, u
     }
 }
 
+/* The modules are the caller's, made outside s_pipe_lock (eng_pipeline_create). */
 static u32 eng_pipeline_create_locked(const char* vs_hlsl, const char* ps_hlsl, const rsx_be_render_state* rs,
                                       const rsx_vertex_layout_plan* layout, u32 vertex_stride,
-                                      rsx_be_format rt_fmt, u32 rt_count)
+                                      rsx_be_format rt_fmt, u32 rt_count, VkShaderModule vs, VkShaderModule fs)
 {
-    if (!s_dev || !vertex_stride || s_pipe_count >= ENG_MAX_PIPES) return 0;
+    if (!s_dev || !vertex_stride || s_pipe_count >= ENG_MAX_PIPES || !vs || !fs) return 0;
+    const u32 rt_count_raw = rt_count;
     if (!rt_count) rt_count = 1;
     if (rt_count > RSX_BE_MAX_COLOR_TARGETS) rt_count = RSX_BE_MAX_COLOR_TARGETS;
-    VkShaderModule vs = eng_module(vs_hlsl, RSX_SPV_STAGE_VERTEX, "vp");
-    if (!vs) return 0;
     const int wp = strstr(ps_hlsl, "input.position") != NULL;
-    VkShaderModule fs = eng_fp_module(ps_hlsl);
-    if (!fs) return 0;
     EngPipeline* p = &s_pipe[s_pipe_count];
     memset(p, 0, sizeof *p);
     p->vs = vs; p->fs = fs;
@@ -1652,19 +1734,100 @@ static u32 eng_pipeline_create_locked(const char* vs_hlsl, const char* ps_hlsl, 
             }
     }
     eng_snap_find(p, vs_hlsl, vs_len, vs_hash, ps_hlsl, ps_len, ps_hash, vertex_stride, layout->mask, layout->count);
+    p->layout = *layout;
+    p->rt_fmt_raw = (u32)rt_fmt;
+    p->rt_count_raw = rt_count_raw;
     p->live = 1;
     return ++s_pipe_count;
 }
 
+/* ---- the pipeline key ------------------------------------------------------------
+ * What a pipeline is made from, hashed: the programs' texts, the render state,
+ * the layout fields the build reads, the stride and the targets. Two asks with
+ * the same inputs get the same pipeline -- the draw engine asks once per key of
+ * its own, but the pipeline list builds pipelines before the draw engine asks
+ * for them, and finds them for it by this. Under s_pipe_lock. */
+#define ENG_KEY_SLOTS (ENG_MAX_PIPES * 2u)   /* power of two */
+static struct { u64 key; u32 handle; } s_pipe_keys[ENG_KEY_SLOTS];
+
+static u64 eng_pipe_key(u64 vs_h, u64 ps_h, const rsx_be_render_state* rs, const rsx_vertex_layout_plan* layout,
+                        u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count)
+{
+    u64 h = 1469598103934665603ull;
+    h = fnv1a64(&vs_h, 8, h); h = fnv1a64(&ps_h, 8, h);
+    h = fnv1a64(rs, sizeof *rs, h);   /* u32 fields only: no padding */
+    const u32 lay[3] = { layout->mask, layout->stride, layout->count };
+    h = fnv1a64(lay, sizeof lay, h);
+    h = fnv1a64(layout->attrs, layout->count < RSX_DSP_NUM_VERTEX_ATTR ? layout->count : RSX_DSP_NUM_VERTEX_ATTR, h);
+    const u32 tail[3] = { vertex_stride, (u32)rt_fmt, rt_count };
+    h = fnv1a64(tail, sizeof tail, h);
+    return h ? h : 1;
+}
+static u32 eng_key_find(u64 key)
+{
+    for (u32 i = (u32)(key ^ (key >> 31)) & (ENG_KEY_SLOTS - 1u), n = 0; n < ENG_KEY_SLOTS; i = (i + 1u) & (ENG_KEY_SLOTS - 1u), n++) {
+        if (!s_pipe_keys[i].key) return 0;
+        if (s_pipe_keys[i].key == key) return s_pipe_keys[i].handle;
+    }
+    return 0;
+}
+static void eng_key_put(u64 key, u32 handle)
+{
+    for (u32 i = (u32)(key ^ (key >> 31)) & (ENG_KEY_SLOTS - 1u), n = 0; n < ENG_KEY_SLOTS; i = (i + 1u) & (ENG_KEY_SLOTS - 1u), n++)
+        if (!s_pipe_keys[i].key) { s_pipe_keys[i].key = key; s_pipe_keys[i].handle = handle; return; }
+}
+
+/* rsx_vulkan_pipeline_list.inc */
+static void eng_list_text(u64 hash, int stage, const char* text);
+static void eng_list_note(EngPipeline* p, u32 bit);
+#define ENG_LIST_PSO(cls)   (1u << (cls))         /* pso[cls]: at the internal resolution */
+#define ENG_LIST_PSO1(cls)  (1u << (3 + (cls)))   /* pso1[cls]: WPOS undivided */
+#define ENG_LIST_MS(cls)    (1u << (6 + (cls)))   /* psoms[cls]: MSAA */
+#define ENG_LIST_PLANE(cls) (1u << (9 + (cls)))   /* psoh[cls]: the HDR plane */
+
 static VkPipeline eng_pso_for(u32 pipeline, int cls, int unscaled);
+/* known: the builds the pipeline list already holds for this pipeline (its
+ * warm-up's), so that building them does not list them again. */
+static u32 eng_pipeline_create_ex(const char* vs_hlsl, const char* ps_hlsl,
+                                  const rsx_be_render_state* rs, const rsx_vertex_layout_plan* layout,
+                                  u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count, u32 known)
+{
+    if (!s_dev) return 0;
+    const u64 vs_h = eng_text_hash(vs_hlsl, RSX_SPV_STAGE_VERTEX), ps_h = eng_text_hash(ps_hlsl, RSX_SPV_STAGE_FRAGMENT);
+    const u64 key = eng_pipe_key(vs_h, ps_h, rs, layout, vertex_stride, rt_fmt, rt_count);
+    AcquireSRWLockShared(&s_pipe_lock);
+    u32 h = eng_key_find(key);
+    ReleaseSRWLockShared(&s_pipe_lock);
+    if (h) return h;
+    /* The translations outside the lock: glslang is 20-150 ms a program the
+     * first time, and holding the lock through it held every other build. */
+    const LONG gen = s_pipe_gen;
+    const VkShaderModule vs = eng_module(vs_hlsl, RSX_SPV_STAGE_VERTEX, "vp");
+    VkShaderModule fs = vs ? eng_fp_module(ps_hlsl) : VK_NULL_HANDLE;
+    if (!vs || !fs) return 0;
+    AcquireSRWLockExclusive(&s_pipe_lock);
+    h = eng_key_find(key);
+    if (!h) {
+        if (gen != s_pipe_gen) fs = eng_fp_module(ps_hlsl);   /* rescaled meanwhile: WPOS at the new scale */
+        h = eng_pipeline_create_locked(vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count, vs, fs);
+        if (h) {
+            EngPipeline* p = &s_pipe[h - 1];
+            p->key = key; p->vs_h = vs_h; p->ps_h = ps_h; p->lflags = known;
+            eng_key_put(key, h);
+        }
+        ReleaseSRWLockExclusive(&s_pipe_lock);
+        if (h) { eng_list_text(vs_h, RSX_SPV_STAGE_VERTEX, vs_hlsl); eng_list_text(ps_h, RSX_SPV_STAGE_FRAGMENT, ps_hlsl); }
+    } else {
+        ReleaseSRWLockExclusive(&s_pipe_lock);
+    }
+    return h;
+}
 static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_hlsl,
                                const rsx_be_render_state* rs, const rsx_vertex_layout_plan* layout,
                                u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count)
 {
     (void)user;
-    AcquireSRWLockExclusive(&s_pipe_lock);
-    const u32 h = eng_pipeline_create_locked(vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count);
-    ReleaseSRWLockExclusive(&s_pipe_lock);
+    const u32 h = eng_pipeline_create_ex(vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count, 0);
     /* The triangle pipeline here, on the engine's build thread, not at the
      * first draw on the walker (RSX_PSO_PREWARM=0: on first use). */
     { static int warm = -1;
@@ -1692,21 +1855,13 @@ static VkPipeline eng_pso_for(u32 pipeline, int cls, int unscaled)
     if (*slot) return *slot;
     if (*failed || !p->vs) return VK_NULL_HANDLE;
     LARGE_INTEGER q0, q1, qf; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
-    AcquireSRWLockExclusive(&s_pipe_lock);
-    if (!*slot && !*failed) {
-        VkShaderModule fs = p->fs;
-        if (alt) {
-            if (!p->fs1) p->fs1 = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
-            fs = p->fs1;
-        }
-        *slot = fs ? eng_build_pso(p, cls, fs) : VK_NULL_HANDLE;
-        if (!*slot) *failed = 1;
-    }
-    ReleaseSRWLockExclusive(&s_pipe_lock);
+    int built;
+    const VkPipeline pso = eng_pso_build_slot(p, slot, failed, cls, alt, VK_SAMPLE_COUNT_1_BIT, 0, &built);
+    if (built) eng_list_note(p, alt ? ENG_LIST_PSO1(cls) : ENG_LIST_PSO(cls));
     QueryPerformanceCounter(&q1);
     if (GetCurrentThreadId() == s_walker_tid)
         g_rsx_frame_pso_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
-    return *slot;
+    return pso;
 }
 
 /* ---- samplers ---------------------------------------------------------------------- */
