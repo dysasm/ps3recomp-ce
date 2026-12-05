@@ -10,7 +10,7 @@ Use this for every pull request from `sp00nznet/ps3recomp` (or anyone else) befo
 ## 1. Read and place it
 
 - Fetch the head (`git fetch sp00nz pull/N/head:refs/upstream-pr/N`) and read the whole diff against this trunk (`git diff master...refs/upstream-pr/N`). The trunk differs a lot from upstream (SPURS, the draw engine, presenters, lwcond, the fragment decompiler were rewritten): a clean merge does not mean the change still fits.
-- Check `docs/UPSTREAM_PRS.md` for an earlier "trial" note: it says how a first merge went, not whether the change is right.
+- Check its line in `docs/upstream/triage.jsonl` (`grep '#N"' docs/upstream/triage.jsonl`) for an earlier verdict or "trial" note: a trial note says how a first merge went, not whether the change is right. Items not triaged yet come from the daily inbox of `dysasm/ps3recomp-upstream`.
 - Write down what the change claims about the console (a return value, an error code, a struct layout, a timing) and what evidence the PR gives for it. "It fixed game X" is not evidence about the firmware.
 - Classify it with the table below. A pull request that touches several areas takes the highest tier.
 
@@ -41,7 +41,7 @@ When in doubt, use the higher tier.
 - If the measurement disagrees with the PR, merge it and fix it in a separate commit right after, or reject it; say which RPCS3 measurement the fix is based on, and name the commit a bug came from (`git blame`) when it predates the PR.
 - Run: unit tests (`ctest`), every `tools/test_*.py`, the PR's own tests, and the mutation check of any new test (build it against `git show HEAD~:<file>` copies; it must fail there).
 - Grep the diff and commit messages for title names, title IDs, port switches and personal paths before any push.
-- Move the PR's row in `docs/UPSTREAM_PRS.md` to Merged / Rejected / Already covered with a one-line reason that names the evidence (e.g. "measured in RPCS3: ...").
+- Update the item's line in `docs/upstream/triage.jsonl` (verdict `merged` with the trunk commit, `rejected` or `covered`, the head it was judged at, a one-line reason that names the evidence, e.g. "measured in RPCS3: ...") and run `python tools/upstream_queue.py` so `QUEUE.md` and `log/` follow.
 - For tier 3-4, a port is rebuilt against the new trunk and played through the touched paths before the port's submodule pointer moves.
 
 ## Known pitfalls
