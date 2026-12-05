@@ -4,6 +4,9 @@
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 int g_resv_store_active;
+/* the fork's runtime: no page is watched, all memory committed */
+void vm_watch_touch(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
+int vm_commit_reserved(void* p, uint64_t n) { (void)p; (void)n; return 1; }
 uint32_t g_ww_lo, g_ww_hi;
 void ppu_resv_break_store(uint64_t ea) { (void)ea; }
 void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
@@ -79,8 +82,9 @@ int main(int argc, char** argv)
     for (unsigned i = 0; i < sizeof(settings) / sizeof(settings[0]); ++i) {
         compat(settings[i]);
         int before_stat = stat_calls, before_file = file_calls;
+        /* funcStat's ERR_NODATA: CBRESULT, as measured in RPCS3 (0x8002B401) */
         assert(load("MISSING") == (!strcmp(settings[i], "1") ?
-               CELL_OK : CELL_SAVEDATA_ERROR_NODATA));
+               CELL_OK : CELL_SAVEDATA_ERROR_CBRESULT));
         assert(legacy_load("MISSING") == CELL_OK);
         assert(stat_calls == before_stat + 2 && file_calls == before_file);
         force_error = 1;
@@ -97,12 +101,12 @@ int main(int argc, char** argv)
     assert(legacy_load("PRESENT") == CELL_OK);
     assert(!memcmp(vm_base + 0x500, payload, sizeof(payload)));
     int before = file_calls;
-    assert(load("MISSING") == CELL_SAVEDATA_ERROR_NODATA);
+    assert(load("MISSING") == CELL_SAVEDATA_ERROR_CBRESULT);
     assert(file_calls == before && !memcmp(vm_base + 0x500, payload, sizeof(payload)));
     assert(legacy_load("MISSING") == CELL_OK);
     assert(file_calls == before && !memcmp(vm_base + 0x500, payload, sizeof(payload)));
     /* Calling the legacy entry must not re-enable the override for AutoLoad2. */
-    assert(load("MISSING") == CELL_SAVEDATA_ERROR_NODATA);
+    assert(load("MISSING") == CELL_SAVEDATA_ERROR_CBRESULT);
     free(vm_base);
     puts("PASS AutoLoad2 missing slots, unchanged legacy AutoLoad, exact opt-in, callbacks and real save/load round trip");
     return 0;

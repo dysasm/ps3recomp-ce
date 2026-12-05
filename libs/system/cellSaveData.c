@@ -1373,11 +1373,19 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
      * Do not apply that override globally to AutoLoad2: reporting success for
      * a missing slot makes Eternal Sonata reuse the previous slot's preview
      * buffer, displaying phantom saves. Ports relying on the old AutoLoad2
-     * result can explicitly opt in without affecting the legacy entry. */
+     * result can explicitly opt in without affecting the legacy entry.
+     *
+     * The error is CELL_SAVEDATA_ERROR_CBRESULT, the SDK's "a callback
+     * returned an error": measured in RPCS3 on a PhyreEngine title's first
+     * boot (no save), funcStat answers CBRESULT_ERR_NODATA (-4) and the call
+     * fails with 0x8002B401; the title then asks whether to create a save.
+     * savedata_execute() reports that callback result as ERROR_NODATA, which
+     * only the compat switch below looks at. */
     s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
-    const char* nodata_ok = getenv("PS3_SAVEDATA_AUTOLOAD_NODATA_OK");
-    if (r == CELL_SAVEDATA_ERROR_NODATA && nodata_ok && !strcmp(nodata_ok, "1"))
-        return CELL_OK;
+    if (r == CELL_SAVEDATA_ERROR_NODATA) {
+        const char* nodata_ok = getenv("PS3_SAVEDATA_AUTOLOAD_NODATA_OK");
+        return nodata_ok && !strcmp(nodata_ok, "1") ? CELL_OK : CELL_SAVEDATA_ERROR_CBRESULT;
+    }
     return r;
 }
 
