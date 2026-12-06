@@ -39,7 +39,7 @@ KINDS = ("pr", "commit", "series", "release")
 
 
 def load(path):
-    items, errors, seen = [], [], set()
+    items, errors, seen, seen_commits, seen_ranks = [], [], set(), {}, {}
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -63,8 +63,23 @@ def load(path):
             errors.append(f"{where}: a pr needs the head it was judged at")
         if r.get("kind") in ("commit", "series") and not r.get("commits"):
             errors.append(f"{where}: a {r.get('kind')} needs its commit ids")
+        for c in r.get("commits") or []:
+            if c in seen_commits:
+                errors.append(f"{where}: commit {c[:8]} already covered by {seen_commits[c]}")
+            else:
+                seen_commits[c] = r.get("id")
+        if r.get("verdict") == "merged" and not r.get("trunk"):
+            errors.append(f"{where}: a merged verdict needs its trunk commit(s)")
         if (r.get("verdict") == "candidate") != (r.get("rank") is not None):
             errors.append(f"{where}: rank is for candidates, and every candidate has one")
+        if r.get("verdict") == "candidate":
+            rk = r.get("rank")
+            if not isinstance(rk, int) or isinstance(rk, bool) or rk < 1:
+                errors.append(f"{where}: candidate rank must be a positive integer")
+            elif rk in seen_ranks:
+                errors.append(f"{where}: duplicate candidate rank {rk} (already used by {seen_ranks[rk]})")
+            else:
+                seen_ranks[rk] = r.get("id")
         if r.get("tier") is not None and r.get("tier") not in range(5):
             errors.append(f"{where}: tier is 0-4 or null")
         items.append(r)
