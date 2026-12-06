@@ -2,16 +2,16 @@
 
 [![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml) [![Actions lockfile](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml)
 
-**ps3recomp-ce** (community edition) is a PlayStation 3 static recompilation toolkit (PPU/SPU lifters, LV2 runtime, HLE firmware libraries, and RSX renderers) built on [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) up to v0.20.0 + `#847`, [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp), 31+ individually reviewed community PRs, and RPCS3-measured HLE and renderer work. It has no prebuilt releases yet — build from source and point `PS3RECOMP_DIR` at your checkout.
+PlayStation 3 static recompilation toolkit — community edition combining [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp), [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp), reviewed community PRs, and RPCS3-verified HLE and renderer work. Build from source and point `PS3RECOMP_DIR` at your checkout.
 
-## Comparison: `ps3recomp-ce` vs `sp00nznet` vs `soyjxck`
+## Comparison
 
-Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxck/ps3recomp` at `00b1038e`). Legend: ✅ included · ➖ partial or different implementation · ⏳ queued in [docs/upstream/QUEUE.md](docs/upstream/QUEUE.md) · ❌ not present.
+✅ included · ➖ partial or different · ⏳ queued ([QUEUE.md](docs/upstream/QUEUE.md)) · ❌ not present
 
 | Area | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
-| **RPCS3-measured HLE bug fixes & verification** (`PS3_CALLTRACE`, `hle_diff.py`, 11 audit rounds, save/audio/SPU fixes) | ✅ | ➖ | ➖ |
-| **Community PRs past v0.20.0 / `#847`** (31+ reviewed & merged individually) | ✅ | ❌ | ❌ |
+| **RPCS3-verified HLE fixes & audit tooling** (`PS3_CALLTRACE`, `hle_diff.py`, save/audio/SPU fixes) | ✅ | ➖ | ➖ |
+| **Reviewed community PRs** (merged individually past upstream releases) | ✅ | ❌ | ❌ |
 | **Register-file RSX draw engine** (D3D12 & Vulkan) + FIFO walker packets | ✅ | ❌ | ✅ |
 | **Windows Vulkan 1.3 renderer** (`RSX_BACKEND=vulkan`, startup pipeline list, lock-free builds) | ✅ | ❌ | ➖ |
 | **D3D12 upscalers & frame generation** (DLSS/DLAA, FSR, per-object motion) | ✅ | ❌ | ✅ |
