@@ -400,6 +400,7 @@ SOURCE_PREAMBLE = """\
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "ps3_fma.h"   /* correctly rounded fma without hardware FMA (runtime/ppu/ps3_fma.h) */
 
 /* A branch the float helpers take only for a NaN result. MSVC's cl (which
  * builds the conformance driver) has no __builtin_expect. */
@@ -438,7 +439,9 @@ static inline uint64_t ppu_f2i64(double v, int rn)
  * operation with no NaN inputs produces the DEFAULT QNaN
  * 0x7FF8000000000000 (positive). x86's default "real indefinite" is
  * NEGATIVE (0xFFF8...), so plain C expressions diverge on every inf-inf,
- * 0*inf and 0/0. The fmadd family also needs a REAL fused fma(): the
+ * 0*inf and 0/0. The fmadd family also needs a REAL fused fma() (ps3_fma: the
+ * instruction with -mfma, else an exact integer version; a C-runtime fma() can be
+ * inexact, as mingw-w64's is): the
  * unfused a*b+c double-rounds away cancellation residuals (newlib atan2's
  * argument reduction depends on the fused residual; wave's colour wheel
  * painted garbage without it). */
@@ -498,7 +501,7 @@ PPU_COLD_FN static double ppu_fmadd_nan(double a, double c, double b)
 }
 static inline double ppu_fmadd_core(double a, double c, double b, int neg_b, int neg_res)
 {
-    const double r = fma(a, c, neg_b ? -b : b);
+    const double r = ps3_fma(a, c, neg_b ? -b : b);
     if (PPU_FP_NAN_RESULT(r)) return ppu_fmadd_nan(a, c, b);   /* any NaN input lands here */
     return neg_res ? -r : r;
 }
