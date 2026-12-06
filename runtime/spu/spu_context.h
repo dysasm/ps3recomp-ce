@@ -1029,12 +1029,15 @@ void spu_indirect_branch(spu_context* ctx);
 #if defined(PS3RECOMP_CTX_TRAMPOLINE) || (defined(_WIN32) && !defined(PS3RECOMP_SPU_TLS_TRAMPOLINE))
 /* Where thread-locals are emulated (a call each) it is the context's, and on
  * Windows, where each access is four loads and, from clang-cl, a test of the
- * thread's initialisation. The context is called ctx wherever this is used,
- * lifted code included; a program that has a variable of its own by this name
- * asks for PS3RECOMP_SPU_TLS_TRAMPOLINE. */
-#define g_spu_trampoline_fn (ctx->trampoline_fn)
+ * thread's initialisation. The context is called ctx wherever g_spu_trampoline_fn
+ * is used directly (lifted code included); helper macros and callers with another
+ * variable name use SPU_TRAMPOLINE_FN(c). A program that has a variable of its own
+ * named g_spu_trampoline_fn asks for PS3RECOMP_SPU_TLS_TRAMPOLINE. */
+#define SPU_TRAMPOLINE_FN(c) ((c)->trampoline_fn)
+#define g_spu_trampoline_fn  SPU_TRAMPOLINE_FN(ctx)
 #else
 extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+#define SPU_TRAMPOLINE_FN(c) g_spu_trampoline_fn
 #endif
 
 /* Ring of the last PCs this SPU thread executed, for the unlifted-branch
@@ -1182,7 +1185,7 @@ static inline void spu_hop(spu_context* ctx, void (*tf)(spu_context*))
  * none remain. The one central hook site for the faithful execution model. */
 #define SPU_DRAIN(ctx) do {                                    \
         spu_depth_guard_check(ctx);                            \
-        while (g_spu_trampoline_fn) {                           \
+        while (SPU_TRAMPOLINE_FN(ctx)) {                        \
             /* SPU_TAILRET=1: a pending transfer whose target equals the   \
              * link register IS a return. SPU_RET only recognises `bi $r0`;\
              * code returning through another register (`bi $r6`, r6 = the \
@@ -1193,11 +1196,11 @@ static inline void spu_hop(spu_context* ctx, void (*tf)(spu_context*))
             if (spu_tailret_enabled() && (ctx)->host_depth > 0 &&          \
                 (((uint32_t)(ctx)->pc & SPU_LS_MASK) ==                    \
                  ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK))) {                 \
-                g_spu_trampoline_fn = 0;                                   \
+                SPU_TRAMPOLINE_FN(ctx) = 0;                                \
                 break;                                                     \
             }                                                              \
-            void (*_tf)(spu_context*) = g_spu_trampoline_fn;    \
-            g_spu_trampoline_fn = 0;                            \
+            void (*_tf)(spu_context*) = SPU_TRAMPOLINE_FN(ctx); \
+            SPU_TRAMPOLINE_FN(ctx) = 0;                         \
             spu_hop((ctx), _tf);                               \
             if ((ctx)->int_enable &&                            \
                 ((ctx)->event_status & (ctx)->event_mask))      \
@@ -1240,13 +1243,13 @@ void spu_direct_init(void);
             (ctx)->steps && !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&    \
             !((ctx)->int_enable && ((ctx)->event_status & (ctx)->event_mask))) \
             __attribute__((musttail)) return FN(ctx);                         \
-        g_spu_trampoline_fn = FN;                                             \
+        SPU_TRAMPOLINE_FN(ctx) = FN;                                          \
         return;                                                               \
     } while (0)
 #else
 #define SPU_DIRECT(ctx, PC, FN) do {                                          \
         (ctx)->pc = (PC);                                                     \
-        g_spu_trampoline_fn = FN;                                             \
+        SPU_TRAMPOLINE_FN(ctx) = FN;                                          \
         return;                                                               \
     } while (0)
 #endif
@@ -1258,7 +1261,7 @@ void spu_direct_init(void);
 #define SPU_RET(ctx) do {                                      \
         (ctx)->pc = (ctx)->gpr[0]._u32[0];                     \
         if ((ctx)->host_depth == 0)                            \
-            g_spu_trampoline_fn = spu_indirect_branch;         \
+            SPU_TRAMPOLINE_FN(ctx) = spu_indirect_branch;      \
         return;                                                \
     } while (0)
 
@@ -1268,7 +1271,7 @@ void spu_direct_init(void);
  * the guest is going, and spu_drain_call's return-address check can then
  * never match -- it restarts dispatch from r0's stale value instead. Same
  * host-frame return as SPU_RET, publishing the register actually branched. */
-#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        g_spu_trampoline_fn = spu_indirect_branch;                 return;                                                    } while (0)
+#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        SPU_TRAMPOLINE_FN(ctx) = spu_indirect_branch;              return;                                                    } while (0)
 
 /* ---------------------------------------------------------------------------
  * The common case of four runtime calls, in line where lifted code makes them
