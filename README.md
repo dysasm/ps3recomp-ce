@@ -69,7 +69,7 @@ PlayStation 3 static recompilation toolkit (community edition), maintained by [@
 | Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
 | Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
-| Single SPURS task queue, `GETLLAR` wake-on-write, inline lifted channels | ⏳ | ❌ | ✅ |
+| Single SPURS task queue, `GETLLAR` wake-on-write, inline lifted channels | ✅ | ❌ | ✅ |
 | SPU whole-function region lifting (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
 
 </details>
