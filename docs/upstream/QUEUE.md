@@ -11,7 +11,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 | 3 | [soyjxck f62ee7800740..1cc](https://github.com/soyjxck/ps3recomp/compare/f62ee780074007ffd49b15d4bfdf28a5ffbad448~1...1ccf313acacd288897d554abf67f15429d3dae26) Imports, conditions and event queues: the fast import call without the full frame and lwmutex words inline; wake after unlock; GCM ring-full wake off Windows; recent-target table for indirect calls (4 commits) | 4 | PPU-side sync and import call overhead | needs a port: 1 hunk; f62ee780 to reconcile with g_icall_cache | lwmutex lock/unlock 20 to 16 ns and fewer futile wake-ups for every title; f62ee780 overlaps the trunk's own 4096-entry g_icall_cache in ppu_loader.cpp (keep one); 27e9f895 has 1 hunk in ppu_hle.cpp |
 | 4 | [soyjxck 06dede5fa3f9..e63](https://github.com/soyjxck/ps3recomp/compare/06dede5fa3f90500227994693dccc8f9b5795e5c~1...e63bd781c897eaccd930b69938228d36841351a9) D3D12: kept vertex buffers in GPU memory, shared bindings for snapshot-copy draws, fewer per-draw writes, an optional encoder thread (RSX_ENCODE_THREAD), MSAA resolve and clear on use (11 commits) | 2 | D3D12 GPU and walker time per frame | needs a port: 4+ hunks in rsx_d3d12_engine.c | upstream replays show GPU frame time 6.7 to 0.5 ms from moving kept vertex buffers out of UPLOAD heaps (250f8b4c); the trunk reworked rsx_d3d12_engine.c (its own DLSS/FSR passes, snapshots), so 06dede5f stops on 4 hunks; 250f8b4c alone is the first to try |
 
-## To evaluate (38)
+## To evaluate (36)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -38,11 +38,9 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
 | [sp00nznet #706](https://github.com/sp00nznet/ps3recomp/pull/706) sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | 2 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
-| [sp00nznet #718](https://github.com/sp00nznet/ps3recomp/pull/718) rsx draw engine: a converted-vertex cache; a repeated draw is not fetched, converted and staged again | 2 | needs a port: draw-engine converted-vertex cache; 16 hunks |
 | [sp00nznet #757](https://github.com/sp00nznet/ps3recomp/pull/757) rsx_vp_decompiler: read the transform branch bits at run time, one program for every value | 2 | needs a port: run-time VP branch bits; 6 hunks |
 | [sp00nznet #807](https://github.com/sp00nznet/ps3recomp/pull/807) fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | 2 | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
 | [sp00nznet #808](https://github.com/sp00nznet/ps3recomp/pull/808) fix(metal): never let a window nobody can see pace the presenter | 2 | needs a port: Metal present guard; same as #807 for Metal |
-| [sp00nznet #879](https://github.com/sp00nznet/ps3recomp/pull/879) D3D12: decode complete fragment programs beyond 4 KiB | 2 | trial: conflict resolved: the trunk's cube-map aware `rsx_fp_decompile_ex` gets the full size; its test (`test_d3d12_long_fp`) needs `RSX_FP_HLSL_BUFFER_SIZE` in a header and `rsx_fp_texture_units`, which this tree's fragment decompiler does not have |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
 | [sp00nznet #886](https://github.com/sp00nznet/ps3recomp/pull/886) D3D12: expand non-indexed guest points with selected sprite coordinates | 2 | trial: cherry-picked, without the shared test-fixture commits (#882 is merged); its test (`test_d3d12_point_upload`) needs the same draw-engine stand-ins as `test_d3d12_drop_stats` |
 | [sp00nznet #896](https://github.com/sp00nznet/ps3recomp/pull/896) video/vertex: SSE4.1 & ARM64 NEON vertex compaction, WC stream writes, and fast index remap | 2 | needs a port: conflicts in `rsx_vertex_compact.c` and `rsx_vertex_compact.h` |
@@ -63,4 +61,4 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 ## Decided
 
-35 merged, 24 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+36 merged, 25 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
