@@ -1,8 +1,8 @@
 # ps3recomp-ce
 
-[![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml) [![Actions lockfile](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml)
+[![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml) [![Actions lockfile](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml) [![License: MIT](https://img.shields.io/github/license/dysasm/ps3recomp-ce)](LICENSE)
 
-PlayStation 3 static recompilation toolkit — an independent community edition maintained by [@dysasm](https://github.com/dysasm), extending [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) and [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp) with original RPCS3-verified HLE audit tooling and fixes, D3D12/Vulkan renderer work (DLSS/FSR, Windows Vulkan pipeline pre-building), port hooks, and individually reviewed community PRs. Build from source and point `PS3RECOMP_DIR` at your checkout.
+PlayStation 3 static recompilation toolkit (community edition), maintained by [@dysasm](https://github.com/dysasm): unifying original RPCS3-verified HLE, runtime, and renderer work with the best reviewed improvements from across the ecosystem into one toolkit. Build from source and point `PS3RECOMP_DIR` at your checkout.
 
 ## Comparison
 
@@ -133,6 +133,20 @@ cmake --build templates/project/build
 
 ## Upstream, legal & license
 
-Clean-room implementations only — no proprietary Sony code, firmware, or keys ([docs/FIRMWARE_LLE.md](docs/FIRMWARE_LLE.md)); RPCS3 is used strictly as a behavioural reference (logs/GDB), never as a code source. Upstream ports, releases, and community Discord live at [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp).
+Clean-room implementations only (no proprietary Sony code, firmware, or keys; see [docs/FIRMWARE_LLE.md](docs/FIRMWARE_LLE.md)). RPCS3 is used strictly as a behavioural reference (logs/GDB), never as a code source.
 
-MIT License ([LICENSE](LICENSE)). Community edition developed and maintained by [@dysasm](https://github.com/dysasm), building on ps3recomp by Ned Heller ([@sp00nznet](https://github.com/sp00nznet)), runtime/renderer work by [@soyjxck](https://github.com/soyjxck), and all contributors in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+<details>
+<summary><strong>Tracked upstream forks &amp; sources</strong></summary>
+
+Upstream commits, pull requests, and releases are archived daily by [dysasm/ps3recomp-upstream](https://github.com/dysasm/ps3recomp-upstream) and reviewed individually against this trunk ([docs/upstream/QUEUE.md](docs/upstream/QUEUE.md)):
+
+- [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp): original upstream project (ports, prebuilt releases, community Discord)
+- [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp): register-file draw engine, Vulkan/D3D12, SPU/SPURS work
+- [JonathanDC64/ps3recomp](https://github.com/JonathanDC64/ps3recomp): D3D12/DLSS/HDR and SPU SIMD work
+- [tekulvw/ps3recomp](https://github.com/tekulvw/ps3recomp): HLE, VFS, GCM, and RUDP fixes
+- [mario910/ps3recomp](https://github.com/mario910/ps3recomp): SPURS, SPU, and RSX fixes
+- [Ariq139/ps3recomp](https://github.com/Ariq139/ps3recomp): SPURS JobQueue and SPU/GCM performance work
+
+</details>
+
+MIT License ([LICENSE](LICENSE)). Community edition maintained by [@dysasm](https://github.com/dysasm), built on ps3recomp by Ned Heller ([@sp00nznet](https://github.com/sp00nznet)) and all contributors in [CONTRIBUTORS.md](CONTRIBUTORS.md).
