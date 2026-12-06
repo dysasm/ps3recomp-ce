@@ -251,4 +251,7 @@ u32 rsx_fp_code_hash(const u8* ucode, u32 max_bytes);
 /* The texture units a program samples (TEX, TXP, TXD, TXL, TXB, TEXBEM,
  * TXPBEM), as a bit mask; 0xFFFF if the program does not parse. */
 u32 rsx_fp_texture_mask(const u8* ucode, u32 max_bytes);
+#ifndef RSX_FP_HLSL_BUFFER_SIZE
+#define RSX_FP_HLSL_BUFFER_SIZE (256u * 1024u)
+#endif
 #endif /* PS3RECOMP_RSX_FP_DECOMPILER_H */
