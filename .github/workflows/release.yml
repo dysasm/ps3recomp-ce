@@ -110,7 +110,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.15'
 
       # A tag can be pushed at any commit, including one that never went through
       # the push workflows. Re-running the suites here is what makes "downloaded
