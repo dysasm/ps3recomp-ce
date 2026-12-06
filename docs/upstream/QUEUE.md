@@ -11,7 +11,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 | 3 | [soyjxck f62ee7800740..1cc](https://github.com/soyjxck/ps3recomp/compare/f62ee780074007ffd49b15d4bfdf28a5ffbad448~1...1ccf313acacd288897d554abf67f15429d3dae26) Imports, conditions and event queues: the fast import call without the full frame and lwmutex words inline; wake after unlock; GCM ring-full wake off Windows; recent-target table for indirect calls (4 commits) | 4 | PPU-side sync and import call overhead | needs a port: 1 hunk; f62ee780 to reconcile with g_icall_cache | lwmutex lock/unlock 20 to 16 ns and fewer futile wake-ups for every title; f62ee780 overlaps the trunk's own 4096-entry g_icall_cache in ppu_loader.cpp (keep one); 27e9f895 has 1 hunk in ppu_hle.cpp |
 | 4 | [soyjxck 06dede5fa3f9..e63](https://github.com/soyjxck/ps3recomp/compare/06dede5fa3f90500227994693dccc8f9b5795e5c~1...e63bd781c897eaccd930b69938228d36841351a9) D3D12: kept vertex buffers in GPU memory, shared bindings for snapshot-copy draws, fewer per-draw writes, an optional encoder thread (RSX_ENCODE_THREAD), MSAA resolve and clear on use (11 commits) | 2 | D3D12 GPU and walker time per frame | needs a port: 4+ hunks in rsx_d3d12_engine.c | upstream replays show GPU frame time 6.7 to 0.5 ms from moving kept vertex buffers out of UPLOAD heaps (250f8b4c); the trunk reworked rsx_d3d12_engine.c (its own DLSS/FSR passes, snapshots), so 06dede5f stops on 4 hunks; 250f8b4c alone is the first to try |
 
-## To evaluate (42)
+## To evaluate (44)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -30,6 +30,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 | [sp00nznet #884](https://github.com/sp00nznet/ps3recomp/pull/884) SPURS: keep event bindings tied to the attached queue incarnation | 4 | needs a port: stacked on #883 |
 | [sp00nznet #899](https://github.com/sp00nznet/ps3recomp/pull/899) spurs: throttle _cellSpursSendSignal and 4096-command idle chain logs | 4 | conflicts in `cellSpurs.c` (trunk already rate-limits `_cellSpursSendSignal`; the 4096-command log is still unthrottled) |
 | [sp00nznet #901](https://github.com/sp00nznet/ps3recomp/pull/901) perf(spurs): add an optional lane count | 4 | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
+| [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [sp00nznet #734](https://github.com/sp00nznet/ps3recomp/pull/734) fix(fs): keep plain opens of SDATA raw; cache decrypted NPD files outside the source tree | 3 | trial: conflict resolved: test stubs next to the trunk's; `test_ppu_fs_sdata_open` failed after the trial merge |
 | [sp00nznet #735](https://github.com/sp00nznet/ps3recomp/pull/735) feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | 3 | needs a port: lifted longjmp (opt-in); 8 hunks |
 | [sp00nznet #740](https://github.com/sp00nznet/ps3recomp/pull/740) feat(osk): opt-in SDL2 OSK dialog on the Vulkan game window | 3 | needs a port: SDL2 OSK for the Linux Vulkan window; the Vulkan presenter was reworked |
@@ -39,6 +40,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 | [sp00nznet #812](https://github.com/sp00nznet/ps3recomp/pull/812) cellVdec: write an RGB picture only after the FIFO walker has caught up | 3 | trial: conflict resolved: after the trunk's ring-recycle wake |
 | [sp00nznet #824](https://github.com/sp00nznet/ps3recomp/pull/824) audio: a lock-free SPSC frame ring for pull-model host backends | 3 | trial: merged cleanly |
 | [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
+| [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
 | [sp00nznet #706](https://github.com/sp00nznet/ps3recomp/pull/706) sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | 2 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
 | [sp00nznet #718](https://github.com/sp00nznet/ps3recomp/pull/718) rsx draw engine: a converted-vertex cache; a repeated draw is not fetched, converted and staged again | 2 | needs a port: draw-engine converted-vertex cache; 16 hunks |
@@ -67,4 +69,4 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 ## Decided
 
-26 merged, 23 already covered, 6 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+30 merged, 23 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
