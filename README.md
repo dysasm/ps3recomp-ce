@@ -20,7 +20,7 @@ Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxc
 | Area | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
 | **RPCS3-measured HLE bug fixes & verification** (`PS3_CALLTRACE`, `hle_diff.py`, 11 audit rounds, save/audio/SPU fixes) | ✅ | ➖ | ➖ |
-| **Community PRs past v0.20.0 / `#847`** (26+ reviewed & merged individually) | ✅ | ❌ | ❌ |
+| **Community PRs past v0.20.0 / `#847`** (31+ reviewed & merged individually) | ✅ | ❌ | ❌ |
 | **Register-file RSX draw engine** (D3D12 & Vulkan) + FIFO walker packets | ✅ | ❌ | ✅ |
 | **Windows Vulkan 1.3 renderer** (`RSX_BACKEND=vulkan`, startup pipeline list, lock-free builds) | ✅ | ❌ | ➖ |
 | **D3D12 upscalers & frame generation** (DLSS/DLAA, FSR, per-object motion) | ✅ | ❌ | ✅ |
@@ -41,7 +41,7 @@ Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxc
 | `cellAudioAddData` / `Add2chData` / `Add6chData` &amp; per-key notify slots (`#869`) | ✅ | ❌ | ❌ |
 | `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
 | `ppu_lifter` `mfspr 268/269` timebase reads &amp; PRX stack-arg HLE bridge (`#845`) | ✅ | ❌ | ❌ |
-| 26+ community PRs reviewed &amp; merged past v0.20.0 / `#847` | ✅ | ❌ | ❌ |
+| 31+ community PRs reviewed &amp; merged past v0.20.0 / `#847` | ✅ | ❌ | ❌ |
 | Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
 | Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
 
@@ -73,6 +73,7 @@ Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxc
 
 | Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
+| `spu_shufb` in 9 SSE4.1 ops (`#716`, 4.7M brute-force verified) &amp; `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ❌ | ➖ |
 | `spu_drain_call` fast return (`#888`) &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ❌ |
 | Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
@@ -89,6 +90,7 @@ Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxc
 |---|---|---|---|
 | Window close-confirmation hook (`rsx_host_window_on_close`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ❌ |
 | Host movie redirect hook (`sail_movie_redirect_hook`) &amp; Media Foundation `sail_movie` decoder | ✅ | ❌ | ❌ |
+| Lock-free SPSC stereo audio ring (`libs/audio/audio_ring.h`, `#824`) &amp; opt-in macOS AppKit OSK (`#749`) | ✅ | ❌ | ❌ |
 | DualShock 3 pressure-sensitive buttons | ✅ | ❌ | ❌ |
 | SDL3 pad backend | ✅ (opt-in, delay-loaded on Windows; SDL2 kept on Linux/macOS) | ❌ | ✅ (SDL3 required on Linux/macOS/Android) |
 | Built-in ATRAC3plus decoder (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF to `at3_stub`) | ✅ | ✅ | ❌ |
