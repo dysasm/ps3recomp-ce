@@ -880,6 +880,10 @@ extern "C" void ps3_ct_leave(ps3_ct_call* c, ppu_context* ctx)
     }
 }
 
+extern "C" __attribute__((noinline)) void ps3_hle_call_full(uint32_t nid, ppu_context* ctx, void* ra);
+
+/* The full call is a function of its own: it keeps 2 KB of diagnostics on the
+ * stack and an unwind frame, and every fast call set those up as well. */
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
     ps3_ct_scope _ct(PS3_CT_HLE, nid, ctx);   /* PS3_CALLTRACE; first, so it closes last */
@@ -892,7 +896,11 @@ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
         const uint64_t toc = ctx->gpr[2], sp = ctx->gpr[1];
         if (f(ctx)) { ctx->gpr[2] = toc; vm_write64(sp + 0x28, toc); return; }
     }
+    ps3_hle_call_full(nid, ctx, __builtin_return_address(0));
+}
 
+extern "C" __attribute__((noinline)) void ps3_hle_call_full(uint32_t nid, ppu_context* ctx, void* ra)
+{
     /* HLE_BT_EVERY=<n>: dump the calling thread's guest stack every nth HLE
      * call it makes. WAITBT_EVERY only samples threads that are blocking on an
      * event queue, which misses a thread that stops looping while it is BUSY --
@@ -959,11 +967,11 @@ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
     /* Guest-PC breadcrumb for the sampling profiler (see lv2_syscall). */
     /* The host return address, named only when a profiler reads it: naming
      * it here was a binary search over every lifted function per call. */
-    ppu_prof_stamp_ra(ctx, __builtin_return_address(0));
+    ppu_prof_stamp_ra(ctx, ra);
     /* PPU_WAITPROF: nothing below touches the thread-local name when it is off
      * -- on macOS every thread-local access is a call, on every HLE call. */
     const int _wp_on = ppu_waitprof_on();
-    const unsigned _site = _wp_on ? ppu_prof_resolve_host(__builtin_return_address(0)) : 0;
+    const unsigned _site = _wp_on ? ppu_prof_resolve_host(ra) : 0;
     struct _WpGuard { unsigned tid, site; uint64_t t0; const char* prev; int on;
         ~_WpGuard() { if (!on) return;
                       ppu_waitprof_add(tid, site, 0, tl_wp_name ? tl_wp_name : "(hle)",
