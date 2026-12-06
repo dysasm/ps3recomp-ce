@@ -93,6 +93,9 @@
 #include <string.h>
 #include <strings.h>
 #include "ps3emu/log_first.h"
+#if defined(PS3RECOMP_NATIVE_OSK_MACOS) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)
+#include "../misc/osk_native.h"   /* the OSK sheet attaches to the game window */
+#endif
 
 /* ------------------------------------------------------------------------- */
 
@@ -1046,6 +1049,9 @@ static int create_window_impl(const char* title)
     }
 
     [s_window makeKeyAndOrderFront:nil];
+#if defined(PS3RECOMP_NATIVE_OSK_MACOS) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)
+    osk_native_macos_set_window((__bridge void*)s_window);
+#endif
     [NSApp activateIgnoringOtherApps:YES];
     note_view_size();
     {   NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
@@ -7831,7 +7837,8 @@ static int pump_messages_impl(void)
             if (!ev) break;
             /* Cmd-Q reaches the menu bar's Quit (create_window_impl), which
              * closes the window: the pump reports it below and the host ends
-             * the game the way its close button does. */
+             * the game the way its close button does. Key events also reach
+             * an open native OSK sheet through [NSApp sendEvent:ev]. */
             [NSApp sendEvent:ev];
         }
         if (s_disp_window_pending && display_apply()) s_disp_window_pending = 0;
