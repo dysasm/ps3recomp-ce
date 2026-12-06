@@ -488,22 +488,25 @@ static inline u128 spu_shufb_ref(u128 a, u128 b, u128 c) {
 #if defined(__SSE4_1__)
 #include <smmintrin.h>
 /* pshufb version: one of the hottest SPU ops (~11% of GH3's FMOD mixer task
- * as the byte loop). It works in the host layout, where SPU byte P is host
- * byte P^3 (SPU_W). Result host byte j is SPU byte j^3, whose control is host
- * byte j of c, and the SPU source byte s it names is host byte (s&15)^3 of a
- * or b. So no operand needs swapping into SPU order: the selector's low four
- * bits xor 3 index both sources, bit 4 (moved to bit 7) picks between them,
- * and the top three bits pick the special values from a table. 10 ops where
- * the version that swapped a, b, c and the result took 20 (JonathanDC64's
- * fork of ps3recomp). */
+ * as the byte loop). SPU byte P lives at host byte SPU_W(P), i.e. the bytes
+ * of each 32-bit word reversed. No byte swaps are needed: the control byte for
+ * result SPU byte t sits at host byte t^3, which is where that result byte
+ * goes, so C is used as it is; the source SPU byte s is host byte s^3 of A or
+ * B, so the pshufb index is (sel & 0x0F) ^ 3.
+ * pshufb reads only bits 0-3 of its index (bit 7 zeroes the byte, which the
+ * special blend below overwrites), and blendv selects on bit 7: so the index
+ * is C ^ 3 with no mask, and bit 4 (B instead of A) is moved to bit 7 by a
+ * 16-bit shift (bits crossing into the next byte land below its bit 7). The
+ * special selectors (C bit 7 set) come from one lookup on the top nibble.
+ * 9 vector operations against 15 for swap / select / swap back (clang -O2 -msse4.1). */
 static inline u128 spu_shufb(u128 a, u128 b, u128 c) {
     __m128i A, B, C; memcpy(&A, &a, 16); memcpy(&B, &b, 16); memcpy(&C, &c, 16);
-    const __m128i idx = _mm_xor_si128(_mm_and_si128(C, _mm_set1_epi8(0x0F)), _mm_set1_epi8(0x03));
+    const __m128i idx = _mm_xor_si128(C, _mm_set1_epi8(0x03));
     __m128i r = _mm_blendv_epi8(_mm_shuffle_epi8(A, idx), _mm_shuffle_epi8(B, idx), _mm_slli_epi16(C, 3));
-    /* Special selectors by the top nibble: 10x -> 0x00, 110 -> 0xFF, 111 -> 0x80. */
-    const __m128i lut = _mm_setr_epi8(0,0,0,0, 0,0,0,0, 0,0,0,0, (char)0xFF,(char)0xFF,(char)0x80,(char)0x80);
-    const __m128i special = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(C, 4), _mm_set1_epi8(0x0F)));
-    r = _mm_blendv_epi8(r, special, C);
+    /* Special selectors by the top three bits: 10x -> 0x00, 110 -> 0xFF, 111 -> 0x80. */
+    const __m128i tab = _mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (char)0xFF, (char)0xFF, (char)0x80, (char)0x80);
+    const __m128i hi = _mm_and_si128(_mm_srli_epi16(C, 4), _mm_set1_epi8(0x0F));
+    r = _mm_blendv_epi8(r, _mm_shuffle_epi8(tab, hi), C);
     u128 out; memcpy(&out, &r, 16); return out;
 }
 #elif defined(__aarch64__) || defined(__ARM_NEON)
