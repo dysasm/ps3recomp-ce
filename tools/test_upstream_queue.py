@@ -23,12 +23,26 @@ bad = [
     dict(good, verdict="candidate"),           # a candidate without rank
     dict(good, rank=1),                        # a rank on a non-candidate
     dict(good, kind="series"),                 # a series without commit ids
+    dict(good, verdict="merged"),              # merged without trunk commit(s)
+    dict(good, verdict="candidate", rank=0),   # non-positive candidate rank
 ]
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d) / "t.jsonl"
     p.write_text(json.dumps(good) + "\n" + json.dumps(good) + "\n", encoding="utf-8")
     _, errors = upstream_queue.load(p)
     assert any("duplicate" in e for e in errors), errors
+    # Duplicate commit across two commit/series rows.
+    c1 = dict(good, id="o/r@aaa", kind="commit", commits=["deadbeef"])
+    c2 = dict(good, id="o/r@bbb", kind="series", commits=["deadbeef", "cafebabe"])
+    p.write_text(json.dumps(c1) + "\n" + json.dumps(c2) + "\n", encoding="utf-8")
+    _, errors = upstream_queue.load(p)
+    assert any("already covered" in e for e in errors), errors
+    # Duplicate candidate rank.
+    r1 = dict(good, id="o/r#1", verdict="candidate", rank=1)
+    r2 = dict(good, id="o/r#2", verdict="candidate", rank=1)
+    p.write_text(json.dumps(r1) + "\n" + json.dumps(r2) + "\n", encoding="utf-8")
+    _, errors = upstream_queue.load(p)
+    assert any("duplicate candidate rank" in e for e in errors), errors
     for b in bad:
         p.write_text(json.dumps(b) + "\n", encoding="utf-8")
         _, errors = upstream_queue.load(p)

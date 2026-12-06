@@ -1144,11 +1144,12 @@ def main():
         from msvc_env import find_vcvars
         vcvars = find_vcvars() or ""
         bat = os.path.join(ROOT, "scratch", "ppu_conformance_run.bat")
+        opath = os.path.join(ROOT, "scratch", "ppu_conformance.obj")
         with open(bat, "w") as f:
             f.write("@echo off\n")
             f.write(f'call "{vcvars}" >nul 2>nul\n')
             f.write(f'cd /d "{ROOT}"\n')
-            f.write(f'cl /nologo /O1 /W3 /I runtime\\ppu /Fe:"{epath}" "{cpath}" > "{log}" 2>&1\n')
+            f.write(f'cl /nologo /O1 /W3 /I runtime\\ppu /Fo:"{opath}" /Fe:"{epath}" "{cpath}" > "{log}" 2>&1\n')
             f.write("if errorlevel 1 exit /b 2\n")
             f.write(f'"{epath}" >> "{log}" 2>&1\n')
         rc = subprocess.run(["cmd", "/c", bat], cwd=ROOT).returncode
