@@ -122,6 +122,7 @@ typedef struct {
     u32 last_created_texture, last_created_color;
     u32 last_released;
     float last_clear_depth;
+    float vp_xf[8];               /* viewport epilogue after the VS constants */
 } StubState;
 
 static StubState stub;
@@ -227,7 +228,12 @@ static void stub_bind_targets(void* u, const u32* s, u32 count, u32 d)
     stub.bound_depth = d;
 }
 static void stub_bind_pipeline(void* u, u32 p) { (void)u; stub.bound_pipeline = p; }
-static void stub_bind_vs(void* u, const void* d, u32 n) { (void)u; (void)d; (void)n; }
+static void stub_bind_vs(void* u, const void* d, u32 n)
+{
+    (void)u;
+    if (d && n >= RSX_DSP_NUM_CONSTANTS * 16u + sizeof stub.vp_xf)
+        memcpy(stub.vp_xf, (const u8*)d + RSX_DSP_NUM_CONSTANTS * 16u, sizeof stub.vp_xf);
+}
 static void stub_bind_ps(void* u, const void* d, u32 n) { (void)u; (void)d; (void)n; }
 
 static void stub_bind_textures(void* u, const u32* tex,
