@@ -13,6 +13,91 @@
 - **Hooks for ports.** Things a port needs that are not firmware: asking before the window closes, silent audio output, playing a host file in place of a title's movie, a post-process hook on translated fragment programs, an SDL3 build of the pad backend and DS3 pressure buttons.
 - **Upstream intake is recorded.** Pull requests, releases and soyjxck's commits are collected daily by [dysasm/ps3recomp-upstream](https://github.com/dysasm/ps3recomp-upstream). Each verdict (merged, covered or rejected, with its evidence) is one line in [docs/upstream/triage.jsonl](docs/upstream/triage.jsonl), and [docs/upstream/QUEUE.md](docs/upstream/QUEUE.md) lists what is still open ([how it works](docs/upstream/README.md)).
 
+### Comparison: `ps3recomp-ce` vs `sp00nznet` vs `soyjxck`
+
+Snapshot as of December 2026 (`sp00nznet/ps3recomp` at v0.20.0 + `#847`, `soyjxck/ps3recomp` at `00b1038e`). Legend: ✅ included · ➖ partial or different implementation · ⏳ queued in [docs/upstream/QUEUE.md](docs/upstream/QUEUE.md) · ❌ not present.
+
+| Area | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
+|---|---|---|---|
+| **RPCS3-measured HLE bug fixes & verification** (`PS3_CALLTRACE`, `hle_diff.py`, 11 audit rounds, save/audio/SPU fixes) | ✅ | ➖ | ➖ |
+| **Community PRs past v0.20.0 / `#847`** (26+ reviewed & merged individually) | ✅ | ❌ | ❌ |
+| **Register-file RSX draw engine** (D3D12 & Vulkan) + FIFO walker packets | ✅ | ❌ | ✅ |
+| **Windows Vulkan 1.3 renderer** (`RSX_BACKEND=vulkan`, startup pipeline list, lock-free builds) | ✅ | ❌ | ➖ |
+| **D3D12 upscalers & frame generation** (DLSS/DLAA, FSR, per-object motion) | ✅ | ❌ | ✅ |
+| **Port hooks & input** (close prompt, audio silence, movie redirect, DS3 pressure, opt-in SDL3) | ✅ | ❌ | ➖ |
+| **Built-in ATRAC3plus decoder** (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF) | ✅ | ✅ | ❌ |
+| **SPU region lifting & single task queue** (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
+| **Console / mobile hosts** (PS5, Android) | ❌ | ❌ | ✅ |
+| **Prebuilt SDK release zips** | ❌ | ✅ | ❌ |
+
+<details>
+<summary><strong>HLE accuracy, bug fixes &amp; verification</strong></summary>
+
+| Feature / Fix | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
+|---|---|---|---|
+| Differential call-trace &amp; memory-diff toolkit against RPCS3 (`PS3_CALLTRACE`, `rpcs3_calltrace.py`, `hle_diff.py`) | ✅ | ❌ | ❌ |
+| 11-round RPCS3-measured HLE audit (40+ SDK error bases; `cellSync`, `cellSpurs`, `cellSail`, `cellSaveData`, `cellGem`, `cellPad`, `cellKb`, `cellMouse`, `cellVideoOut`, `cellAudioOut`, `cellL10n`, `cellPamf`, `cellJpgDec`, `cellGifDec`, `cellSheap`, `cellUserInfo`, `cellDaisy`) | ✅ | ➖ | ➖ |
+| `cellSaveData` RPCS3-verified fixes (`AutoLoad2` missing-slot `CBRESULT`, `StatGet.sizeKB`/`sysSizeKB`, Windows file times, `PS3_SAVEDATA_DUMP`, `cellSaveDataListAutoSave`) | ✅ | ❌ | ❌ |
+| `cellAudioAddData` / `Add2chData` / `Add6chData` &amp; per-key notify slots (`#869`) | ✅ | ❌ | ❌ |
+| `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
+| `ppu_lifter` `mfspr 268/269` timebase reads &amp; PRX stack-arg HLE bridge (`#845`) | ✅ | ❌ | ❌ |
+| 26+ community PRs reviewed &amp; merged past v0.20.0 / `#847` | ✅ | ❌ | ❌ |
+| Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
+| Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
+
+</details>
+
+<details>
+<summary><strong>RSX graphics, renderers &amp; upscaling</strong></summary>
+
+| Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
+|---|---|---|---|
+| Shared register-file draw engine (`rsx_d3d12_engine.c`, `rsx_vulkan_engine.c`) | ✅ | ❌ | ✅ |
+| Windows Vulkan 1.3 renderer (`RSX_BACKEND=vulkan`) with D3D12 fallback | ✅ | ❌ | ✅ |
+| Vulkan startup pipeline pre-build list (`rsx_vulkan_pipeline_list.inc`) &amp; lock-free builds | ✅ | ❌ | ➖ |
+| Vulkan 1024-entry O(1) framebuffer cache &amp; 1×1 non-dump readback (`#892`, `#893`) | ✅ | ❌ | ❌ |
+| FIFO walker whole-packet &amp; 4-word upload-run fast path | ✅ | ❌ | ✅ |
+| D3D12 DLSS / DLAA &amp; FSR + frame generation with per-object motion vectors | ✅ | ❌ | ✅ |
+| D3D12 guest sampler LOD bounds (`minLod`/`maxLod`, `#878`) | ✅ | ❌ | ✅ |
+| Translated fragment-program post-process hook (`rsx_draw_engine_set_fp_postprocess`) | ✅ | ❌ | ❌ |
+| Title FPS counting host presents instead of batches (`#900`) | ✅ | ❌ | ❌ |
+| D3D12 WARP &amp; GPU-based validation (`RSX_D3D12_WARP`, `D3D12_DBG=2`) | ✅ | ❌ | ✅ |
+| Forward-branch-only vertex programs flattened without a state-machine loop | ✅ | ❌ | ✅ |
+| Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`) | ❌ | ❌ | ✅ |
+| macOS Metal backend &amp; MetalFX spatial upscaling | ✅ | ✅ | ✅ |
+
+</details>
+
+<details>
+<summary><strong>SPU, SPURS &amp; runtime performance</strong></summary>
+
+| Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
+|---|---|---|---|
+| `spu_drain_call` fast return (`#888`) &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ❌ |
+| Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
+| SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
+| Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
+| Single SPURS task queue, `GETLLAR` wake-on-write, inline lifted channels | ⏳ | ❌ | ✅ |
+| SPU whole-function region lifting (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
+
+</details>
+
+<details>
+<summary><strong>Port hooks, media, input &amp; platforms</strong></summary>
+
+| Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
+|---|---|---|---|
+| Window close-confirmation hook (`rsx_host_window_on_close`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ❌ |
+| Host movie redirect hook (`sail_movie_redirect_hook`) &amp; Media Foundation `sail_movie` decoder | ✅ | ❌ | ❌ |
+| DualShock 3 pressure-sensitive buttons | ✅ | ❌ | ❌ |
+| SDL3 pad backend | ✅ (opt-in, delay-loaded on Windows; SDL2 kept on Linux/macOS) | ❌ | ✅ (SDL3 required on Linux/macOS/Android) |
+| Built-in ATRAC3plus decoder (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF to `at3_stub`) | ✅ | ✅ | ❌ |
+| Desktop PC CI green (Windows, Linux, Linux Vulkan, macOS arm64) | ✅ | ✅ | ✅ |
+| PlayStation 5 &amp; Android host ports | ❌ | ❌ | ✅ |
+| Prebuilt SDK release zips | ❌ | ✅ | ❌ |
+
+</details>
+
 Most of what follows is upstream's description of ps3recomp, which still applies here.
 
 ### *Because the Cell processor deserves a second life*
