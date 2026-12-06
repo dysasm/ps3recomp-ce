@@ -34,7 +34,7 @@ jobs:
         build_type: [Debug, Release]
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
 
       # SDL2 is not optional off Windows: cellPad and cellAudio select their
       # SDL2 backends unconditionally there, and CMakeLists.txt hard-fails
@@ -97,7 +97,7 @@ jobs:
       # the host compiler, so it is genuinely testing this platform's codegen
       # and not just re-checking the lifter's Python.
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 

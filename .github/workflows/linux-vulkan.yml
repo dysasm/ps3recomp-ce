@@ -35,7 +35,7 @@ jobs:
       VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
 
       # As in linux.yml: SDL2 is required off Windows, and Ubuntu's glslang
       # CMake config refuses to load without glslang-tools. spirv-tools is
