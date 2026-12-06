@@ -3,3 +3,26 @@ python = "3.15"
 uv = "latest"
 ruff = "latest"
 ty = "latest"
+jactionlint = "latest"
+shellcheck = "latest"
+taplo = "latest"
+"github:github/gh-actions-lock" = { version = "latest", bin = "gh-actions-lock" }
+
+[tasks.queue]
+description = "Verify docs/upstream/triage.jsonl and generated queue files"
+run = "python tools/upstream_queue.py --check"
+
+[tasks."lint:ci"]
+description = "Lint GitHub Actions workflows and TOML configs"
+run = """
+jactionlint
+taplo check mise.toml
+"""
+
+[tasks."test:core"]
+description = "Run core Python toolkit tests"
+run = """
+python tools/test_upstream_queue.py
+python tools/test_hle_diff.py
+python tools/test_check_public_tree.py
+"""
