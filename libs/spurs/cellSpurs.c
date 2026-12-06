@@ -2909,8 +2909,9 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
 s32 _cellSpursSendSignal(void* taskset, u32 taskId)
 {
     uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
-    { static unsigned long _rl; if (++_rl <= 64 || _rl % 10000 == 0)
-        printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u) (#%lu)\n", taskset_ea, taskId, _rl); }
+    static int _n = 0;
+    if (PS3_LOG_FIRST(_n, 16))
+        printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u)\n", taskset_ea, taskId);
     /* Real delivery now that SPU tasks execute (comment was stale). */
     if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
     return CELL_OK;
@@ -3598,9 +3599,13 @@ static void jc_execute(int slot)
         pc += 8;
     }
     jc_stop(slot, idle_pc, ret_pc, 0, 0);
-    printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d "
-           "job(s) -- malformed?\n",
-           jc_ea, jobs);
+    {
+        static int _n_4096 = 0;
+        if (PS3_LOG_FIRST(_n_4096, 8))
+            printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d "
+                   "job(s) -- malformed?\n",
+                   jc_ea, jobs);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -3782,8 +3787,12 @@ static void jc_execute_async(int slot)
     }
     jc_async_barrier(&run);
     jc_stop(slot, idle_pc, ret_pc, 0, 0);
-    printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d job(s) -- malformed? (async)\n",
-           jc_ea, jobs);
+    {
+        static int _n_4096_async = 0;
+        if (PS3_LOG_FIRST(_n_4096_async, 8))
+            printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d job(s) -- malformed? (async)\n",
+                   jc_ea, jobs);
+    }
 }
 
 #ifdef _WIN32
