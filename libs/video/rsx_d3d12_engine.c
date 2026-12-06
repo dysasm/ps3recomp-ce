@@ -3079,7 +3079,7 @@ static u32 eng_vs_blocks(const char* vs)
 }
 
 /* The entry, from shaders already compiled (eng_pipeline_create). */
-static u32 eng_pipeline_create_locked(ID3DBlob* vs, ID3DBlob* ps, const char* ps_hlsl,
+static u32 eng_pipeline_create_locked(ID3DBlob* vs, ID3DBlob* ps, const char* vs_hlsl, const char* ps_hlsl,
                                       const rsx_be_render_state* rs,
                                       const rsx_vertex_layout_plan* layout,
                                       u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count)
@@ -3191,7 +3191,7 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
     ID3DBlob* ps = vs ? eng_fp_blob(ps_hlsl) : NULL;
     if (!vs || !ps) return 0;
     AcquireSRWLockExclusive(&s_pipe_lock);
-    const u32 h = eng_pipeline_create_locked(vs, ps, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count);
+    const u32 h = eng_pipeline_create_locked(vs, ps, vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count);
     ReleaseSRWLockExclusive(&s_pipe_lock);
     /* The pipeline state for triangles too, here: this runs on the draw
      * engine's build thread (RSX_ASYNC_SHADERS), and a state object is the
@@ -4995,6 +4995,7 @@ static void eng_dlss_run(void)
     EngObj* z = eng_owner(rsx_dlss_scene_depth());
     if (!c || !z || !c->res || !z->res) return;
     if (c->ms && c->ms_dirty) eng_ms_resolve((u32)(c - s_obj) + 1);
+    if (z->zc_flags) eng_ms_clear_due((u32)(z - s_obj) + 1);   /* a depth clear the MSAA twin has had (RSX_MS_LAZY_CLEAR) */
     bar_flush();
     u32 cst = (u32)c->state, zst = (u32)z->state;
     rsx_dlss_run(s_list, c->res, &cst, (u32)c->fmt, z->res, &zst, c->w, c->h);
@@ -6382,7 +6383,8 @@ static void eng_readback_at(u32 surface, u32 x, u32 y, u32 w, u32 h, void* out, 
     fence_wait(s_fence_value);
     CALL0(s_aux_alloc, Reset);
     CALL(s_list, Reset, s_aux_alloc, NULL);
-    if (real->ms && real->ms_dirty) eng_ms_resolve((u32)(real - s_obj) + 1);   /* (its twin's draws first) */
+    if (o->ms && o->ms_dirty) eng_ms_resolve((u32)(o - s_obj) + 1);   /* (its twin's draws first) */
+    if (o->zc_flags) eng_ms_clear_due((u32)(o - s_obj) + 1);           /* (and a clear it has not had) */
     res_transition(o->res, &o->state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     bar_flush();
     D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
@@ -6433,7 +6435,8 @@ static int eng_readback_async(void* user, u32 surface, u32 gw, u32 gh, void* out
 {
     (void)user;
     EngObj* o = eng_owner(surface);
-    if (!o || !out || !gw || !gh || !s_ready || s_list_open || s_nbar) return 0;
+    if (!o || !out || !gw || !gh || !s_ready || s_list_open || s_nbar || o->zc_flags || (o->ms && o->ms_dirty))
+        return 0;   /* (a pending clear, or a twin's draws not resolved since RSX_MS_CARRY: the synchronous path's) */
     { static int off = -1; if (off < 0) { const char* e = getenv("RSX_READBACK_ASYNC"); off = e && *e == '0'; }
       if (off) return 0; }
     s_arb_clock++;
