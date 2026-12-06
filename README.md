@@ -2,7 +2,7 @@
 
 [![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml) [![Actions lockfile](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml)
 
-PlayStation 3 static recompilation toolkit — community edition combining [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp), [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp), reviewed community PRs, and RPCS3-verified HLE and renderer work. Build from source and point `PS3RECOMP_DIR` at your checkout.
+PlayStation 3 static recompilation toolkit — an independent community edition maintained by [@dysasm](https://github.com/dysasm), extending [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) and [soyjxck/ps3recomp](https://github.com/soyjxck/ps3recomp) with original RPCS3-verified HLE audit tooling and fixes, D3D12/Vulkan renderer work (DLSS/FSR, Windows Vulkan pipeline pre-building), port hooks, and individually reviewed community PRs. Build from source and point `PS3RECOMP_DIR` at your checkout.
 
 ## Comparison
 
@@ -135,4 +135,4 @@ cmake --build templates/project/build
 
 Clean-room implementations only — no proprietary Sony code, firmware, or keys ([docs/FIRMWARE_LLE.md](docs/FIRMWARE_LLE.md)); RPCS3 is used strictly as a behavioural reference (logs/GDB), never as a code source. Upstream ports, releases, and community Discord live at [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp).
 
-MIT License ([LICENSE](LICENSE)). Originally created by Ned Heller ([@sp00nznet](https://github.com/sp00nznet)), with major runtime/renderer work from [@soyjxck](https://github.com/soyjxck) and all contributors in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+MIT License ([LICENSE](LICENSE)). Community edition developed and maintained by [@dysasm](https://github.com/dysasm), building on ps3recomp by Ned Heller ([@sp00nznet](https://github.com/sp00nznet)), runtime/renderer work by [@soyjxck](https://github.com/soyjxck), and all contributors in [CONTRIBUTORS.md](CONTRIBUTORS.md).
