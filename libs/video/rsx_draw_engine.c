@@ -2463,7 +2463,6 @@ static struct {
     u32 gen, start, instrs;
     int mask_valid; u32 input_mask;
     int hash_valid; u64 hash;
-    int bb_valid, bb_used;   /* rsx_vp_uses_branch_bits */
 } s_vpi;
 
 static int eng_vp_info_current(u32 start)
@@ -2473,25 +2472,8 @@ static int eng_vp_info_current(u32 start)
     if (!off && s_vpi.valid && s_vpi.gen == g.rsx.vp_gen && s_vpi.start == start)
         return 1;
     s_vpi.valid = 0;
-    s_vpi.mask_valid = s_vpi.hash_valid = s_vpi.bb_valid = 0;
+    s_vpi.mask_valid = s_vpi.hash_valid = 0;
     return 0;
-}
-
-/* SET_TRANSFORM_BRANCH_BITS (0x1FF8) for a vertex program that tests it with
- * BRB or CLB, 0 for one that does not: the decompiler bakes the outcome into
- * the program (rsx_vp_set_branch_bits), so the bits are pipeline identity
- * only where they are read. Whether the program reads them is kept with the
- * rest of what is known about the resident program (s_vpi). */
-static u32 eng_vp_branch_bits(const u8* vp_uc, u32 vp_instrs)
-{
-    int used;
-    if (s_vpi.valid && s_vpi.bb_valid) {
-        used = s_vpi.bb_used;
-    } else {
-        used = rsx_vp_uses_branch_bits(vp_uc, vp_instrs * 16u) ? 1 : 0;
-        if (s_vpi.valid) { s_vpi.bb_used = used; s_vpi.bb_valid = 1; }
-    }
-    return used ? rsx_dsp_reg(&g.rsx, 0x1FF8u) : 0u;
 }
 
 /* The answer for the draw being issued: the layout, the pipeline and the
@@ -3027,7 +3009,7 @@ static u64 gl_text_hash(const char* s)
 static void eng_guest_record(u64 key, const u8* vp_uc, u32 vp_instrs, const u8* fp_uc, u32 fp_size,
                              u32 fp_ctrl, u32 cube_mask, u32 vol_mask, u32 vtex_mask,
                              u32 shadow_mask, const u8* shadow_funcs, u32 unnorm_mask, u32 unnorm_dim[16][3],
-                             u32 texop_mask, const u32* texel_ops, u32 ucp, u32 vp_bb,
+                             u32 texop_mask, const u32* texel_ops, u32 ucp,
                              const rsx_vertex_layout_plan* layout,
                              rsx_be_format rt_fmt, u32 rt_count, const rsx_be_render_state* rs)
 {
@@ -3050,7 +3032,6 @@ static void eng_guest_record(u64 key, const u8* vp_uc, u32 vp_instrs, const u8* 
     for (int i = 0; i < 16; i++) fprintf(f, "%s%x", i ? "," : "", texop_mask ? texel_ops[i] : 0u);
     /* The vertex program's own inputs, each only when it applies. */
     if (ucp) fprintf(f, " ucp=%x", ucp);
-    if (vp_bb) fprintf(f, " bb=%x", vp_bb);
     fprintf(f, " layout=%x,%u,%u:", layout->mask, layout->stride, (unsigned)layout->count);
     for (u32 i = 0; i < layout->count && i < RSX_DSP_NUM_VERTEX_ATTR; i++) fprintf(f, "%s%u", i ? "," : "", layout->attrs[i]);
     fprintf(f, " rt=%u,%u vs=%016llx ps=%016llx rs=", (unsigned)rt_fmt, rt_count,
@@ -3070,14 +3051,12 @@ static void eng_guest_record(u64 key, const u8* vp_uc, u32 vp_instrs, const u8* 
  * the HLSL into s_vs_hlsl / s_ps_hlsl. 0 on success. */
 static int gl_translate(const u8* vp, u32 vp_instrs, const u8* fp, u32 fp_size, u32 fp_ctrl, u32 cube_mask,
                         u32 vol_mask, u32 vtex_mask, u32 shadow_mask, const u8* shadow_funcs, u32 unnorm_mask,
-                        u32 unnorm_dim[16][3], u32 texop_mask, u32* texel_ops, u32 ucp, u32 vp_bb,
+                        u32 unnorm_dim[16][3], u32 texop_mask, u32* texel_ops, u32 ucp,
                         const rsx_vertex_layout_plan* layout, const rsx_be_render_state* rs)
 {
     u64 fp_key = 0;
     if (rsx_fp_scan(fp, fp_size, &g.fp_constants, &fp_key, NULL) < 0) return -1;
-    rsx_vp_set_branch_bits(vp_bb);
     int vi = rsx_vp_decompile_compact_ex(vp, vp_instrs * 16u, vtex_mask, layout->mask, s_vs_hlsl, sizeof s_vs_hlsl);
-    rsx_vp_set_branch_bits(0);
     if (vi > 0 && ucp && rsx_vp_apply_user_clip(s_vs_hlsl, sizeof s_vs_hlsl, ucp) < 0) vi = -1;
     u32 nconst = 0;
     rsx_fp_set_shadow_units(shadow_mask, shadow_funcs);
@@ -3165,9 +3144,8 @@ static void eng_guest_rebuild(void)
                 if (got >= 2) { udim[i][0] = w; udim[i][1] = h; udim[i][2] = got == 3 ? d : 0u; }
                 p = strchr(p + 1, ',');
             }
-        unsigned ucp = 0, vp_bb = 0;   /* absent on a line from before they were listed: 0 */
+        unsigned ucp = 0;   /* absent on a line from before they were listed: 0 */
         if ((p = gl_field(line, "ucp"))) sscanf(p, "%x", &ucp);
-        if ((p = gl_field(line, "bb"))) sscanf(p, "%x", &vp_bb);
         u32 tops[16]; memset(tops, 0, sizeof tops);
         if ((p = gl_field(line, "texop")) && sscanf(p, "%x", &texop) == 1 && (p = strchr(p, ':')))
             for (int i = 0; i < 16 && p; i++) {
@@ -3207,7 +3185,7 @@ static void eng_guest_rebuild(void)
             }
         }
         if (gl_translate(vp, vp_instrs, fp, fp_size, fp_ctrl, cube, vol, vtex, shadow, sfuncs, unnorm, udim,
-                         texop, tops, ucp, vp_bb, &layout, &rs) != 0) { failed++; continue; }
+                         texop, tops, ucp, &layout, &rs) != 0) { failed++; continue; }
         const u64 nvs = gl_text_hash(s_vs_hlsl), nps = gl_text_hash(s_ps_hlsl);
         if (remap && (nvs != ovs || nps != ops)) {
             changed++;
@@ -3262,10 +3240,9 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     const u32 cube_mask = eng_cube_mask();
     const u32 vol_mask = eng_volume_mask();
     const u32 vtex_mask = eng_vtex_mask();
-    /* The vertex program's inputs beyond its bytes: the user clip planes and,
-     * for a program that tests them, the branch bits. */
+    /* The vertex program's inputs beyond its bytes: the user clip planes.
+     * SET_TRANSFORM_BRANCH_BITS is read at run time from vp_posoffset.w. */
     const u32 ucp = fixed ? 0u : eng_user_clip_key();
-    const u32 vp_bb = fixed ? 0u : eng_vp_branch_bits(vp_uc, vp_instrs);
     u8 shadow_funcs[16];
     const u32 shadow_mask = eng_shadow_units(shadow_funcs);
     u32 texel_ops[16];
@@ -3325,7 +3302,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     static struct {
         int valid, fixed;
         u64 vp_key, fp_key;
-        u32 fp_ctrl, cube_mask, vol_mask, vtex_mask, shadow_mask, unnorm_mask, texop_mask, ucp, vp_bb;
+        u32 fp_ctrl, cube_mask, vol_mask, vtex_mask, shadow_mask, unnorm_mask, texop_mask, ucp;
         u8 shadow_funcs[16]; u32 unnorm_dim[16][2]; u32 unnorm_depth[16]; u32 texel_ops[16];
         u32 layout_mask, layout_stride, rt_count;
         rsx_be_format rt_fmt;
@@ -3337,7 +3314,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     const int memo = !slow && !fixed && in_vp && fp_key;
     if (memo && km.valid && !km.fixed && km.vp_key == in_vp && km.fp_key == fp_key &&
         km.fp_ctrl == (fp_ctrl & 0x40u) && km.cube_mask == cube_mask && km.vol_mask == vol_mask &&
-        km.vtex_mask == vtex_mask && km.ucp == ucp && km.vp_bb == vp_bb &&
+        km.vtex_mask == vtex_mask && km.ucp == ucp &&
         km.shadow_mask == shadow_mask && km.unnorm_mask == unnorm_mask && km.texop_mask == texop_mask &&
         !memcmp(km.shadow_funcs, shadow_funcs, sizeof km.shadow_funcs) &&
         !memcmp(km.unnorm_dim, unnorm_dim, sizeof km.unnorm_dim) &&
@@ -3385,11 +3362,6 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         }
         /* Each only when it applies, so every other pipeline keeps its key. */
         if (ucp) key = eng_fnv1a(&ucp, sizeof ucp, key);
-        if (vp_bb) {
-            static const u32 bb_tag = 0x53544242u;   /* "BBTS" */
-            key = eng_fnv1a(&bb_tag, sizeof bb_tag, key);
-            key = eng_fnv1a(&vp_bb, sizeof vp_bb, key);
-        }
     }
     key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
     key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
@@ -3402,7 +3374,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     if (memo) {
         km.fixed = 0; km.vp_key = in_vp; km.fp_key = fp_key; km.fp_ctrl = fp_ctrl & 0x40u;
         km.cube_mask = cube_mask; km.vol_mask = vol_mask; km.vtex_mask = vtex_mask;
-        km.ucp = ucp; km.vp_bb = vp_bb;
+        km.ucp = ucp;
         km.shadow_mask = shadow_mask;
         km.unnorm_mask = unnorm_mask; km.texop_mask = texop_mask;
         memcpy(km.shadow_funcs, shadow_funcs, sizeof km.shadow_funcs);
@@ -3448,11 +3420,9 @@ key_done:;
             unnorm_whd[u][0] = unnorm_dim[u][0]; unnorm_whd[u][1] = unnorm_dim[u][1];
             unnorm_whd[u][2] = unnorm_depth[u];
         }
-        rsx_vp_set_branch_bits(vp_bb);
         vi = rsx_vp_decompile_compact_ex(vp_uc, vp_instrs * 16u, vtex_mask,
                                          layout->mask, s_vs_hlsl,
                                          sizeof s_vs_hlsl);
-        rsx_vp_set_branch_bits(0);
         if (vi > 0 && ucp && rsx_vp_apply_user_clip(s_vs_hlsl, sizeof s_vs_hlsl, ucp) < 0) {
             vi = -1;
             static u32 said;
@@ -3487,7 +3457,7 @@ key_done:;
         if (vi > 0 && fi > 0)
             eng_guest_record(key, vp_uc, vp_instrs, fp_uc, fp_size, fp_ctrl, cube_mask, vol_mask, vtex_mask,
                              shadow_mask, shadow_funcs, unnorm_mask, unnorm_whd, texop_mask, texel_ops,
-                             ucp, vp_bb, layout, rt_fmt, rt_count, rs);
+                             ucp, layout, rt_fmt, rt_count, rs);
     }
     struct eng_pipe_job* job = NULL;
 #if defined(__APPLE__) || defined(_WIN32)
@@ -5317,6 +5287,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
         }
     }
 #endif
+    rsx_vp_set_epilogue_branch_bits(xf, rsx_dsp_reg(&g.rsx, 0x1FF8u));
     /* The 8 KB block is copied and staged again only when a constant, the
      * viewport or the point size changed since the last draw; otherwise the
      * backend rebinds what it already staged. RSX_VS_CB_ALWAYS=1 stages it
