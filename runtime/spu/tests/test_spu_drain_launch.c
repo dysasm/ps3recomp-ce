@@ -51,27 +51,27 @@ static void release_context(spu_context* c)
 }
 static void to_return(spu_context* c)
 {
-    c->pc=c->gpr[6]._u32[0];g_spu_trampoline_fn=spu_indirect_branch;
+    c->pc=c->gpr[6]._u32[0];SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void nested_leaf(spu_context* c)
 {
-    CHECK(c->steps==3);c->pc=0x1010;g_spu_trampoline_fn=spu_indirect_branch;
+    CHECK(c->steps==3);c->pc=0x1010;SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void nested_first(spu_context* c)
 {
-    CHECK(c->steps==2);c->pc=0x1008;g_spu_trampoline_fn=nested_leaf;
+    CHECK(c->steps==2);c->pc=0x1008;SPU_TRAMPOLINE_FN(c)=nested_leaf;
 }
 static void final_leaf(spu_context* c)
 {
     CHECK(c->steps==4 && c->drain_ret_pc==0x101c);
     CHECK(c->lockstep_quantum_ctr==1);g_yz_lockstep_on=0;
     CHECK(g_pm_flow_n==1 && g_pm_flow_buf[0]==0x1014);
-    g_pm_flow_ctx=0;c->pc=0x101c;g_spu_trampoline_fn=spu_indirect_branch;
+    g_pm_flow_ctx=0;c->pc=0x101c;SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void async_entry(spu_context* c)
 {
     c->pc=0x3000;c->gpr[6]=spu_link(0x3010);
-    g_spu_trampoline_fn=to_return;spu_drain_call(c,0x3010);
+    SPU_TRAMPOLINE_FN(c)=to_return;spu_drain_call(c,0x3010);
     CHECK(c->steps==1);spu_halt(c);
 }
 static void outer(spu_context* c)
@@ -81,10 +81,10 @@ static void outer(spu_context* c)
     uint8_t* ls=calloc(1,SPU_LS_SIZE);CHECK(ls!=NULL);raw->ls=ls;
     raw->pc=0x2000;spu_task_launch_check(raw,(void*)to_return);
     CHECK(raw->steps==1);
-    c->pc=0x1004;g_spu_trampoline_fn=nested_first;spu_drain_call(c,0x1010);
+    c->pc=0x1004;SPU_TRAMPOLINE_FN(c)=nested_first;spu_drain_call(c,0x1010);
     CHECK(c->drain_ret_pc==0x101c);   /* #510: the enclosing drain's return pc again */
     raw->pc=0x2004;raw->gpr[6]=spu_link(0x2010);
-    g_spu_trampoline_fn=to_return;spu_drain_call(raw,0x2010);CHECK(raw->steps==2);
+    SPU_TRAMPOLINE_FN(raw)=to_return;spu_drain_call(raw,0x2010);CHECK(raw->steps==2);
     { const uint32_t want[]={0x2000,0x2004};history(raw,want,2); }
     free(ls);raw->ls=raw->ls_store;release_context(raw);
     spu_context* async=make_context(903);
@@ -93,15 +93,15 @@ static void outer(spu_context* c)
     release_context(async);
     g_pm_flow_n=0;g_pm_flow_ctx=c;
     g_yz_lockstep_on=1; /* Must be observed on the next hop, not cached off. */
-    c->pc=0x1014;g_spu_trampoline_fn=final_leaf;
+    c->pc=0x1014;SPU_TRAMPOLINE_FN(c)=final_leaf;
 }
 static void context_history(void)
 {
     g_yz_lockstep_on=0;
     spu_context* c=make_context(901);c->pc=0x1000;
-    g_spu_trampoline_fn=outer;spu_drain_call(c,0x101c);
+    SPU_TRAMPOLINE_FN(c)=outer;spu_drain_call(c,0x101c);
     const uint32_t want[]={0x1000,0x1004,0x1008,0x1014};   /* raw's and async's are their own */
-    history(c,want,4);CHECK(c->steps==4 && !g_spu_trampoline_fn);
+    history(c,want,4);CHECK(c->steps==4 && !SPU_TRAMPOLINE_FN(c));
     release_context(c);
 }
 static void macro_target(spu_context* c)
@@ -114,7 +114,7 @@ static void checkpoint_paths(void)
     g_yz_lockstep_on=1;
     spu_task_launch_check(c,(void*)macro_target);
     CHECK(c->steps==1 && c->lockstep_quantum_ctr==0); /* launch-only ABI */
-    c->pc=0x9004;g_spu_trampoline_fn=macro_target;SPU_DRAIN(c);
+    c->pc=0x9004;SPU_TRAMPOLINE_FN(c)=macro_target;SPU_DRAIN(c);
     CHECK(c->steps==2 && c->lockstep_quantum_ctr==1);
     spu_drain_hop(c,macro_target);
     CHECK(c->steps==3 && c->lockstep_quantum_ctr==2);
@@ -130,26 +130,26 @@ static void irq_resume(spu_context* c)
     CHECK(c->gpr[13]._u32[0]==0x12345678 && c->gpr[15]._u32[0]==0xabcdef01);
     CHECK(!memcmp(c->gpr,irq_expected,sizeof irq_expected));
     CHECK(c->int_enable && !c->irq_saved && !c->irq_frame && !c->event_status);
-    c->pc=0x4110;g_spu_trampoline_fn=spu_indirect_branch;
+    c->pc=0x4110;SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void deep_iret(spu_context* c)
 {
     CHECK(c->irq_frame && c->irq_saved && c->host_depth==4);
     memset(c->gpr,0xa5,sizeof c->gpr);
     c->event_status=0;c->int_enable=1;c->pc=c->srr0;
-    g_spu_trampoline_fn=spu_indirect_branch;
+    SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void irq_handler(spu_context* c)
 {
     ++irq_count;CHECK(!c->int_enable && c->srr0==0x4104 && c->irq_frame);
-    c->host_depth+=2;c->pc=0x8004;g_spu_trampoline_fn=deep_iret;
+    c->host_depth+=2;c->pc=0x8004;SPU_TRAMPOLINE_FN(c)=deep_iret;
     spu_drain_call(c,0x8008);
     ++stale_handler; /* iret must longjmp to the original drain, not return. */
 }
 static void irq_start(spu_context* c)
 {
     if(c->gpr[9]._u32[0])c->event_status=1;else c->int_enable=1;
-    c->pc=0x4104;g_spu_trampoline_fn=spu_indirect_branch;
+    c->pc=0x4104;SPU_TRAMPOLINE_FN(c)=spu_indirect_branch;
 }
 static void dynamic_irq(unsigned raises_event)
 {
@@ -162,7 +162,7 @@ static void dynamic_irq(unsigned raises_event)
     memcpy(irq_expected,c->gpr,sizeof irq_expected);
     spu_ls_write32(c,0,0x30100000u); /* BRA 0x8000 */
     irq_count=stale_handler=irq_finished=0;
-    g_spu_trampoline_fn=irq_start;spu_drain_call(c,0x4110);
+    SPU_TRAMPOLINE_FN(c)=irq_start;spu_drain_call(c,0x4110);
     CHECK(irq_count==1 && !stale_handler && irq_finished==1 && c->steps==5);
     const uint32_t want[]={0x4100,0x4104,0x8004,0x4104,0x4104};history(c,want,5);
     CHECK(!c->irq_frame && !c->drain_ret_pc);
@@ -177,16 +177,16 @@ static void reset_bridge(spu_context* c)
 {
     /* Late registration while both owning drains are already active. */
     spu_register_stack_reset_entry(0x5004,905);
-    c->pc=0x5004;g_spu_trampoline_fn=reset_target;
+    c->pc=0x5004;SPU_TRAMPOLINE_FN(c)=reset_target;
 }
 static void reset_inner(spu_context* c)
 {
-    c->host_depth=3;c->pc=0x5000;g_spu_trampoline_fn=reset_bridge;
+    c->host_depth=3;c->pc=0x5000;SPU_TRAMPOLINE_FN(c)=reset_bridge;
     spu_drain_call(c,0x5010);++stale_reset;
 }
 static void reset_outer(spu_context* c)
 {
-    c->host_depth=1;c->pc=0x4ff0;g_spu_trampoline_fn=reset_inner;
+    c->host_depth=1;c->pc=0x4ff0;SPU_TRAMPOLINE_FN(c)=reset_inner;
     spu_drain_call(c,0x5014);++stale_reset;
 }
 static void stack_reset(void)
@@ -200,11 +200,11 @@ static unsigned zero_entries,zero_later;
 static void zero_again(spu_context* c) {++zero_later;spu_halt(c);}
 static void zero_entry(spu_context* c)
 {
-    ++zero_entries;CHECK(c->steps==1);c->pc=0;g_spu_trampoline_fn=zero_again;
+    ++zero_entries;CHECK(c->steps==1);c->pc=0;SPU_TRAMPOLINE_FN(c)=zero_again;
 }
 static void zero_outer(spu_context* c)
 {
-    c->pc=0;g_spu_trampoline_fn=zero_entry;spu_drain_call(c,0x6010);
+    c->pc=0;SPU_TRAMPOLINE_FN(c)=zero_entry;spu_drain_call(c,0x6010);
 }
 static void ls0_completion(void)
 {
@@ -218,7 +218,7 @@ static DWORD WINAPI thread_history(LPVOID arg)
     uint32_t got[32]={0};
     spu_context* c=make_context(907);CHECK(spu_recent_pcs(c,got,32)==0);
     c->pc=pc;c->gpr[6]=spu_link(pc+4);
-    g_spu_trampoline_fn=to_return;spu_drain_call(c,pc+4);
+    SPU_TRAMPOLINE_FN(c)=to_return;spu_drain_call(c,pc+4);
     CHECK(spu_recent_pcs(c,got,32)==1 && got[0]==pc && c->steps==1);
     release_context(c);return 0;
 }
@@ -228,7 +228,7 @@ static int armed_lockstep(void)
     spu_context* c=make_context(908);
     for (unsigned i=0;i<2;++i) {
         c->pc=0x7100+4*i;c->gpr[6]=spu_link(c->pc+4);
-        g_spu_trampoline_fn=to_return;spu_drain_call(c,c->pc+4);
+        SPU_TRAMPOLINE_FN(c)=to_return;spu_drain_call(c,c->pc+4);
         /* Below the quantum: no scheduler participant is needed, but every
          * real owning-drain hop must advance the enabled lockstep counter. */
         CHECK(c->lockstep_quantum_ctr==i+1 && c->steps==i+1);
@@ -248,7 +248,7 @@ static void resume_entry(spu_context* c) { c->pc=0xA10; }   /* nothing queued, p
 static void resume_driver(spu_context* c)
 {
     c->host_depth=3;   /* lifted host frames below this drain */
-    g_spu_trampoline_fn=resume_entry;spu_drain_call(c,0xB00);
+    SPU_TRAMPOLINE_FN(c)=resume_entry;spu_drain_call(c,0xB00);
     CHECK(0); /* the drain must halt or unwind, not return */
 }
 static void resident_span_resume(void)
@@ -302,7 +302,7 @@ int main(int argc,char** argv)
      * their hops leave a context of this thread's as it was. Join each before
      * checking so fixture accounting itself has no data race. */
     spu_context* keep=make_context(907);keep->pc=0x7800;keep->gpr[6]=spu_link(0x7804);
-    g_spu_trampoline_fn=to_return;spu_drain_call(keep,0x7804);
+    SPU_TRAMPOLINE_FN(keep)=to_return;spu_drain_call(keep,0x7804);
     uint32_t before[32],after[32];unsigned n=spu_recent_pcs(keep,before,32);
     CHECK(n==1 && before[0]==0x7800);
     for (unsigned i=0;i<2;++i) {

@@ -36,7 +36,7 @@ static void wrong_continuation(spu_context* c) {
     finish(c);
 }
 static void tail_entry(spu_context* c) {
-    c->pc = 0x4000; g_spu_trampoline_fn = spu_indirect_branch;
+    c->pc = 0x4000; SPU_TRAMPOLINE_FN(c) = spu_indirect_branch;
 }
 static int queued_call;
 static void nested_entry(spu_context* c) {
@@ -44,7 +44,7 @@ static void nested_entry(spu_context* c) {
     uint32_t dr = c->drain_ret_pc; c->drain_ret_pc = 0x204;   /* as the lifter's bracket */
     c->host_depth++;
     c->pc = 0x4000;
-    if (queued_call) g_spu_trampoline_fn = spu_indirect_branch;
+    if (queued_call) SPU_TRAMPOLINE_FN(c) = spu_indirect_branch;
     else spu_indirect_branch(c);
     spu_drain_call(c, 0x204);
     c->host_depth--;
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         word(0x4004, 0x30004800);
         uint32_t pc = spu_interp_run_until(&ctx, 0x4000, 0);
         assert(pc == 0x240 && ctx.status == SPU_STATUS_RUNNING);
-        assert(g_spu_trampoline_fn == NULL); /* adapter owns scheduling */
+        assert(SPU_TRAMPOLINE_FN(&ctx) == NULL); /* adapter owns scheduling */
         puts("pure-interpreter PASS"); return 0;
     } else { fprintf(stderr, "unknown mode\n"); return 2; }
     int halted = spu_run_with_halt(entry, &ctx);
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
     if (!strcmp(mode, "stepcap") || !strcmp(mode, "negative-stepcap")) {
         assert(halted == 0 && ctx.status == SPU_STATUS_RUNNING);
         assert(ctx.pc == 0x4004 && ctx.gpr[11]._u32[0] == 0);
-        assert(g_spu_trampoline_fn == NULL);
+        assert(SPU_TRAMPOLINE_FN(&ctx) == NULL);
         puts("PASS"); return 0;
     }
     assert(ctx.gpr[21]._u32[0] == 0);
