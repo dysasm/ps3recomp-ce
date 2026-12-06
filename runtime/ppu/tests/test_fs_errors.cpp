@@ -44,6 +44,7 @@ void fs_read_time_log(const char* kind, int fd, uint64_t off, uint64_t size, uin
 }
 ps3_guest_caller_fn g_ps3_guest_caller = nullptr;
 const char* edat_resolve(const char* host_path, char* buf, size_t cap) { (void)buf; (void)cap; return host_path; }
+const char* edat_resolve_open(const char* host_path, char* buf, size_t cap) { (void)buf; (void)cap; return host_path; }
 
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); return __builtin_bswap32(v); }
 static uint64_t rd64(uint32_t a) { uint64_t v; memcpy(&v, vm_base + a, 8); return __builtin_bswap64(v); }

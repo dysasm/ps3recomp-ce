@@ -9,6 +9,7 @@ uint8_t* vm_base;
 uint32_t ppu_vm_size;
 /* No other I/O operation is exercised by this fixture. */
 const char* edat_resolve(const char*, char*, size_t) { abort(); }
+const char* edat_resolve_open(const char*, char*, size_t) { abort(); }
 void vm_write32(uint64_t, uint32_t) { abort(); }
 void vm_write64(uint64_t, uint64_t) { abort(); }
 void ppu_guest_caller(char*, size_t) { abort(); }
