@@ -17,6 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+static int setenv(const char* k, const char* v, int ov) { (void)ov; return _putenv_s(k, v); }
+static int unsetenv(const char* k) { return _putenv_s(k, ""); }
+#endif
 
 static int g_pass = 0, g_fail = 0;
 
@@ -732,6 +736,31 @@ int main(void)
               "rsx_tex[4].SampleGrad(rsx_samp[4], ((h[3]).zwzz).xy, ((h[2]).zwzz).xy, ((h[3]).xyzw).xy)");
         check("txd_ddx", hlsl, "ddx((h[1]).xyzw)");
         check("txd_gamma_wrap", hlsl, "rsx_texop4(rsx_tex[4].SampleGrad(");
+    }
+
+    /* Multi-tap shadow PCF (RSX_SHADOW_PCF > 1): emits receiver-plane depth
+     * bias (ddx/ddy in shadow texel space, guarded determinant, clamped slope)
+     * so wider kernels do not falsely self-shadow curved grazing surfaces. */
+    {
+        u8 prog[16];
+        u8 funcs[16] = {0};
+        funcs[1] = 4; /* GREATER */
+        put_word(prog + 0, OPC(0x17) | OUTMASK_ALL | OUTREG(0) | INSRC(4) | TEXU(1) | END);
+        put_word(prog + 4, T_INPUT | SWZ_IDENT | EXEC_ALWAYS);
+        put_word(prog + 8, 0);
+        put_word(prog + 12, 0);
+        setenv("RSX_SHADOW_PCF", "3", 1);
+        rsx_fp_set_shadow_units(1u << 1, funcs);
+        int n = rsx_fp_decompile(prog, sizeof(prog), CTRL_32BIT, hlsl, sizeof(hlsl));
+        rsx_fp_set_shadow_units(0, NULL);
+        unsetenv("RSX_SHADOW_PCF");
+        check_true("shadow_pcf3_count", n == 1);
+        check("shadow_pcf3_call", hlsl, "rsx_shadow1(float3(");
+        check("shadow_pcf3_ddx", hlsl, "float3 dcx = ddx(float3(tc, c.z));");
+        check("shadow_pcf3_ddy", hlsl, "float3 dcy = ddy(float3(tc, c.z));");
+        check("shadow_pcf3_det", hlsl, "float det = dcx.x * dcy.y - dcx.y * dcy.x;");
+        check("shadow_pcf3_clamp", hlsl, "dz = clamp(dz, -0.005, 0.005);");
+        check("shadow_pcf3_plane", hlsl, "c.z + dot(dt, dz)");
     }
 
     test_known_programs();
