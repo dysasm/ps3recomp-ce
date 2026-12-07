@@ -33,6 +33,22 @@ extern "C" {
 
 extern uint8_t* vm_base;
 
+/* Mark every 64K guest page wholly inside [base, base + len) -- a committed,
+ * accessible run VirtualQuery returned, in host addresses -- as committed. */
+static inline void mfc_mark_committed_run(uintptr_t base, uintptr_t len)
+{
+    extern uint8_t g_vm_page_bitmap[65536 / 8];
+    const uintptr_t lo = (uintptr_t)vm_base, hi = lo + 0x100000000ull;
+    uintptr_t a = base > lo ? base : lo;
+    uintptr_t b = base + len < hi ? base + len : hi;
+    if (b <= a) return;
+    a = (a - lo + 0xFFFFu) >> 16;   /* the first whole page */
+    b = (b - lo) >> 16;             /* one past the last */
+    for (uintptr_t q = a; q < b; q++)
+        if (!((g_vm_page_bitmap[q >> 3] >> (q & 7)) & 1))
+            __atomic_fetch_or(&g_vm_page_bitmap[q >> 3], (uint8_t)(1u << (q & 7)), __ATOMIC_RELAXED);
+}
+
 /* Guard against a guest DMA whose effective address lands in reserved-but-
  * uncommitted guest memory (the 4 GB VM is MEM_RESERVE; only main mem / RSX /
  * SPU / lv2-heap / stack pages are committed). A garbage EA must be treated
@@ -45,8 +61,8 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
     /* The VM reserves the full 32-bit guest space but only commits specific
      * regions (main mem, stack, RSX). A DMA to an uncommitted page must
      * commit it on demand rather than crash. A bitmap caches the per-64K-page
-     * committed state so the steady-state cost is two bit tests; only a first
-     * touch per page pays the VirtualQuery syscall. */
+     * committed state so the steady-state cost is two bit tests; only a miss
+     * pays the VirtualQuery syscall. */
     uint32_t e = (uint32_t)ea;
     if (size == 0) return 0;
     if ((uint64_t)e + (uint64_t)size > 0x100000000ull) return 0;   /* past 4 GB */
@@ -56,8 +72,18 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
      * directly (the D3D12 backend's VRAM window never faults) start unseeded
      * -- treating the bitmap as authoritative rejected every Bink decode DMA
      * (green movie). On a miss, fall back to ONE VirtualQuery and remember
-     * the answer: first touch per 64K page pays the syscall, steady state is
-     * two bit tests. (The all-syscall version was 94 CPU-s per 50 s run.) */
+     * the answer; steady state is two bit tests. (The all-syscall version was
+     * 94 CPU-s per 50 s run.) The answer covers more than the page asked
+     * about: VirtualQuery returns the run of pages from the asked one up to
+     * where the state or protection changes, and every 64K page wholly inside
+     * that run, when it is committed and accessible, is marked from it
+     * (mfc_mark_committed_run). A DMA sweeping up through a region asks once
+     * at its first page. Marking only the page
+     * asked about left the first touch of every page of main and RSX local
+     * memory (committed directly, never seeded) paying the syscall, which
+     * waits for the process's address-space lock. Nothing decommits guest
+     * memory, so a marked page stays committed. Bits are set with an atomic
+     * OR: two threads marking pages that share a byte must not lose one. */
     { extern uint8_t g_vm_page_bitmap[65536 / 8];
       uint32_t last = e + size - 1;
       uint32_t pg[2] = { e >> 16, last >> 16 };
@@ -70,8 +96,10 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
               if (!vm_commit_reserved(p, 0x10000)) return 0;   /* not over watched pages */
           } else if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) {
               return 0;
+          } else {
+              mfc_mark_committed_run((uintptr_t)mbi.BaseAddress, (uintptr_t)mbi.RegionSize);
           }
-          g_vm_page_bitmap[pg[i] >> 3] |= (uint8_t)(1u << (pg[i] & 7));
+          __atomic_fetch_or(&g_vm_page_bitmap[pg[i] >> 3], (uint8_t)(1u << (pg[i] & 7)), __ATOMIC_RELAXED);
       }
     }
     return 1;
