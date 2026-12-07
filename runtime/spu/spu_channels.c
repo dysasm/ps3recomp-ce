@@ -413,6 +413,10 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
          * the run ends with the SPU still running. A drain exit restores the
          * enclosing drain's pc (SPU_DRAIN_POP_IRQ), so nothing else clears it. */
         ctx->drain_ret_pc = 0;
+        /* Likewise the frame an interrupt was taken in: it was on the stack
+         * just abandoned, and a later iret deeper than its depth would
+         * longjmp into it. */
+        ctx->irq_frame = 0;
         spu_indirect_branch(ctx);
         SPU_DRAIN(ctx);
         break;
