@@ -15,6 +15,8 @@
 #include "../../runtime/memory/vm.h"   /* vm_commit */
 #include "cellAudio.h"
 #include "audio_pace.h"
+#include "audio_stereo.h"   /* the 7.1 downmix and the output limiter */
+#include "ps3emu/env_cache.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
 #include "../../runtime/ppu/ppu_context.h"  /* cellAudioAdd*Data: the volume is in f1 */
 #include <stdio.h>
@@ -472,6 +474,15 @@ static inline float ld_be_f32(const float* p)
 static void audio_mix_one_block(void)
 {
     memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
+    /* Read once, before the first block: the stereo output stage's off
+     * switches (audio_stereo.h). */
+    static int downmix = -1, limiter = -1;
+    if (downmix < 0) {
+        const char* e = ps3_env("AUDIO_DOWNMIX");
+        downmix = !(e && e[0] == '0');
+        e = ps3_env("AUDIO_LIMITER");
+        limiter = !(e && e[0] == '0');
+    }
 
     mutex_lock(&s_audio_mutex);
 
@@ -635,8 +646,15 @@ static void audio_mix_one_block(void)
                 left = right = ld_be_f32(&src[s]) * level;
             }
 
-            /* If 7.1, mix center and other channels into stereo */
-            if (nch == 8) {
+            /* If 7.1, fold it down to stereo: the ITU-R BS.775 downmix
+             * scaled by -3 dB (audio_stereo.h), at most 2.2x full scale a
+             * side. AUDIO_DOWNMIX=0: the mix below, the one before it, which
+             * added up to 3x full scale a side, LFE included. */
+            if (nch == 8 && downmix) {
+                float ch[8];
+                for (int c = 0; c < 8; c++) ch[c] = ld_be_f32(&src[s * 8 + c]) * level;
+                audio_downmix_8ch(ch, &left, &right);
+            } else if (nch == 8) {
                 float center = ld_be_f32(&src[s * 8 + 2]) * level * 0.707f;
                 float lfe    = ld_be_f32(&src[s * 8 + 3]) * level * 0.5f;
                 float rl     = ld_be_f32(&src[s * 8 + 4]) * level * 0.5f;
@@ -666,11 +684,16 @@ static void audio_mix_one_block(void)
 
     mutex_unlock(&s_audio_mutex);
 
-    /* Clip to [-1.0, 1.0] */
-    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) {
-        if (s_mix_buffer[i] > 1.0f) s_mix_buffer[i] = 1.0f;
-        if (s_mix_buffer[i] < -1.0f) s_mix_buffer[i] = -1.0f;
+    /* Into [-1, 1]: a peak limiter with 1 ms of look-ahead (audio_stereo.h),
+     * which leaves everything under its ceiling as it is, 1 ms later.
+     * AUDIO_LIMITER=0: the hard clip at +-1 it replaces, with no delay. */
+    if (limiter) {
+        static audio_limiter lim;
+        static int lim_ready;
+        if (!lim_ready) { audio_limiter_init(&lim); lim_ready = 1; }
+        audio_limiter_run(&lim, s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
     }
+    audio_hard_clip(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
 }
 
 /* ---------------------------------------------------------------------------

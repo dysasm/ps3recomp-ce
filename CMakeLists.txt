@@ -830,6 +830,13 @@ if(PS3RECOMP_BUILD_TESTS)
         add_executable(test_audio_pace libs/audio/tests/test_audio_pace.c)
         add_test(NAME audio_pace COMMAND test_audio_pace)
     endif()
+    # cellAudio's stereo output stage (libs/audio/audio_stereo.h): the 7.1
+    # downmix's coefficients and the output limiter on synthetic signals.
+    add_executable(test_audio_stereo libs/audio/tests/test_audio_stereo.c)
+    if(NOT MSVC)
+        target_link_libraries(test_audio_stereo PRIVATE m)
+    endif()
+    add_test(NAME audio_stereo COMMAND test_audio_stereo)
     # The clock GET_REPORT stamps reports with, and its drain-time scale.
     add_executable(test_gcm_report_clock libs/video/tests/test_gcm_report_clock.c)
     target_include_directories(test_gcm_report_clock PRIVATE include libs/video)
