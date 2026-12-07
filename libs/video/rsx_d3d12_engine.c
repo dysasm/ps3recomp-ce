@@ -1547,8 +1547,67 @@ static void eng_centred(int w, int h, int* x, int* y)
     if (*y < s_mon_rect.top) *y = s_mon_rect.top;
 }
 
+/* The host's frame loop inside a modal loop (rsx_d3d12_set_modal_tick). */
+static void (*s_modal_tick)(int may_wait);
+static int s_modal_on, s_modal_in, s_modal_entered;
+#define ENG_MODAL_TIMER 0x5052   /* the timer's id */
+void rsx_d3d12_set_modal_tick(void (*fn)(int may_wait)) { s_modal_tick = fn; }
+static void eng_modal_run(int may_wait)
+{
+    if (!s_modal_on || !s_modal_tick || s_modal_in) return;   /* never nested */
+    s_modal_in = 1;
+    s_modal_tick(may_wait);
+    s_modal_in = 0;
+}
+/* 1 when this call started the modal state (and so must end it). */
+static int eng_modal_begin(HWND hwnd)
+{
+    if (!s_modal_tick || s_modal_on) return 0;
+    s_modal_on = 1;
+    SetTimer(hwnd, ENG_MODAL_TIMER, USER_TIMER_MINIMUM, NULL);
+    return 1;
+}
+static void eng_modal_end(HWND hwnd)
+{
+    s_modal_on = 0;
+    KillTimer(hwnd, ENG_MODAL_TIMER);
+}
+
 static LRESULT CALLBACK eng_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    /* A system modal loop (moving or sizing, the window menu): keep the
+     * host's frame loop going from inside it (rsx_d3d12_set_modal_tick).
+     *  - The whole of DefWindowProc for a press on the caption or a border,
+     *    and for SC_MOVE / SC_SIZE / the window menu, is bracketed (below);
+     *    WM_ENTERSIZEMOVE / WM_ENTERMENULOOP start it otherwise. After a
+     *    press on the caption Windows first waits about half a second for
+     *    the mouse, taking no messages at all (neither timers nor sent ones:
+     *    measured), so a mouse move is queued to end that wait at once.
+     *  - The timer is USER_TIMER_MINIMUM (10 ms), but one call runs until a
+     *    message comes in, so that is only the longest wait to start again
+     *    while the mouse is held still.
+     *  - While the mouse moves, input keeps coming and the timer, the lowest
+     *    priority message, never does: each WM_WINDOWPOSCHANGED (the window
+     *    has been moved) runs the loop until the next input, and WM_MOVING /
+     *    WM_SIZING what is due without waiting (an outline drag has no
+     *    WM_WINDOWPOSCHANGED until the end). */
+    switch (msg) {
+    case WM_ENTERSIZEMOVE:
+    case WM_ENTERMENULOOP:
+        s_modal_entered = eng_modal_begin(hwnd);
+        break;
+    case WM_EXITSIZEMOVE:
+    case WM_EXITMENULOOP:
+        if (s_modal_entered) { s_modal_entered = 0; eng_modal_end(hwnd); }
+        break;
+    case WM_TIMER:
+        if (wp == ENG_MODAL_TIMER) { eng_modal_run(1); return 0; }
+        break;
+    case WM_MOVING:
+    case WM_SIZING:
+        eng_modal_run(0);
+        break;
+    }
     /* The mouse, for a port played with it (rsx_host_mouse.h); and Escape,
      * which closes the window unless such a port wants the key. */
     { intptr_t r = 0;
@@ -1559,6 +1618,13 @@ static LRESULT CALLBACK eng_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp && s_display == DISP_FULLSCREEN) s_fs_restore = 1;
         break;
     case WM_WINDOWPOSCHANGED:
+        s_moved = 1;
+        if (s_modal_on && !s_modal_in) {
+            const LRESULT r = DefWindowProcA(hwnd, msg, wp, lp);   /* WM_MOVE / WM_SIZE first */
+            eng_modal_run(1);
+            return r;
+        }
+        break;
     case WM_DISPLAYCHANGE:
         s_moved = 1;
         break;
@@ -1566,6 +1632,23 @@ static LRESULT CALLBACK eng_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) { s_window_closed = 1; DestroyWindow(hwnd); }
         return 0;
+    case WM_NCLBUTTONDOWN:   /* the caption or a border (not the caption's buttons) */
+        if (wp != HTCAPTION && !(wp >= HTLEFT && wp <= HTBOTTOMRIGHT)) break;
+        /* fall through */
+    case WM_SYSCOMMAND:
+        if (msg == WM_SYSCOMMAND && (wp & 0xFFF0) != SC_MOVE && (wp & 0xFFF0) != SC_SIZE &&
+            (wp & 0xFFF0) != SC_KEYMENU && (wp & 0xFFF0) != SC_MOUSEMENU) break;
+        if (eng_modal_begin(hwnd)) {
+            /* A press on the caption: DefWindowProc first waits, taking no
+             * other messages, until the mouse moves or about half a second
+             * passes (a click or a drag?). A mouse move already queued ends
+             * that wait at once, and the move loop takes it from there. */
+            if (msg == WM_NCLBUTTONDOWN && wp == HTCAPTION) PostMessageA(hwnd, WM_MOUSEMOVE, 0, 0);
+            const LRESULT r = DefWindowProcA(hwnd, msg, wp, lp);   /* the modal loop runs in here */
+            eng_modal_end(hwnd);
+            return r;
+        }
+        break;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }

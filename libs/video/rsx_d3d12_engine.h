@@ -23,6 +23,18 @@ void rsx_d3d12_engine_shutdown(void);
 int  rsx_d3d12_engine_active(void);
 /* Pump the window's messages; -1 once it has been closed. */
 int  rsx_d3d12_engine_pump_messages(void);
+/* The host's frame loop while the window sits in a system modal loop (the
+ * title bar or a border dragged, the window menu open): DefWindowProc runs
+ * that loop inside the pump, so the thread that pumps, which is the one that
+ * created the window, stops until the mouse is let go. With a hook set, the
+ * window procedure calls it from inside the loop: on a timer and after each
+ * WM_WINDOWPOSCHANGED with may_wait 1 (run, and wait for the next tick, until
+ * a message comes in, then return so the loop can handle it) and on each
+ * WM_MOVING / WM_SIZING with may_wait 0 (only what is due, no waiting). A
+ * press on the caption also skips Windows' half-second click-or-drag wait,
+ * in which nothing else runs. The hook must not pump messages itself. NULL
+ * (the default): the loop stops the thread, as before. */
+void rsx_d3d12_set_modal_tick(void (*fn)(int may_wait));
 
 /* Test hooks, as the Metal backend's. */
 u32  rsx_d3d12_engine_debug_color(void);
