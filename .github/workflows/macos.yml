@@ -553,6 +553,10 @@ jobs:
           # pipeline whatever SET_TRANSFORM_BRANCH_BITS holds.
           clang -std=gnu17 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video -I libs/video/tests -o /tmp/test_engine_program_identity libs/video/tests/test_engine_program_identity.c libs/video/rsx_draw_engine.c libs/video/rsx_dispatch.c libs/video/rsx_vertex_compact.c libs/video/rsx_texture_layout.c libs/video/rsx_vp_decompiler.c libs/video/rsx_fp_decompiler.c
           /tmp/test_engine_program_identity
+          # A branching vertex program loaded off slot 0 decompiles from its own
+          # start slot, and keys its pipeline on it.
+          clang -std=gnu17 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video -I libs/video/tests -o /tmp/test_engine_vp_branch_base libs/video/tests/test_engine_vp_branch_base.c libs/video/rsx_draw_engine.c libs/video/rsx_dispatch.c libs/video/rsx_vertex_compact.c libs/video/rsx_texture_layout.c libs/video/rsx_vp_decompiler.c libs/video/rsx_fp_decompiler.c
+          /tmp/test_engine_vp_branch_base
           # The vertex fetch plan's stable ranges against the per-attribute
           # walk they are now computed without (upstream #357).
           clang -std=gnu17 -O2 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video -o /tmp/test_vertex_fetch_plan libs/video/tests/test_vertex_fetch_plan.c libs/video/rsx_vertex_compact.c libs/video/rsx_dispatch.c
