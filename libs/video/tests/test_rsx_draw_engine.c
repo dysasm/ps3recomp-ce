@@ -2380,6 +2380,113 @@ static void test_target_churn(void)
           "both size transitions are reported\n%s", log);
 }
 
+static int g_filter_calls;
+static u64 g_filter_struct_id;
+static void test_depth_write_filter(void* user, u64 fp_struct_id,
+                                    const u8* fp_uc, u32 fp_size,
+                                    const char* ps_hlsl,
+                                    rsx_be_render_state* rs)
+{
+    (void)user; (void)fp_uc; (void)fp_size; (void)ps_hlsl;
+    g_filter_calls++;
+    g_filter_struct_id = fp_struct_id;
+    if (rs->blend_enable && rs->depth_write)
+        rs->depth_write = 0;
+}
+
+static void test_pipeline_state_filter(void)
+{
+    printf("-- pipeline state filter\n");
+    u32 fp = 0x00048000u;
+    fp += (u32)(-(uintptr_t)(vm_base + fp) & 63u);
+    u8* const p = vm_base + fp;
+    const u32 w0 = RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV) | RSX_TEST_FP_MASK_XYZW | RSX_TEST_FP_INSRC(1) | RSX_TEST_FP_END;
+    const u32 from_input = RSX_TEST_FP_SRC_INPUT | RSX_TEST_FP_SWZ_IDENT;
+    rsx_test_fp_instr(p, w0, from_input);
+
+    engine_up();
+    patched_vp(1, 0);
+    m(0x08E4, fp | 2u);
+    m(0x1D60, 0x40u);
+    m(0x0310, 1u);   /* blend on */
+    m(0x0A74, 1u);   /* depth test on */
+    m(0x0A78, 1u);   /* depth write on */
+
+    g_filter_calls = 0;
+    g_filter_struct_id = 0;
+    rsx_draw_engine_set_pipeline_state_filter(test_depth_write_filter, NULL);
+    draw_triangle();
+    CHECK(g_filter_calls == 1 && g_filter_struct_id != 0,
+          "filter runs once on guest pipeline creation (%d calls, id=%016llx)",
+          g_filter_calls, (unsigned long long)g_filter_struct_id);
+    CHECK(stub.pipeline_rs.depth_write == 0 && stub.pipeline_rs.blend_enable == 1,
+          "filter disables depth_write on the created pipeline (depth_write=%u)",
+          stub.pipeline_rs.depth_write);
+
+    draw_triangle();
+    CHECK(g_filter_calls == 1, "cached pipeline draw does not re-invoke the filter (%d)",
+          g_filter_calls);
+
+    rsx_draw_engine_set_pipeline_state_filter(NULL, NULL);
+    m(0x08E4, 0u);
+    engine_down();
+}
+
+static void test_alpha_reset_on_flip(void)
+{
+    printf("-- alpha state reset on flip\n");
+    u32 fp = 0x00048000u;
+    fp += (u32)(-(uintptr_t)(vm_base + fp) & 63u);
+    u8* const p = vm_base + fp;
+    const u32 w0 = RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV) | RSX_TEST_FP_MASK_XYZW | RSX_TEST_FP_INSRC(1) | RSX_TEST_FP_END;
+    const u32 from_input = RSX_TEST_FP_SRC_INPUT | RSX_TEST_FP_SWZ_IDENT;
+    rsx_test_fp_instr(p, w0, from_input);
+
+    rsx_draw_backend be = g_stub_backend;
+    be.bind_ps_constants = patched_bind_ps;
+
+    /* Default (off): alpha func and ref survive across present(). */
+    unsetenv("RSX_ALPHA_RESET_ON_FLIP");
+    engine_up_with(&be);
+    patched_vp(1, 0);
+    m(0x08E4, fp | 2u);
+    m(0x1D60, 0x40u);
+    m(0x0304, 1u);       /* alpha test on */
+    m(0x0308, 0x0203u);  /* LEQUAL */
+    m(0x030C, 0x33u);    /* ~0.2 */
+    draw_triangle();
+    rsx_draw_engine_present();
+    draw_triangle();
+    float ref_off = -1.0f;
+    if (g_ps_block_bytes >= 16u) memcpy(&ref_off, g_ps_block + g_ps_block_bytes - 16u, 4);
+    CHECK(stub.pipeline_rs.alpha_func == 0x0203u && ref_off > 0.19f && ref_off < 0.21f,
+          "off by default: alpha func/ref persist across flip (func=0x%X ref=%.3f)",
+          stub.pipeline_rs.alpha_func, ref_off);
+    m(0x08E4, 0u);
+    engine_down();
+
+    /* Enabled: present() resets alpha func to GREATER (0x204) and ref to 0. */
+    setenv("RSX_ALPHA_RESET_ON_FLIP", "1", 1);
+    engine_up_with(&be);
+    patched_vp(1, 0);
+    m(0x08E4, fp | 2u);
+    m(0x1D60, 0x40u);
+    m(0x0304, 1u);       /* alpha test on */
+    m(0x0308, 0x0203u);  /* LEQUAL */
+    m(0x030C, 0x33u);    /* ~0.2 */
+    draw_triangle();
+    rsx_draw_engine_present();
+    draw_triangle();
+    float ref_on = -1.0f;
+    if (g_ps_block_bytes >= 16u) memcpy(&ref_on, g_ps_block + g_ps_block_bytes - 16u, 4);
+    CHECK(stub.pipeline_rs.alpha_func == 0x0204u && ref_on == 0.0f,
+          "enabled: flip resets alpha func to GREATER and ref to 0 (func=0x%X ref=%.3f)",
+          stub.pipeline_rs.alpha_func, ref_on);
+    m(0x08E4, 0u);
+    engine_down();
+    unsetenv("RSX_ALPHA_RESET_ON_FLIP");
+}
+
 int main(int argc, char** argv)
 {
     (void)argc; (void)argv;
@@ -2425,6 +2532,8 @@ int main(int argc, char** argv)
     test_feedback_alpha();
     test_texture_pages();
     test_target_churn();
+    test_pipeline_state_filter();
+    test_alpha_reset_on_flip();
 
     free(vm_base);
     printf(g_failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n",
