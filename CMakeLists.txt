@@ -789,6 +789,10 @@ if(PS3RECOMP_BUILD_TESTS)
     target_include_directories(test_rsx_fence_wait PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video")
     add_test(NAME rsx_fence_wait COMMAND test_rsx_fence_wait)
+    # The D3D12 engine's fence wait loop (libs/video/rsx_d3d12_fence_wait.h)
+    # against a fake fence: stale wakes, slow and removed devices.
+    add_executable(test_d3d12_fence_wait libs/video/tests/test_d3d12_fence_wait.c)
+    add_test(NAME d3d12_fence_wait COMMAND test_d3d12_fence_wait)
 
     # vmx_fmaf (fused multiply-add without a libm call per lane) against fmaf.
     # Without -mfma it takes the double-rounding path; with it, the builtin.

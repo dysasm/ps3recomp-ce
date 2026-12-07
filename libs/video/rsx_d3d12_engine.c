@@ -58,6 +58,7 @@
 #include "rsx_present_pace.h"
 #include "rsx_hdr_display.h"
 #include "rsx_dlss.h"
+#include "rsx_d3d12_fence_wait.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -947,10 +948,40 @@ static void sync_stats_add(int line, double ms)
 
 extern double g_rsx_frame_gpu_wait_ms;   /* rsx_draw_engine.c: blocking GPU waits since the last present */
 static volatile u64 s_fence_exec;        /* the last batch executed (see fence_signal) */
+static u32 s_fence_sub;                  /* signals since it (fence_signal) */
 static int tr_on(void); static double tr_now(void); static void tr_wait(u64 v, int line, double t0);
+/* fence_wait_at's view of the device for the wait loop (rsx_d3d12_fence_wait.h). */
+typedef struct { HANDLE ev; int enc; } EngFenceWaiter;
+static uint64_t fw_completed(void* u) { (void)u; return CALL0(s_fence, GetCompletedValue); }
+static int fw_wait(void* u, unsigned ms)
+{
+    const DWORD w = WaitForSingleObject(((EngFenceWaiter*)u)->ev, ms);
+    return w == WAIT_OBJECT_0 ? 0 : w == WAIT_TIMEOUT ? 1 : -1;
+}
+static long fw_removed(void* u) { (void)u; const HRESULT rr = CALL0(s_dev, GetDeviceRemovedReason); return rr == S_OK ? 0 : (long)rr; }
+static uint64_t fw_queued(void* u) { (void)u; return s_fence_exec + s_fence_sub; }
+static int fw_encoder_pending(void* u) { return !((EngFenceWaiter*)u)->enc && s_enc_on && s_ready; }
+static void fw_poll_sleep(void* u) { (void)u; Sleep(1); }
+static void fw_stuck(void* u, uint64_t v, int secs, uint64_t completed, int queued)
+{
+    (void)u;
+    fprintf(stderr, "[rsx engine/d3d12] fence %llu stuck %ds (completed %llu%s)\n",
+            (unsigned long long)v, secs, (unsigned long long)completed, queued ? "" : ", never queued");
+}
+static void fw_gone(void* u, uint64_t v, uint64_t completed, long reason)
+{
+    (void)u;
+    fprintf(stderr, "[rsx engine/d3d12] fence %llu: device removed (completed %llu, removed=0x%08lX)\n",
+            (unsigned long long)v, (unsigned long long)completed, reason);
+}
+
 static void fence_wait_at(u64 v, int line)
 {
-    if (!v || CALL0(s_fence, GetCompletedValue) >= v) return;
+    if (!v) return;
+    const u64 c0 = CALL0(s_fence, GetCompletedValue);
+    /* UINT64_MAX is a removed device's fence: nothing to wait for. */
+    if (c0 == UINT64_MAX) { s_ready = 0; return; }
+    if (c0 >= v) return;
     const double tr0 = tr_on() ? tr_now() : 0.0;
     if (s_sync_stats < 0) s_sync_stats = getenv("RSX_SYNC_STATS") ? 1 : 0;
     static int hl = -1;
@@ -958,27 +989,22 @@ static void fence_wait_at(u64 v, int line)
     LARGE_INTEGER qf, q0, q1;
     if (s_sync_stats || hl) { QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); }
     const int enc = s_enc_tid && GetCurrentThreadId() == s_enc_tid;
-    const HANDLE ev = enc ? s_enc_event : s_fence_event;
-    CALL(s_fence, SetEventOnCompletion, v, ev);
-    for (int tries = 0; tries < 5; tries++) {
-        if (WaitForSingleObject(ev, 2000) != WAIT_TIMEOUT) {
-            if (tr0 != 0.0 && !enc) tr_wait(v, line, tr0);
-            if (s_sync_stats || hl) {
-                QueryPerformanceCounter(&q1);
-                const double ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
-                if (s_sync_stats) sync_stats_add(line, ms);
-                if (!enc) g_rsx_frame_gpu_wait_ms += ms;
-            }
-            return;
-        }
-        HRESULT rr = CALL0(s_dev, GetDeviceRemovedReason);
-        /* Not submitted yet: the encoder is at it (a first frame's pipeline
-         * states can be many seconds of driver compiles). */
-        if (!enc && s_enc_on && s_ready && rr == S_OK && v > s_fence_exec) { tries--; continue; }
-        fprintf(stderr, "[rsx engine/d3d12] fence %llu stuck %ds (completed %llu, removed=0x%08lX)\n",
-                (unsigned long long)v, 2 * (tries + 1),
-                (unsigned long long)CALL0(s_fence, GetCompletedValue), (long)rr);
-        if (rr != S_OK) { s_ready = 0; return; }
+    EngFenceWaiter fw = { enc ? s_enc_event : s_fence_event, enc };
+    CALL(s_fence, SetEventOnCompletion, v, fw.ev);
+    /* Only the completed value ends the wait (a wake can be an earlier timed-out
+     * registration's); a live device is waited for as long as it takes, a
+     * removed one gives up (rsx_d3d12_fence_wait.h). */
+    const rsx_fence_wait_ops ops = { &fw, fw_completed, fw_wait, fw_removed, fw_queued, fw_encoder_pending,
+                                     fw_poll_sleep, fw_stuck, fw_gone };
+    const int r = rsx_fence_wait_loop(v, &ops);
+    if (r == RSX_FENCE_REMOVED) { s_ready = 0; return; }
+    if (r != RSX_FENCE_DONE) return;
+    if (tr0 != 0.0 && !enc) tr_wait(v, line, tr0);
+    if (s_sync_stats || hl) {
+        QueryPerformanceCounter(&q1);
+        const double ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+        if (s_sync_stats) sync_stats_add(line, ms);
+        if (!enc) g_rsx_frame_gpu_wait_ms += ms;
     }
 }
 #define fence_wait(v) fence_wait_at((v), __LINE__)
@@ -989,7 +1015,6 @@ static int fence_done(u64 v) { return !v || CALL0(s_fence, GetCompletedValue) >=
  * for an idle GPU -- made by whoever has the queue (s_fence_exec: the last
  * batch executed). */
 #define ENG_FENCE_STEP ((u64)1 << 20)
-static u32 s_fence_sub;
 static u64 fence_signal(void)
 {
     const u64 v = s_fence_exec + ++s_fence_sub;
