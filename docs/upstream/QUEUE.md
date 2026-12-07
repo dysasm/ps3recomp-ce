@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (32)
+## To evaluate (33)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -21,6 +21,7 @@ None.
 | [sp00nznet #883](https://github.com/sp00nznet/ps3recomp/pull/883) SPURS: route user events by their captured instance owner | 4 | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
 | [sp00nznet #884](https://github.com/sp00nznet/ps3recomp/pull/884) SPURS: keep event bindings tied to the attached queue incarnation | 4 | needs a port: stacked on #883 |
 | [sp00nznet #901](https://github.com/sp00nznet/ps3recomp/pull/901) perf(spurs): add an optional lane count | 4 | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
+| [Ariq139 4c25cd25](https://github.com/Ariq139/ps3recomp/commit/4c25cd25814644392572c33e9316ae77920a23f2) LV2: sys_cond_signal_to wakes only the named thread (that part of a wider commit) | 3 | left out of the fixes 1-7 batch (user decision, 2026-12-07): the error codes for a target that is not waiting need an RPCS3 probe ELF, and the PhyreEngine title checked never makes syscall 110 |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [sp00nznet #735](https://github.com/sp00nznet/ps3recomp/pull/735) feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | 3 | needs a port: lifted longjmp (opt-in); 8 hunks |
 | [sp00nznet #740](https://github.com/sp00nznet/ps3recomp/pull/740) feat(osk): opt-in SDL2 OSK dialog on the Vulkan game window | 3 | needs a port: SDL2 OSK for the Linux Vulkan window; the Vulkan presenter was reworked |
@@ -52,4 +53,4 @@ None.
 
 ## Decided
 
-44 merged, 25 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+50 merged, 25 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
