@@ -156,7 +156,16 @@ static void sys_lwmutex_create(ppu_context* ctx)
  * thread. Recursion is handled explicitly via the guest owner/recur fields
  * we stamp (only the holder ever writes owner=self, so the re-lock check is
  * race-free). Keyed by guest address in an open-addressed table. */
-#define LWM_HASH 65536u
+#define LWM_HASH_BITS 16u
+#define LWM_HASH (1u << LWM_HASH_BITS)
+/* A lock's home slot: the high bits of the multiplicative hash. The low bits
+ * of addr * odd depend only on the address's own low bits, so aligned lwmutex
+ * addresses used a fraction of the table and every address 64 KB apart
+ * shared a slot. */
+static inline uint32_t lwm_hash_home(uint32_t addr)
+{
+    return (uint32_t)(addr * 2654435761u) >> (32u - LWM_HASH_BITS);
+}
 struct LwmWaiter { struct LwmWaiter* next; HANDLE ev; volatile long granted; };
 static struct LwmSlot { volatile long addr;
     volatile long state;   /* the lock: 0 free, 1 held, 2 held with a waiter (lwm_try) */
@@ -183,7 +192,7 @@ static long long lwm_now_us(void){
 /* Find an EXISTING slot (no create) for hold-tracking. */
 static struct LwmSlot* lwm_find(uint32_t addr){
     if(!addr) return nullptr;
-    uint32_t h=(addr*2654435761u)&(LWM_HASH-1);
+    uint32_t h=lwm_hash_home(addr);
     for(uint32_t i=0;i<LWM_HASH;i++){ uint32_t idx=(h+i)&(LWM_HASH-1);
         long cur=g_lwm[idx].addr;
         if((uint32_t)cur==addr) return &g_lwm[idx];
@@ -193,7 +202,7 @@ static struct LwmSlot* lwm_find(uint32_t addr){
 static struct LwmSlot* lwm_slot(uint32_t addr)
 {
     if (!addr) return nullptr;
-    uint32_t h = (addr * 2654435761u) & (LWM_HASH - 1);
+    uint32_t h = lwm_hash_home(addr);
     for (uint32_t i = 0; i < LWM_HASH; i++) {
         uint32_t idx = (h + i) & (LWM_HASH - 1);
         long cur = __atomic_load_n(&g_lwm[idx].addr, __ATOMIC_ACQUIRE);

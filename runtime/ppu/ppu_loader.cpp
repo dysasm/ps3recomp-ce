@@ -2458,6 +2458,16 @@ typedef void (*ppu_fn)(ppu_context*);
 #define PPU_HASH_SIZE (1u << PPU_HASH_BITS)
 #define PPU_HASH_MASK (PPU_HASH_SIZE - 1)
 
+/* A guest address's home slot: the HIGH bits of the multiplicative hash, as
+ * the icall cache takes them. The low bits of addr * odd depend only on the
+ * address's own low bits, so they kept code's zero alignment bits (a quarter
+ * of the slots used) and put every address PPU_HASH_SIZE bytes apart in the
+ * same slot. */
+static inline uint32_t ppu_hash_home(uint32_t a)
+{
+    return (uint32_t)(a * 2654435761u) >> (32 - PPU_HASH_BITS);
+}
+
 static uint32_t g_addr[PPU_HASH_SIZE];
 static ppu_fn   g_fn[PPU_HASH_SIZE];
 static uint32_t g_fn_count = 0;
@@ -2521,7 +2531,7 @@ static void icall_flat_set(uint32_t a, ppu_fn fn)
 /* 0: the table is full. */
 static int registry_set(uint32_t a, ppu_fn fn)
 {
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash_home(a);
     /* Bounded probe: never loop past the whole table. A full table (function
      * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
@@ -2595,7 +2605,7 @@ extern "C" uint32_t ppu_prof_resolve_host(void* ra)
 
 static ppu_fn ppu_lookup(uint32_t a)
 {
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash_home(a);
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) return nullptr;
         if (g_addr[i] == a) return g_fn[i];
