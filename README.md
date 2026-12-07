@@ -2,7 +2,7 @@
 
 [![Windows](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/windows.yml) [![Linux](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux.yml) [![Linux (Vulkan)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/linux-vulkan.yml) [![macOS](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/macos.yml) [![Actions lockfile](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml/badge.svg)](https://github.com/dysasm/ps3recomp-ce/actions/workflows/actions-lock.yml) [![License: MIT](https://img.shields.io/github/license/dysasm/ps3recomp-ce)](LICENSE)
 
-PlayStation 3 static recompilation toolkit (community edition), maintained by [@dysasm](https://github.com/dysasm): unifying original RPCS3-verified HLE, runtime, and renderer work with the best reviewed improvements from across the ecosystem into one toolkit. Build from source and point `PS3RECOMP_DIR` at your checkout.
+PlayStation 3 static recompilation toolkit (community edition): unifying original RPCS3-verified HLE, runtime, and renderer work with the best reviewed improvements from across the ecosystem into one toolkit. Build from source and point `PS3RECOMP_DIR` at your checkout.
 
 ## Comparison
 
@@ -121,7 +121,7 @@ cmake -S templates/project -B templates/project/build -G Ninja
 cmake --build templates/project/build
 ```
 
-## Documentation & engineering rules
+## Documentation
 
 | Topic | Where to look |
 |---|---|
@@ -130,10 +130,6 @@ cmake --build templates/project/build
 | Graphics, SPU & tools | [docs/RSX_GRAPHICS.md](docs/RSX_GRAPHICS.md), [docs/SPU_LIFTER.md](docs/SPU_LIFTER.md), [docs/TOOLS.md](docs/TOOLS.md), [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md) |
 | RPCS3 differential call-trace audit | [docs/HLE_TRACE_DIFF.md](docs/HLE_TRACE_DIFF.md), [AGENTS.md](AGENTS.md), [.agents/skills/pr-review/SKILL.md](.agents/skills/pr-review/SKILL.md) |
 | Upstream queue & verdict log | [docs/upstream/QUEUE.md](docs/upstream/QUEUE.md), [docs/upstream/triage.jsonl](docs/upstream/triage.jsonl), [docs/upstream/log/](docs/upstream/log/), [dysasm/ps3recomp-upstream](https://github.com/dysasm/ps3recomp-upstream) |
-
-## Upstream, legal & license
-
-Clean-room implementations only (no proprietary Sony code, firmware, or keys; see [docs/FIRMWARE_LLE.md](docs/FIRMWARE_LLE.md)). RPCS3 is used strictly as a behavioural reference (logs/GDB), never as a code source.
 
 <details>
 <summary><strong>Tracked upstream forks &amp; sources</strong></summary>
@@ -148,5 +144,9 @@ Upstream commits, pull requests, and releases are archived daily by [dysasm/ps3r
 - [Ariq139/ps3recomp](https://github.com/Ariq139/ps3recomp): SPURS JobQueue and SPU/GCM performance work
 
 </details>
+
+## License
+
+Clean-room implementations only (no proprietary Sony code, firmware, or keys; see [docs/FIRMWARE_LLE.md](docs/FIRMWARE_LLE.md)). RPCS3 is used strictly as a behavioural reference (logs/GDB), never as a code source.
 
 MIT License ([LICENSE](LICENSE)). Community edition maintained by [@dysasm](https://github.com/dysasm), built on ps3recomp by Ned Heller ([@sp00nznet](https://github.com/sp00nznet)) and all contributors in [CONTRIBUTORS.md](CONTRIBUTORS.md).
