@@ -10,7 +10,7 @@
 # IMPORTANT: this file does not block a merge. On its own it only *requests*
 # review from the owners below -- a PR touching these paths can still be merged
 # with that request outstanding. Turning it into a gate takes a branch
-# protection rule on `master` with "Require a pull request before merging" plus
+# protection rule on `main` with "Require a pull request before merging" plus
 # "Require review from Code Owners", which only the repository owner can
 # configure. See the PR that added this file.
 #

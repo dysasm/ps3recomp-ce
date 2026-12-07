@@ -114,7 +114,7 @@ jobs:
 
       # A tag can be pushed at any commit, including one that never went through
       # the push workflows. Re-running the suites here is what makes "downloaded
-      # from a release" mean the same thing as "green on master".
+      # from a release" mean the same thing as "green on main".
       - name: Run the lifter test suites
         shell: bash
         env:
