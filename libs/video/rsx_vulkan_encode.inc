@@ -583,6 +583,7 @@ static void eng_encode_draw(const EngRecord* r)
     vkCmdSetViewport(s_cmd, 0, 1, &vp);
     vkCmdSetScissor(s_cmd, 0, 1, &sc);
     vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_ref);
+    vkCmdSetDepthBias(s_cmd, r->depth_bias, 0.0f, r->depth_slope);
 
     const VkDescriptorSet set = eng_set(&d);
     if (!set) return;
@@ -1286,6 +1287,7 @@ static const rsx_draw_backend s_engine_backend = {
     .set_viewport         = eng_set_viewport,
     .set_scissor          = eng_set_scissor,
     .set_stencil_ref      = eng_set_stencil_ref,
+    .set_depth_bias       = eng_set_depth_bias,
     .draw                 = eng_draw,
     .buffer_wrap          = eng_buffer_wrap,
     .buffer_release       = eng_buffer_release,

@@ -169,7 +169,7 @@
     X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdClearColorImage) \
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdBindPipeline) \
     X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
-    X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetStencilReference) \
+    X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) \
     X(vkCmdSetPrimitiveTopology) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
     X(vkCmdCopyQueryPoolResults)
 
@@ -304,6 +304,7 @@ typedef struct {
     float vp[4];
     u32   sc[4];
     u32   stencil_ref;
+    float depth_bias, depth_slope;
     float clear_rgba[4];
     u32   clear_flags;
     float clear_depth;
@@ -1455,6 +1456,7 @@ static VkPipeline eng_build_pso_ex(const EngPipeline* p, int cls, VkShaderModule
     const rsx_be_render_state* rs = &p->rs;
     VkPipelineRasterizationStateCreateInfo rz = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
     rz.polygonMode = VK_POLYGON_MODE_FILL; rz.lineWidth = 1.0f;
+    rz.depthBiasEnable = VK_TRUE;   /* values are dynamic (eng_set_depth_bias) */
     rz.cullMode = VK_CULL_MODE_NONE;
     if (rs->cull_enable && rs->cull_face)
         rz.cullMode = rs->cull_face == 0x0404u ? VK_CULL_MODE_FRONT_BIT
@@ -1516,10 +1518,11 @@ static VkPipeline eng_build_pso_ex(const EngPipeline* p, int cls, VkShaderModule
     VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     cb.attachmentCount = natt; cb.pAttachments = bas;
 
-    VkDynamicState dyn[4] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                              VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY };
+    VkDynamicState dyn[5] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                              VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
+                              VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dy.dynamicStateCount = 4; dy.pDynamicStates = dyn;
+    dy.dynamicStateCount = 5; dy.pDynamicStates = dyn;
 
     VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     ri.colorAttachmentCount = natt; ri.pColorAttachmentFormats = fmts;
@@ -2210,6 +2213,15 @@ static void eng_set_viewport(void* user, float x, float y, float w, float h)
 static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
 { (void)user; s_pending.sc[0] = x; s_pending.sc[1] = y; s_pending.sc[2] = w; s_pending.sc[3] = h; }
 static void eng_set_stencil_ref(void* user, u32 ref) { (void)user; s_pending.stencil_ref = ref; }
+/* Polygon offset: glPolygonOffset units are guest depth-buffer steps (2^-24
+ * for Z24S8, 2^-16 for Z16); on D32_FLOAT_S8_UINT each Z16 step is 256 Z24
+ * steps (matches rsx_d3d12_engine.c and rsx_vulkan_backend.c). */
+static void eng_set_depth_bias(void* user, float slope, float units, u32 depth_bits)
+{
+    (void)user;
+    s_pending.depth_bias  = depth_bits == 16u ? units * 256.0f : units;
+    s_pending.depth_slope = slope;
+}
 
 static void eng_draw(void* user, rsx_topology topology, const void* vertices, u32 vertex_count,
                      u32 stride, const u32* indices, u32 index_count)

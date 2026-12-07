@@ -1678,15 +1678,32 @@ static int rsx_fp_decompile_internal(
              * (taps+1)^2 integer loads, each compared once and weighted by
              * its column and row: column j takes tent[j]*(1-f) from the tap
              * it is the left texel of and tent[j-1]*f from the one it is the
-             * right texel of. Same 24-bit compare as the single tap. */
+             * right texel of.
+             *
+             * Receiver-plane depth bias: the guest's shadow-pass polygon
+             * offset is authored for the RSX's single 2x2 footprint; widening
+             * the kernel to (taps+1)^2 texels reaches uphill along curved
+             * grazing surfaces and falsely self-shadows along polygon edges
+             * if every tap is compared against the centre depth c.z.
+             * Projecting c.z onto the receiver triangle's plane in shadow
+             * texel space via ddx/ddy keeps every tap on the receiver's own
+             * surface (guarded on degenerate/silhouette quads). Same 24-bit
+             * compare as the single tap. */
             snprintf(fn, sizeof fn,
                 "float4 rsx_shadow%u(float3 c) {\n"
                 "    float w, h; %s.GetDimensions(w, h);\n"
-                "    float2 st = c.xy * float2(w, h) - 0.5 - %.1f;\n"
+                "    float2 tc = c.xy * float2(w, h);\n"
+                "    float2 st = tc - 0.5 - %.1f;\n"
                 "    float2 f = frac(st);\n"
                 "    int2 i0 = (int2)floor(st);\n"
                 "    int2 lim = int2((int)w - 1, (int)h - 1);\n"
-                "    float rq = floor(saturate(c.z) * 16777215.0 + 0.5);\n"
+                "    float3 dcx = ddx(float3(tc, c.z));\n"
+                "    float3 dcy = ddy(float3(tc, c.z));\n"
+                "    float det = dcx.x * dcy.y - dcx.y * dcy.x;\n"
+                "    float2 dz = (abs(det) > 1e-6)\n"
+                "        ? float2(dcy.y * dcx.z - dcx.y * dcy.z, -dcy.x * dcx.z + dcx.x * dcy.z) / det\n"
+                "        : float2(0.0, 0.0);\n"
+                "    dz = clamp(dz, -0.005, 0.005);\n"
                 "    float s = 0.0;\n"
                 "    [unroll] for (int y = 0; y <= %d; y++) {\n"
                 "        float ty0 = (y < %d) ? (float)min(y + 1, %d - y) : 0.0;\n"
@@ -1697,6 +1714,8 @@ static int rsx_fp_decompile_internal(
                 "            float tx1 = (x > 0) ? (float)min(x, %d - x + 1) : 0.0;\n"
                 "            float wx = tx0 * (1.0 - f.x) + tx1 * f.x;\n"
                 "            int2 q = clamp(i0 + int2(x, y), int2(0, 0), lim);\n"
+                "            float2 dt = (float2(q) + 0.5) - tc;\n"
+                "            float rq = floor(saturate(c.z + dot(dt, dz)) * 16777215.0 + 0.5);\n"
                 "            float dq = floor(saturate(%s.Load(int3(q.x, q.y, 0)).x) * 16777215.0 + 0.5);\n"
                 "            s += (rq %s dq) ? wx * wy : 0.0;\n"
                 "        }\n"
