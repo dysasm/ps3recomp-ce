@@ -2541,6 +2541,15 @@ void rsx_draw_engine_set_fp_postprocess(rsx_fp_postprocess_fn fn, void* user)
     s_fp_postprocess_user = user;
 }
 
+static rsx_pipeline_state_filter_fn s_pipe_state_filter_fn;
+static void* s_pipe_state_filter_user;
+
+void rsx_draw_engine_set_pipeline_state_filter(rsx_pipeline_state_filter_fn fn, void* user)
+{
+    s_pipe_state_filter_fn = fn;
+    s_pipe_state_filter_user = user;
+}
+
 static int eng_fp_override(const u8* fp_uc, u32 fp_size, char* hlsl, size_t cap)
 {
     static const char* dir = (const char*)1;
@@ -3842,10 +3851,14 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                              shadow_mask, shadow_funcs, unnorm_mask, unnorm_whd, texop_mask, texel_ops,
                              ucp, layout, rt_fmt, rt_count, rs);
     }
+    rsx_be_render_state pipe_rs = *rs;
+    if (vi > 0 && fi > 0 && !fixed && s_pipe_state_filter_fn)
+        s_pipe_state_filter_fn(s_pipe_state_filter_user, eng_fp_struct_id(fp_uc, fp_size),
+                               fp_uc, fp_size, s_ps_hlsl, &pipe_rs);
     struct eng_pipe_job* job = NULL;
 #if defined(__APPLE__) || defined(_WIN32)
     if (vi > 0 && fi > 0 && !fixed && eng_async_on()) {
-        job = eng_pipe_submit(s_vs_hlsl, s_ps_hlsl, rs, layout, layout->stride, rt_fmt, rt_count);
+        job = eng_pipe_submit(s_vs_hlsl, s_ps_hlsl, &pipe_rs, layout, layout->stride, rt_fmt, rt_count);
         if (job && __atomic_load_n(&job->done, __ATOMIC_ACQUIRE)) {
             handle = job->handle; free(job); job = NULL;
         } else if (job) {
@@ -3855,7 +3868,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     if (!job && handle == 0)
 #endif
     if (vi > 0 && fi > 0)
-        handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
+        handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, &pipe_rs,
                                        layout, layout->stride, rt_fmt, rt_count);
     timespec_get(&t_create1, TIME_UTC);
     /* RSX_PIPE_LOG=1 lifts the cap: the draw trace names pipelines by handle,
@@ -6504,6 +6517,8 @@ static void eng_small_rt_writeback(void)
     }
 }
 
+static int s_alpha_reset_on_flip;
+
 static void eng_present(u32 buffer_id)
 {
     if (!g.ready) return;
@@ -6711,6 +6726,15 @@ static void eng_present(u32 buffer_id)
                           &g.rsx.constants[0][0], RSX_DSP_NUM_CONSTANTS * 4u, &db[0][0], 8); }
     g.frames++;
     g_rsx_engine_frame = g.frames;
+    /* RSX_ALPHA_RESET_ON_FLIP=1: reset M_ALPHA_FUNC to GREATER (0x204) and
+     * M_ALPHA_REF to 0 at each present. Engines that cache GCM state on the
+     * CPU can skip re-emitting alpha func/ref for the next frame's 3D scene
+     * when a late-frame particle pass wrote them directly to the FIFO without
+     * updating that cache, leaking stale thresholds (or LEQUAL) across frames. */
+    if (s_alpha_reset_on_flip) {
+        g.rsx.regs[M_ALPHA_FUNC >> 2] = 0x0204u;
+        g.rsx.regs[M_ALPHA_REF  >> 2] = 0u;
+    }
     eng_draw_stats_report();
     g.pass_serial++;    /* a frame ends every pass: no copy is shared into the next */
     g.last_guest_draws = g.guest_draws;
@@ -6790,6 +6814,8 @@ int rsx_draw_engine_init(u32 width, u32 height)
     { const char* e = getenv("PS3RECOMP_RSX_TARGET_CHURN");
       s_churn_on = e && !strcmp(e, "1");
       eng_churn_reset(s_churn_on ? eng_churn_now_ns() : 0); }
+    { const char* e = getenv("RSX_ALPHA_RESET_ON_FLIP");
+      s_alpha_reset_on_flip = (e && *e && e[0] != '0') ? 1 : 0; }
     eng_method_watch_init();
     eng_run_class_init();
     g.vp_cb_valid = 0;

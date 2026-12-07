@@ -512,6 +512,16 @@ typedef int (*rsx_fp_postprocess_fn)(void* user, u64 fp_struct_id,
                                      char* hlsl, size_t cap);
 void rsx_draw_engine_set_fp_postprocess(rsx_fp_postprocess_fn fn, void* user);
 
+/* A port's filter over decoded render state when a guest pipeline is built.
+ * Called once per pipeline creation (never per draw) with the fragment
+ * program's structural ID, guest microcode bytes, decompiled HLSL, and the
+ * mutable render state handed to the backend. */
+typedef void (*rsx_pipeline_state_filter_fn)(void* user, u64 fp_struct_id,
+                                             const u8* fp_uc, u32 fp_size,
+                                             const char* ps_hlsl,
+                                             rsx_be_render_state* rs);
+void rsx_draw_engine_set_pipeline_state_filter(rsx_pipeline_state_filter_fn fn, void* user);
+
 /* A backend's occlusion-query result: the samples that passed for the query
  * that GET_REPORT named report_index. Forwarded to the GCM report table. */
 void rsx_draw_engine_query_result(u32 report_index, u64 count);
