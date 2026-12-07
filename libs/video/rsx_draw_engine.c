@@ -3473,14 +3473,15 @@ static void eng_guest_record(u64 key, const u8* vp_uc, u32 vp_instrs, const u8* 
 
 /* The decompilers' input for a program pair, as eng_pipeline_get gives it;
  * the HLSL into s_vs_hlsl / s_ps_hlsl. 0 on success. */
-static int gl_translate(const u8* vp, u32 vp_instrs, const u8* fp, u32 fp_size, u32 fp_ctrl, u32 cube_mask,
+static int gl_translate(const u8* vp, u32 vp_instrs, u32 vp_start, const u8* fp, u32 fp_size, u32 fp_ctrl, u32 cube_mask,
                         u32 vol_mask, u32 vtex_mask, u32 shadow_mask, const u8* shadow_funcs, u32 unnorm_mask,
                         u32 unnorm_dim[16][3], u32 texop_mask, u32* texel_ops, u32 ucp,
                         const rsx_vertex_layout_plan* layout, const rsx_be_render_state* rs)
 {
     u64 fp_key = 0;
     if (rsx_fp_scan(fp, fp_size, &g.fp_constants, &fp_key, NULL) < 0) return -1;
-    int vi = rsx_vp_decompile_compact_ex(vp, vp_instrs * 16u, vtex_mask, layout->mask, s_vs_hlsl, sizeof s_vs_hlsl);
+    int vi = rsx_vp_decompile_compact_base_ex(vp, vp_instrs * 16u, vtex_mask, layout->mask, vp_start,
+                                              s_vs_hlsl, sizeof s_vs_hlsl);
     if (vi > 0 && ucp && rsx_vp_apply_user_clip(s_vs_hlsl, sizeof s_vs_hlsl, ucp) < 0) vi = -1;
     u32 nconst = 0;
     rsx_fp_set_shadow_units(shadow_mask, shadow_funcs);
@@ -3608,7 +3609,7 @@ static void eng_guest_rebuild(void)
                 p++;
             }
         }
-        if (gl_translate(vp, vp_instrs, fp, fp_size, fp_ctrl, cube, vol, vtex, shadow, sfuncs, unnorm, udim,
+        if (gl_translate(vp, vp_instrs, vp_start, fp, fp_size, fp_ctrl, cube, vol, vtex, shadow, sfuncs, unnorm, udim,
                          texop, tops, ucp, &layout, &rs) != 0) { failed++; continue; }
         const u64 nvs = gl_text_hash(s_vs_hlsl), nps = gl_text_hash(s_ps_hlsl);
         if (remap && (nvs != ovs || nps != ops)) {
@@ -3654,7 +3655,7 @@ static void eng_guest_rebuild(void)
  * (rsx_fp_program.id), the render state, the unit masks. Equal numbers are
  * equal content, so a hit is the pipeline the full key would name, without
  * hashing any of it. Direct mapped. RSX_PIPE_FAST=0 hashes every draw's. */
-typedef struct { u32 vp, fp, rs, um, misc, ucp, pipe; } eng_pipe_fast;
+typedef struct { u32 vp, vp_start, fp, rs, um, misc, ucp, pipe; } eng_pipe_fast;
 #define ENG_PIPE_FAST 8192u
 static eng_pipe_fast s_pipe_fast[ENG_PIPE_FAST];
 
@@ -3664,7 +3665,7 @@ static eng_pipe_fast* eng_pipe_fast_slot(const eng_pipe_fast* k)
     h ^= (((u64)k->rs << 32) | k->um) * 0xC2B2AE3D27D4EB4Full;
     h ^= (u64)k->misc * 0xD6E8FEB86659FD93ull;
     h ^= h >> 32;
-    h = (h ^ k->ucp) * 0x9E3779B97F4A7C15ull;
+    h = (h ^ k->ucp ^ ((u64)k->vp_start << 32)) * 0x9E3779B97F4A7C15ull;
     return &s_pipe_fast[(u32)(h >> 48) & (ENG_PIPE_FAST - 1u)];
 }
 
@@ -3678,6 +3679,9 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     u32 vp_instrs = 0, fp_size = 0;
     /* No resident program pair means the built-in one; see kEngFixedVS. */
     const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
+    /* The slot the vertex program starts at: eng_guest_programs hands its
+     * bytes from there, and its branch targets are absolute slots. */
+    const u32 vp_start = fixed ? 0u : rsx_dsp_vp_start(&g.rsx);
 
     const u32 fp_ctrl  = rsx_dsp_shader_control(&g.rsx);
     u32 um_id = 0;
@@ -3700,12 +3704,12 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
       if (on < 0) { const char* e = getenv("RSX_PIPE_FAST"); on = !(e && e[0] == '0'); }
       if (on && !slow && !fixed && s_draw_open && s_progs.valid && s_progs.known && s_vpi.valid && s_vpi.id &&
           rs_id && um_id) {
-          want.vp = s_vpi.id; want.fp = s_progs.known->id; want.rs = rs_id; want.um = um_id;
+          want.vp = s_vpi.id; want.vp_start = vp_start; want.fp = s_progs.known->id; want.rs = rs_id; want.um = um_id;
           want.misc = layout->mask | (vtex_mask << 16) | (rt_count << 20) | ((u32)rt_fmt << 23) |
                       ((fp_ctrl & 0x40u) << 24);   /* bit 30 */
           want.ucp = ucp;
           fast = eng_pipe_fast_slot(&want);
-          if (fast->vp == want.vp && fast->fp == want.fp && fast->rs == want.rs && fast->um == want.um &&
+          if (fast->vp == want.vp && fast->vp_start == want.vp_start && fast->fp == want.fp && fast->rs == want.rs && fast->um == want.um &&
               fast->misc == want.misc && fast->ucp == want.ucp) {
               eng_pipeline* p = &g.pipelines[fast->pipe];
               *out_fixed = p->fixed;
@@ -3744,6 +3748,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
             key = eng_fnv1a(vp_uc, vp_instrs * 16u, key);
             if (s_vpi.valid) { s_vpi.hash = key; s_vpi.hash_valid = 1; }
         }
+        /* A branching program's text depends on the slot it starts at (its
+         * targets are absolute slots), so a program off slot 0 keys it too;
+         * at slot 0 the key is what it always was. */
+        if (vp_start) key = eng_fnv1a(&vp_start, sizeof vp_start, key);
         if (slow) {
             key = rsx_fp_structural_hash(fp_uc, fp_size, key);
             if (!key) return 0;
@@ -3812,9 +3820,16 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
             unnorm_whd[u][0] = unnorm_dim[u][0]; unnorm_whd[u][1] = unnorm_dim[u][1];
             unnorm_whd[u][2] = unnorm_depth[u];
         }
-        vi = rsx_vp_decompile_compact_ex(vp_uc, vp_instrs * 16u, vtex_mask,
-                                         layout->mask, s_vs_hlsl,
-                                         sizeof s_vs_hlsl);
+        vi = rsx_vp_decompile_compact_base_ex(vp_uc, vp_instrs * 16u, vtex_mask,
+                                              layout->mask, vp_start, s_vs_hlsl,
+                                              sizeof s_vs_hlsl);
+        /* The case the start slot changes: a branching program not at slot 0. */
+        if (vi > 0 && vp_start && strstr(s_vs_hlsl, "_pc ==")) {
+            static u32 said_slot;
+            if (PS3_LOG_FIRST(said_slot, 4))
+                fprintf(stderr, "[rsx engine] branching vertex program at start slot %u (%u instrs)\n",
+                        vp_start, vp_instrs);
+        }
         if (vi > 0 && ucp && rsx_vp_apply_user_clip(s_vs_hlsl, sizeof s_vs_hlsl, ucp) < 0) {
             vi = -1;
             static u32 said;
