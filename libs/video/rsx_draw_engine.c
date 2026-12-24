@@ -3083,6 +3083,9 @@ RSX_VP_HLSL_PSIZE_STORE("vp_pointsize.x")
 "    return Out;\n"
 "}\n";
 
+/* PSConstants matches the draw-time layout: fp_constants[1] then fp_alpha, so
+ * the built-in pixel shader can receive the alpha test that
+ * rsx_fp_apply_alpha_test_buffered patches in. */
 static const char* const kEngFixedPS =
 "struct PSInput {\n"
 "    float4 position : SV_POSITION; float4 col0 : COLOR0; float4 col1 : COLOR1;\n"
@@ -3091,7 +3094,14 @@ static const char* const kEngFixedPS =
 "    float4 tc4:TEXCOORD4; float4 tc5:TEXCOORD5; float4 tc6:TEXCOORD6; float4 tc7:TEXCOORD7;\n"
 "    float4 tc8:TEXCOORD8; float4 tc9:TEXCOORD9;\n"
 "};\n"
-"float4 main(PSInput input) : SV_TARGET { return input.col0; }\n";
+"cbuffer PSConstants : register(b1) {\n"
+"    float4 fp_constants[1];\n"
+"    float4 fp_alpha;\n"
+"};\n"
+"float4 main(PSInput input) : SV_TARGET {\n"
+"    float4 _rsx_fixed = input.col0;\n"
+"    return _rsx_fixed;\n"
+"}\n";
 
 /* The pipeline for this draw, built once per distinct key. A negative result
  * is cached too (handle 0), so a program pair that will not translate is not
@@ -3814,6 +3824,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     if (fixed) {
         snprintf(s_vs_hlsl, sizeof s_vs_hlsl, "%s", kEngFixedVS);
         snprintf(s_ps_hlsl, sizeof s_ps_hlsl, "%s", kEngFixedPS);
+        if (rs->alpha_test_enable &&
+            rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
+                                             rs->alpha_func) < 0)
+            fi = -1;
     } else {
         /* The decompiler's unnormalised-unit input: width, height and, for a
          * volume unit, depth. */
