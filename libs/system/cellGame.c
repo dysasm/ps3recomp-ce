@@ -130,11 +130,14 @@ static int dir_exists(const char* path)
 }
 
 /* Content may not exist on first boot. Query its nearest existing ancestor
- * so installation checks use the destination volume, without creating data. */
+ * so installation checks use the destination volume, without creating data.
+ * content_root(), not s_content_path: until something resolved it, that is the
+ * relative default, on the working directory's volume. */
 static s32 content_free_kb(void)
 {
     char path[CELL_GAME_PATH_MAX];
-    snprintf(path, sizeof(path), "%s", s_content_path[0] ? s_content_path : ".");
+    const char* root = content_root();
+    snprintf(path, sizeof(path), "%s", root[0] ? root : ".");
     for (;;) {
 #ifdef _WIN32
         ULARGE_INTEGER available;
