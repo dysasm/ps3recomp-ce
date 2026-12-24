@@ -1369,6 +1369,33 @@ static rsx_be_format eng_texfmt(rsx_texfmt f)
     }
 }
 
+/* FILTER[31:28] all set on an 8-bit uncompressed format makes the bytes
+ * two's complement; upload them as the host SNORM format so filtering and
+ * border sampling happen in signed space. The flag rides in bit 8 of the
+ * cache's format key (a guest format is 8 bits) and is removed before the
+ * format is decoded. */
+#define ENG_TEX_SIGNED 0x100u
+static int eng_tex_signable(u32 fmt)
+{
+    switch (fmt & 0x9Fu) {
+    case 0x81: case 0x85: case 0x8B: return 1;   /* B8, A8R8G8B8, G8B8 */
+    default: return 0;
+    }
+}
+static u32 eng_tex_fmt_key(u32 format, u32 filter)
+{
+    return ((filter >> 28) & 15u) == 15u && eng_tex_signable(format) ? (format | ENG_TEX_SIGNED) : format;
+}
+static rsx_be_format eng_snorm(rsx_be_format f)
+{
+    switch (f) {
+    case RSX_BE_FMT_R8:       return RSX_BE_FMT_R8_SNORM;
+    case RSX_BE_FMT_R8G8:     return RSX_BE_FMT_R8G8_SNORM;
+    case RSX_BE_FMT_R8G8B8A8: return RSX_BE_FMT_R8G8B8A8_SNORM;
+    default:                  return f;
+    }
+}
+
 /* How many guest bytes a texture occupies: the whole mip chain, times six for
  * a cube map. That is what the content hash has to cover, or a title
  * animating one face or one lower level keeps its stale upload. */
@@ -1714,6 +1741,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
 {
     s_upload_standin = NULL;
     s_upload_standin_flags = 0;
+    const int sgn = (fmt & ENG_TEX_SIGNED) != 0;
+    fmt &= ~ENG_TEX_SIGNED;
     const u32 span = eng_texture_span(fmt, w, h, levels, pitch, cube);
     const u8* src = eng_guest_linear(location, offset, span);
     if (!src) return 0;
@@ -1750,7 +1779,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         const u32 span = eng_texture_span_3d(fmt, w, h, depth, levels, pitch);
         const u8* src = eng_guest_linear(location, offset, span);
         if (!src) return 0;
-        const u32 handle = g.be->texture_create_3d(g.be->user, eng_texfmt(lv[0].tl.fmt),
+        const u32 handle = g.be->texture_create_3d(g.be->user, sgn ? eng_snorm(eng_texfmt(lv[0].tl.fmt)) : eng_texfmt(lv[0].tl.fmt),
                                                    w, h, depth, nlv, remap, fmt);
         if (!handle) return 0;
         const u8* level_src = src;
@@ -1832,7 +1861,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
 
     const double t_create = eng_now_ms();
     const u32 handle = into ? into
-        : g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt), w, h, nlv, faces, remap, fmt);
+        : g.be->texture_create(g.be->user, sgn ? eng_snorm(eng_texfmt(lv[0].tl.fmt)) : eng_texfmt(lv[0].tl.fmt),
+                               w, h, nlv, faces, remap, fmt);
     s_fstat.tex_create_ms += eng_now_ms() - t_create;
     if (!handle) return 0;
 
@@ -2011,11 +2041,12 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
     s_tex_entry = ENG_INVALID;
     if (!w || !h || w > ENG_MAX_TEX_DIM || h > ENG_MAX_TEX_DIM) return 0;
     if (!depth) depth = 1;
+    const u32 gfmt = fmt & ~ENG_TEX_SIGNED;   /* fmt itself is the key and the upload's */
     const int slow = eng_slow();
     u32 span = 0;
     eng_texture* e = NULL;
     if (slow) {
-        span = eng_texture_slot_span(fmt, w, h, levels, pitch, cube, depth);
+        span = eng_texture_slot_span(gfmt, w, h, levels, pitch, cube, depth);
         if (!span) return 0;
         for (u32 i = 0; i < g.n_textures && !e; i++) {
             eng_texture* c = &g.textures[i];
@@ -2031,12 +2062,12 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
             /* The span depends on the level count, which is not part of the
              * key: work it out again only when that changes. */
             if (e->span_levels != levels + 1u) {
-                e->span = eng_texture_slot_span(fmt, w, h, levels, pitch, cube, depth);
+                e->span = eng_texture_slot_span(gfmt, w, h, levels, pitch, cube, depth);
                 e->span_levels = levels + 1u;
             }
             span = e->span;
         } else {
-            span = eng_texture_slot_span(fmt, w, h, levels, pitch, cube, depth);
+            span = eng_texture_slot_span(gfmt, w, h, levels, pitch, cube, depth);
         }
         if (!span) return 0;
     }
@@ -2049,7 +2080,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
             e->standin_gen = standin_gen;
             const u8* src = eng_guest_linear(location, offset, span);
             rsx_texture_standin sub;
-            const void* now = src && eng_standin_ask(fmt, w, h, levels, src, span, cube, &sub,
+            const void* now = src && eng_standin_ask(gfmt, w, h, levels, src, span, cube, &sub,
                                                      remap, pitch, location, offset)
                               ? (const void*)sub.bytes : NULL;
             if (src && now != e->standin) {
@@ -5203,7 +5234,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                 fputc('\n', stderr); } }
             if (textures[u]) continue;
         }
-        textures[u] = eng_texture_slot(t.location, t.offset, t.format,
+        textures[u] = eng_texture_slot(t.location, t.offset, eng_tex_fmt_key(t.format, t.filter),
                                        t.width, t.height, t.mipmaps, t.pitch,
                                        (int)t.cubemap, t.remap & 0xFFFFu,
                                        (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
@@ -5229,7 +5260,7 @@ static u32 sink_bind_vertex_textures(
         eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
         samplers[u].border = eng_border_class(vt.format, vt.border_color);
         /* A vertex unit has no crossbar, so its remap is the identity. */
-        textures[u] = eng_texture_slot(vt.location, vt.offset, vt.format,
+        textures[u] = eng_texture_slot(vt.location, vt.offset, eng_tex_fmt_key(vt.format, vt.filter),
                                        vt.width, vt.height, vt.mipmaps,
                                        vt.pitch, 0, 0xAAE4u, 1u);
         if (textures[u]) bound |= 1u << u;

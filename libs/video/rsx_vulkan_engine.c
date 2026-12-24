@@ -504,6 +504,9 @@ static VkFormat eng_vkfmt(rsx_be_format f)
     case RSX_BE_FMT_R16G16B16A16F:   return VK_FORMAT_R16G16B16A16_SFLOAT;
     case RSX_BE_FMT_R32F:            return VK_FORMAT_R32_SFLOAT;
     case RSX_BE_FMT_R32G32B32A32F:   return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case RSX_BE_FMT_R8_SNORM:        return VK_FORMAT_R8_SNORM;
+    case RSX_BE_FMT_R8G8_SNORM:      return VK_FORMAT_R8G8_SNORM;
+    case RSX_BE_FMT_R8G8B8A8_SNORM:  return VK_FORMAT_R8G8B8A8_SNORM;
     default:                         return VK_FORMAT_R8_UNORM;
     }
 }
@@ -511,9 +514,9 @@ static int fmt_is_bc(VkFormat f) { return f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 static u32 eng_bpp(VkFormat f)   /* bytes per texel, or per 4x4 block for BC */
 {
     switch (f) {
-    case VK_FORMAT_R8_UNORM: return 1;
-    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R16_UNORM: return 2;
-    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: return 1;
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R16_UNORM: return 2;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SFLOAT:
     case VK_FORMAT_R32_SFLOAT: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
