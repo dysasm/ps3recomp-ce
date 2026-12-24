@@ -549,12 +549,20 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
                             (unsigned long long)t->request_content_length);
     }
 
-    /* Append custom headers */
+    /* Append custom headers. One that no longer fits, with the blank line
+     * after it, is dropped: snprintf returns the untruncated length, and
+     * sixteen full slots are 10 KB. */
     for (u32 i = 0; i < t->custom_header_count; i++) {
-        req_len += snprintf(req_buf + req_len, sizeof(req_buf) - (u32)req_len,
-                            "%s: %s\r\n",
-                            t->custom_headers[i].name,
-                            t->custom_headers[i].value);
+        const u32 room = (u32)sizeof(req_buf) - (u32)req_len;
+        const int w = snprintf(req_buf + req_len, room, "%s: %s\r\n",
+                               t->custom_headers[i].name,
+                               t->custom_headers[i].value);
+        if (w < 0 || (u32)w + 3u > room) {
+            req_buf[req_len] = '\0';
+            printf("[cellHttp]   request header %u dropped (no room)\n", i);
+            continue;
+        }
+        req_len += w;
     }
 
     /* End of headers */
@@ -981,8 +989,8 @@ s32 cellHttpAddRequestHeader(CellHttpTransId transId, const char* name,
     h->value[sizeof(h->value) - 1] = '\0';
     t->custom_header_count++;
 
-    printf("[cellHttp] AddRequestHeader(trans=%u, '%s: %s')\n",
-           transId, name, value);
+    /* The name only: a value may be a cookie or a key. */
+    printf("[cellHttp] AddRequestHeader(trans=%u, '%s')\n", transId, h->name);
     return CELL_OK;
 }
 
