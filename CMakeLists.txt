@@ -717,6 +717,27 @@ if(PS3RECOMP_BUILD_TESTS)
     endif()
     add_test(NAME vm_preserve COMMAND test_vm_preserve)
     set_tests_properties(vm_preserve PROPERTIES TIMEOUT 60)
+    # sys_memory_allocate's room check on sizes that carry past 4 GB.
+    add_executable(test_sys_memory_wrap tests/test_sys_memory_wrap.c
+        runtime/syscalls/sys_memory.c runtime/memory/vm_watch.c)
+    target_include_directories(test_sys_memory_wrap PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    if(WIN32)
+        target_sources(test_sys_memory_wrap PRIVATE runtime/spu/tests/fork_runtime_standins.c)
+    else()
+        target_link_libraries(test_sys_memory_wrap PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME sys_memory_wrap COMMAND test_sys_memory_wrap)
+    # Each includes the one source it tests: cellAtrac's RIFF header walk on
+    # chunk sizes near 4 GB (it never ended), the volume cellGame measures
+    # free space on, and trophy unlocks across a read that fails.
+    add_executable(test_atrac_riff libs/codec/tests/test_atrac_riff.c)
+    add_executable(test_game_space_root libs/system/tests/test_game_space_root.c)
+    add_executable(test_trophy_unlocks libs/network/tests/test_trophy_unlocks.c)
+    foreach(_t atrac_riff game_space_root trophy_unlocks)
+        target_include_directories(test_${_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        add_test(NAME ${_t} COMMAND test_${_t})
+    endforeach()
+    set_tests_properties(sys_memory_wrap atrac_riff game_space_root trophy_unlocks PROPERTIES TIMEOUT 60)
     # PS3_LOG_FIRST, the saturating counter behind the "first n times" log lines.
     add_executable(test_log_first tests/test_log_first.c)
     target_include_directories(test_log_first PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
