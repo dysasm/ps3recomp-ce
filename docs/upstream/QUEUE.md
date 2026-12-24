@@ -6,11 +6,14 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (42)
+## To evaluate (52)
 
 | Item | Tier | Note |
 |---|---|---|
+| [mario910 7008721d](https://github.com/mario910/ps3recomp/commit/7008721d101fab6864e51e1bc8b9ea6ac45d1a9f) Route SPU thread DMA aliases outside the guest RAM fast paths | 4 | the trunk's fast path already leaves the window alone, but a transfer with no peer falls through to guest memory instead of failing |
+| [soyjxck 652e7915](https://github.com/soyjxck/ps3recomp/commit/652e79154a47880e0b2a9f7fe6d82b346d46a6db) Keep guest callback reservations visible with stable reusable contexts | 4 | read in part only; judge with 72f9a556 |
 | [soyjxck 71b86d3f0e59..38c](https://github.com/soyjxck/ps3recomp/compare/71b86d3f0e59fd89a856f43ef4da04cc8b7841b5~1...38c63429364050b3bde827e685ef4f2fa0893ea4) SPU regions: whole SPU functions compiled with registers in locals (tools/spu_regions.py), calling rules, exact float forms (11 commits) | 4 | a new lifting mode, not a runtime change: a title gets it only by re-lifting its SPU images through spu_regions.py and checking the output against the interpreter; 1 hunk in tools/build_spu_workloads.py; depends on the SPU runtime series for its in-line channel macros |
+| [soyjxck 72f9a556](https://github.com/soyjxck/ps3recomp/commit/72f9a556e5d2fa4ca77a140c3cf60af1d3ddc82e) Publish PPU reservations before reads and fence SPU line invalidation | 4 | read in part only; judge with 652e7915 |
 | [sp00nznet #630](https://github.com/sp00nznet/ps3recomp/pull/630) SPURS: a worker picks its next workload itself; profiling for policy modules | 4 | needs a port: SPURS scheduling series (rigaz29); 15 hunks |
 | [sp00nznet #631](https://github.com/sp00nznet/ps3recomp/pull/631) SPU: position-independent code pieces, job-module lifting, functions by reachability | 4 | needs a port: SPU lifting series (rigaz29); 21 hunks |
 | [sp00nznet #632](https://github.com/sp00nznet/ps3recomp/pull/632) SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | 4 | needs a port: SPU float/x86 series (rigaz29); 7 hunks |
@@ -26,6 +29,9 @@ None.
 | [tekulvw 441cdd9b](https://github.com/tekulvw/ps3recomp/commit/441cdd9b344f4f70a79f2e3b00afcb16253ac175) fix(spurs): release a legacy taskset's workload slot when it is joined | 4 | SPURS taskset slots; needs a reference and a play session |
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
 | [Ariq139 4c25cd25](https://github.com/Ariq139/ps3recomp/commit/4c25cd25814644392572c33e9316ae77920a23f2) LV2: sys_cond_signal_to wakes only the named thread (that part of a wider commit) | 3 | left out of the fixes 1-7 batch (user decision, 2026-12-07): the error codes for a target that is not waiting need an RPCS3 probe ELF, and the PhyreEngine title checked never makes syscall 110 |
+| [JonathanDC64 1903d8c0](https://github.com/JonathanDC64/ps3recomp/commit/1903d8c08c368698723c35a5344331eb00903104) sceNpMatching2: a LeaveRoom the lost connection left unanswered is done | 3 | `on_done` answers the leave with the connection's error here too; the fix builds on earlier commits of the fork (`room.conn`, `kicked_from`) and changes what the title is told |
+| [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
+| [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [sp00nznet #735](https://github.com/sp00nznet/ps3recomp/pull/735) feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | 3 | needs a port: lifted longjmp (opt-in); 8 hunks |
 | [sp00nznet #740](https://github.com/sp00nznet/ps3recomp/pull/740) feat(osk): opt-in SDL2 OSK dialog on the Vulkan game window | 3 | needs a port: SDL2 OSK for the Linux Vulkan window; the Vulkan presenter was reworked |
@@ -35,7 +41,11 @@ None.
 | [sp00nznet #903](https://github.com/sp00nznet/ps3recomp/pull/903) cellHttp: request header setters, cookie init, and a request buffer that cannot overflow | 3 | the request-buffer overflow is in the trunk (eece5e81f714); left: SetHeader, GetAllHeaders and InitCookie, whose layout and error codes the pull request marks as assumptions |
 | [sp00nznet #964](https://github.com/sp00nznet/ps3recomp/pull/964) cellAudio: implement cellAudioSetPortLevel and PORTATTR_INITLEVEL; 0 mutes | 3 | two conflicts; return values and level behaviour need an RPCS3 measurement |
 | [tekulvw 13d8e43a](https://github.com/tekulvw/ps3recomp/commit/13d8e43ad1bc5cdca33d0270b007709da278c11a) fix(fs): enforce read-only disc mount before host mutations | 3 | error code needs an RPCS3 measurement |
+| [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
+| [JonathanDC64 8c0a6af0](https://github.com/JonathanDC64/ps3recomp/commit/8c0a6af08c324afcec38d1daeb3ac75215e2cdc1) cellAtrac: zero bytes after a track, so the last frame's read-ahead stays inside | 2 | the trunk decodes from guest memory in place, so padding needs a copy of the last frame; the over-read is the fork's measurement, not repeated here |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
+| [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
+| [soyjxck 92f2c336](https://github.com/soyjxck/ps3recomp/commit/92f2c3364418eb2b4760bb7f5187bda3b30c0601) Vulkan: shaders keep NaN and infinity (SignedZeroInfNanPreserve) where the device does | 2 | nothing in the trunk asks for `SignedZeroInfNanPreserve`; needs a frame to compare |
 | [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
 | [sp00nznet #706](https://github.com/sp00nznet/ps3recomp/pull/706) sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | 2 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
 | [sp00nznet #807](https://github.com/sp00nznet/ps3recomp/pull/807) fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | 2 | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
@@ -62,4 +72,4 @@ None.
 
 ## Decided
 
-65 merged, 27 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+69 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
