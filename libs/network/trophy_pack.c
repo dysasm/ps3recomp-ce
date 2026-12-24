@@ -4,6 +4,7 @@
 
 #include "trophy_pack.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -420,8 +421,9 @@ void trophy_unlocks_path(const char* storage_dir, const char* np_comm_id, char* 
 int trophy_unlocks_load(const char* json_path, TrophyUnlocks* u)
 {
     memset(u, 0, sizeof *u);
+    errno = 0;
     FILE* fp = tp_fopen(json_path, "rb");
-    if (!fp) return 0;   /* nothing yet */
+    if (!fp) return errno == ENOENT ? 0 : -1;   /* nothing yet, or there and not readable now */
     char line[512];
     while (fgets(line, sizeof line, fp)) {
         const char* id_pos = strstr(line, "\"id\":");
@@ -434,12 +436,25 @@ int trophy_unlocks_load(const char* json_path, TrophyUnlocks* u)
         u->unlocked[tid] = 1;
         u->at[tid] = (uint64_t)ts;
     }
+    const int bad = ferror(fp);
     fclose(fp);
+    if (bad) { memset(u, 0, sizeof *u); return -1; }
     return 0;
 }
 
-int trophy_unlocks_save(const char* json_path, const TrophyUnlocks* u, const char* np_comm_id)
+int trophy_unlocks_save(const char* json_path, const TrophyUnlocks* unlocks, const char* np_comm_id)
 {
+    /* A trophy is never locked again, so what the file has stays, with its
+     * time: the caller's set lacks it when the read at boot failed. A file
+     * that cannot be read now is not written over. */
+    TrophyUnlocks all;
+    if (trophy_unlocks_load(json_path, &all) != 0) return -1;
+    for (int i = 0; i < TROPHY_PACK_MAX; i++) {
+        if (!unlocks->unlocked[i] || all.unlocked[i]) continue;
+        all.unlocked[i] = 1;
+        all.at[i] = unlocks->at[i];
+    }
+    const TrophyUnlocks* const u = &all;
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", json_path);
     FILE* fp = tp_fopen(tmp, "wb");

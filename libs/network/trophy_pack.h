@@ -114,9 +114,12 @@ typedef struct TrophyUnlocks {
     uint64_t      at[TROPHY_PACK_MAX];      /* Unix seconds */
 } TrophyUnlocks;
 
-/* Read the runtime's file (absent: nothing unlocked, and 0). 0 on success. */
+/* Read the runtime's file (absent: nothing unlocked, and 0). 0 on success;
+ * -1, with nothing unlocked, for a file that is there and cannot be read. */
 int trophy_unlocks_load(const char* json_path, TrophyUnlocks* out);
-/* Write it (through a temporary file and a rename). 0 on success. */
+/* Add `u` to what it holds, through a temporary file and a rename: an unlock
+ * in the file stays, with its time. 0 on success; -1, with the file as it was,
+ * when it cannot be read or written. */
 int trophy_unlocks_save(const char* json_path, const TrophyUnlocks* u, const char* np_comm_id);
 
 /* The file sceNpTrophy keeps a title's unlocks in, under `storage_dir`
