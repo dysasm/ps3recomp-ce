@@ -225,15 +225,19 @@ static int64_t memory_allocate(ppu_context* ctx, uint64_t requested, uint32_t fl
     /* Align bump pointer */
     g_sys_mem_bump_ptr = VM_ALIGN_UP(g_sys_mem_bump_ptr, alignment);
 
-    /* Check if we have room; spill into the overflow window once */
-    if (g_sys_mem_bump_ptr < SYS_MEM_OVERFLOW_BASE &&
-        g_sys_mem_bump_ptr + size > SYS_MEM_ALLOC_END) {
+    /* Check if we have room; spill into the overflow window once. The sums are
+     * 64-bit: in 32, 3 GB from 0x40000000 came to 0 and passed. A size the
+     * overflow window cannot hold either leaves the first window in use. */
+    int spill = g_sys_mem_bump_ptr < SYS_MEM_OVERFLOW_BASE &&
+                (uint64_t)g_sys_mem_bump_ptr + size > SYS_MEM_ALLOC_END;
+    if (spill && (uint64_t)SYS_MEM_OVERFLOW_BASE + size <= sys_mem_overflow_end()) {
         fprintf(stderr, "[sys_memory] primary window exhausted at 0x%08X -- continuing in 0x%08X..0x%08X\n",
                 g_sys_mem_bump_ptr, SYS_MEM_OVERFLOW_BASE, sys_mem_overflow_end());
         g_sys_mem_bump_ptr = SYS_MEM_OVERFLOW_BASE;
+        spill = 0;
     }
-    if (g_sys_mem_bump_ptr + size > (g_sys_mem_bump_ptr >= SYS_MEM_OVERFLOW_BASE
-                                     ? sys_mem_overflow_end() : SYS_MEM_ALLOC_END)) {
+    if (spill || (g_sys_mem_bump_ptr >= SYS_MEM_OVERFLOW_BASE &&
+                  (uint64_t)g_sys_mem_bump_ptr + size > sys_mem_overflow_end())) {
         bump_unlock();
         fprintf(stderr, "[sys_memory] allocate(size=0x%X) -> ENOMEM: window exhausted (bump 0x%08X)\n",
                 size, g_sys_mem_bump_ptr);
