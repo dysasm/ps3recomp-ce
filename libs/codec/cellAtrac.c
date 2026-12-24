@@ -90,6 +90,9 @@ int atrac_parse_riff(const u8* f, u32 bytes, AtracTrackInfo* t)
             t->data_off = o + 8;
             t->data_bytes = cs;
         }
+        /* A chunk that runs past the file is the last one. In 32 bits a size
+         * near 4 GB took `o` back onto this chunk, and the walk never ended. */
+        if (cs > bytes - o - 8) break;
         o += 8 + cs;
     }
     if (!t->data_off || !t->block_align || t->channels < 1 || t->channels > 2)
