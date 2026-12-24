@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (33)
+## To evaluate (42)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -21,6 +21,10 @@ None.
 | [sp00nznet #883](https://github.com/sp00nznet/ps3recomp/pull/883) SPURS: route user events by their captured instance owner | 4 | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
 | [sp00nznet #884](https://github.com/sp00nznet/ps3recomp/pull/884) SPURS: keep event bindings tied to the attached queue incarnation | 4 | needs a port: stacked on #883 |
 | [sp00nznet #901](https://github.com/sp00nznet/ps3recomp/pull/901) perf(spurs): add an optional lane count | 4 | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
+| [sp00nznet #970](https://github.com/sp00nznet/ps3recomp/pull/970) ppu: always take the lock-line lock around stwcx/stdcx | 4 | conflicts in ppu_loader.cpp (the trunk has resv_still_held); an unconditional lock-line lock on every conditional store needs a frame-rate A/B |
+| [sp00nznet #971](https://github.com/sp00nznet/ps3recomp/pull/971) spu: reject DMA ranges crossing guard pages | 4 | conflicts in spu_dma.h; needs an A/B and a play session |
+| [tekulvw 441cdd9b](https://github.com/tekulvw/ps3recomp/commit/441cdd9b344f4f70a79f2e3b00afcb16253ac175) fix(spurs): release a legacy taskset's workload slot when it is joined | 4 | SPURS taskset slots; needs a reference and a play session |
+| [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
 | [Ariq139 4c25cd25](https://github.com/Ariq139/ps3recomp/commit/4c25cd25814644392572c33e9316ae77920a23f2) LV2: sys_cond_signal_to wakes only the named thread (that part of a wider commit) | 3 | left out of the fixes 1-7 batch (user decision, 2026-12-07): the error codes for a target that is not waiting need an RPCS3 probe ELF, and the PhyreEngine title checked never makes syscall 110 |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [sp00nznet #735](https://github.com/sp00nznet/ps3recomp/pull/735) feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | 3 | needs a port: lifted longjmp (opt-in); 8 hunks |
@@ -28,6 +32,9 @@ None.
 | [sp00nznet #745](https://github.com/sp00nznet/ps3recomp/pull/745) feat(video): opt-in FIFO consumer busy accounting | 3 | needs a port: FIFO busy accounting; 12 hunks |
 | [sp00nznet #750](https://github.com/sp00nznet/ps3recomp/pull/750) feat(osk): opt-in Windows host for the native OSK | 3 | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
 | [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
+| [sp00nznet #903](https://github.com/sp00nznet/ps3recomp/pull/903) cellHttp: request header setters, cookie init, and a request buffer that cannot overflow | 3 | the request-buffer overflow is in the trunk (eece5e81f714); left: SetHeader, GetAllHeaders and InitCookie, whose layout and error codes the pull request marks as assumptions |
+| [sp00nznet #964](https://github.com/sp00nznet/ps3recomp/pull/964) cellAudio: implement cellAudioSetPortLevel and PORTATTR_INITLEVEL; 0 mutes | 3 | two conflicts; return values and level behaviour need an RPCS3 measurement |
+| [tekulvw 13d8e43a](https://github.com/tekulvw/ps3recomp/commit/13d8e43ad1bc5cdca33d0270b007709da278c11a) fix(fs): enforce read-only disc mount before host mutations | 3 | error code needs an RPCS3 measurement |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
 | [sp00nznet #706](https://github.com/sp00nznet/ps3recomp/pull/706) sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | 2 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
@@ -43,6 +50,8 @@ None.
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
 | [sp00nznet #773](https://github.com/sp00nznet/ps3recomp/pull/773) rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | 1 | merges cleanly; needs a game check: it changes when a display-sized texture is replaced by the rendered frame, by sampling guest memory for non-zero bytes |
 | [sp00nznet #887](https://github.com/sp00nznet/ps3recomp/pull/887) D3D12: refresh sampled current-depth snapshots before drawing | 1 | needs a port: needs `rsx_fp_texture_units` from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
+| [sp00nznet #937](https://github.com/sp00nznet/ps3recomp/pull/937) cellPad/Vulkan: serialise SDL pad calls with the window's event pump | 1 | conflicts with the trunk's own SDL pad thread and its s_sdl_lock; whether the event pump still races needs SDL on a Linux handheld |
+| [sp00nznet #941](https://github.com/sp00nznet/ps3recomp/pull/941) video/metal: pump AppKit events on main thread instead of dispatch_sync | 1 | merges clean; worker threads stop pumping, so a port with an older main.cpp would get no window events; needs a macOS 27 run |
 
 ## Watching (4)
 
@@ -53,4 +62,4 @@ None.
 
 ## Decided
 
-50 merged, 25 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+65 merged, 27 already covered, 8 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
