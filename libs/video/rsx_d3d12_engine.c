@@ -4016,6 +4016,12 @@ static void eng_vp_sc(const EngRecord* r, float f, u32 tw, u32 th, D3D12_VIEWPOR
     vp->Width = r->vp[2] * f;    vp->Height = r->vp[3] * f;
     vp->MinDepth = 0.0f; vp->MaxDepth = 1.0f;
     if (vp->Width <= 0.0f || vp->Height <= 0.0f) { vp->TopLeftX = vp->TopLeftY = 0.0f; vp->Width = (float)tw; vp->Height = (float)th; }
+    /* A target's size is rounded to whole pixels and its viewport is not: one
+     * 1707 wide with a viewport ending at 1706.67 never drew its last column.
+     * A viewport from the origin whose end is within a pixel of the target's
+     * is the whole target. */
+    if (scaled && vp->TopLeftX == 0.0f && vp->Width > (float)tw - 1.0f && vp->Width < (float)tw + 1.0f) vp->Width = (float)tw;
+    if (scaled && vp->TopLeftY == 0.0f && vp->Height > (float)th - 1.0f && vp->Height < (float)th + 1.0f) vp->Height = (float)th;
     u32 x = r->sc[0], y = r->sc[1], w = r->sc[2], h = r->sc[3];
     if (w && h && scaled) sc_rectf(&x, &y, &w, &h, f);
     if (w && h) { sc->left = (LONG)x; sc->top = (LONG)y; sc->right = (LONG)(x + w); sc->bottom = (LONG)(y + h); }
