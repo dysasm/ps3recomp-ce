@@ -69,14 +69,10 @@ void rsx_live_draw_note_resolve(u32 a, u32 b, u32 c, u32 d) { (void)a; (void)b; 
 int  rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h,
                                 u32 i, u32 j, u32 k, u32 l)
 { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j; (void)k; (void)l; return 0; }
-/* The fork's runtime: guest time is host time (never paused); no store or DMA
- * watch for GCM_PARK_WATCH to arm, no page table to refresh; the draw engine
- * (off) presents no flip and has no occlusion queries out. */
-int64_t ps3_guest_ticks(int64_t host_ticks) { return host_ticks; }
-uint32_t g_ww_dyn, g_spu_watchea_dyn;
-void ppu_vm_slow_any_update(void) {}
-int  rsx_draw_engine_fifo_flip(u32 buffer_id) { (void)buffer_id; return 0; }
-void rsx_draw_engine_sync_queries(void) {}
+#include "gcm_fork_standins.h"
+
+void rsx_draw_engine_set_display_buffer(u32 id, u32 location, u32 offset, u32 pitch, u32 w, u32 h)
+{ (void)id; (void)location; (void)offset; (void)pitch; (void)w; (void)h; }
 
 void rsx_raise_user_cmd(uint32_t arg) { (void)arg; }
 
@@ -116,6 +112,47 @@ static u32 put_probe(u32 io, u32 arg)
     return io + 8;
 }
 
+/* Run a real walker concurrently with the producer. Never reset GET or
+ * inject a jump acknowledgement while the callback owns the ring. */
+static atomic_int stop_walker;
+static DWORD WINAPI drain_ring(void* unused)
+{
+    (void)unused;
+    while (!atomic_load(&stop_walker)) {
+        cellGcm_rsx_process_fifo();
+        Sleep(1);
+    }
+    return 0;
+}
+
+static void check_recycle(u32 ctrl, u32 start_get)
+{
+    const u32 ctx = host_alloc(16, 4);
+    u32 end = put_probe(0, 3);
+    end = put_probe(end, 4);
+    gw32(ctx, IO_ADDR);
+    gw32(ctx + 4, IO_ADDR + CMD_SIZE - 4);
+    gw32(ctx + 8, IO_ADDR + end);
+    s_fifo_getoff = start_get;
+    vm_write32(ctrl + 4, start_get);
+    vm_write32(ctrl, start_get);
+    seen_n = 0;
+    const u32 jumps = s_fifo_back_jumps;
+    atomic_store(&stop_walker, 0);
+    HANDLE worker = CreateThread(NULL, 0, drain_ring, NULL, 0, NULL);
+    if (!worker) { check(0, "start walker"); return; }
+    cellGcm_fifo_recycle(ctx);
+    atomic_store(&stop_walker, 1);
+    WaitForSingleObject(worker, INFINITE);
+    CloseHandle(worker);
+    check(seen_n == (start_get == 0 ? 2u : 1u), "consume the unprocessed tail exactly once");
+    check(s_fifo_back_jumps == jumps + 1, "the walker follows one backward jump");
+    check(vm_read32(ctrl) == 0 && vm_read32(ctrl + 4) == 0, "PUT and GET agree at the ring start");
+    check(vm_read32(ctx + 8) == IO_ADDR && !s_recycle_in_progress, "write head released");
+    cellGcm_fifo_recycle(ctx);
+    check(s_fifo_back_jumps == jumps + 1 && vm_read32(ctrl) == 0, "empty recycle changes nothing");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -145,6 +182,9 @@ int main(void)
     check(seen_get[1] == SEG_B, "in B, get is already B's start (the JUMP's target)");
     check(seen_get[2] == SEG_B, "get does not move with every method");
     check(vm_read32(ctrl + 4) == b, "after the pass, get is put");
+
+    check_recycle(ctrl, 0); /* publishing PUT=0 immediately would hide the tail */
+    check_recycle(ctrl, 8); /* the first command was already consumed */
 
     printf("[gcm_get_on_jump] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     free(vm_base);

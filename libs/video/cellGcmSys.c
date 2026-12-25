@@ -4205,10 +4205,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 s_fifo_getoff = io_begin;                          /* get */
                 put = io_begin;
                 /* Count it as the walker taking the JUMP to begin. The title's
-                 * own callback can be recycling at the same moment: it writes
-                 * its JUMP and `put`, and only then marks itself waiting, so a
-                 * pass that read the mark clear can still land here. It then
-                 * waits for a backward JUMP that never comes, because `get` is
+                 * own callback can be recycling at the same moment: a pass that read
+                 * the mark clear before the callback set it can still land here.
+                 * Otherwise the callback waits for a backward JUMP when GET is
                  * already at begin == put. God of War HD stopped for 2-4 s at
                  * random points in gameplay this way. */
                 s_fifo_back_jumps++;
@@ -4342,6 +4341,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
      * for the guest to write from begin (that region was consumed long ago). */
     u32 io_begin = gcm_ea2io(begin);
     const u32 back_jumps0 = s_fifo_back_jumps;
+    u32 tail_put = 0xFFFFFFFFu;
     s_recycle_in_progress = 1;
     atomic_thread_fence(memory_order_seq_cst);
     if (io_begin != 0xFFFFFFFFu) {
@@ -4351,7 +4351,13 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
          * may observe the new `put`, find `get` != `put`, and read the old
          * word at `current` before the jump lands there. */
         atomic_thread_fence(memory_order_release);
-        vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);        /* put = begin */
+        /* If GET is already at begin, publishing begin would describe an
+         * empty queue. Publish the filled tail first; once GET reaches the
+         * jump, publish its destination to let the walker consume it. */
+        if (vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == io_begin)
+            tail_put = gcm_ea2io(current);
+        vm_write32(GCM_CONTROL_GUEST_ADDR + 0,
+                   tail_put == 0xFFFFFFFFu ? io_begin : tail_put);
     }
     if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();       /* the tail is waiting: drain it now */
 
@@ -4401,6 +4407,12 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
         unsigned long long t_progress = t_start, t_log = t_start;
         while (io_begin != 0xFFFFFFFFu &&
                (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin)) {
+            if (tail_put != 0xFFFFFFFFu && vm_read32(GCM_CONTROL_GUEST_ADDR + 4) == tail_put) {
+                vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);
+                tail_put = 0xFFFFFFFFu;
+                if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
+                continue;
+            }
             const unsigned long long now = ps3_ms_now();
             if (now - t_progress >= 20000 || now - t_start >= 120000) break;
             if (GCM_RECYCLE_TAIL_PARKED()) { park_returned = 1; break; }
@@ -4435,6 +4447,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
                   g ? vm_read32(g) : 0, g ? vm_read32(g + 4) : 0, g ? vm_read32(g + 8) : 0, g ? vm_read32(g + 12) : 0); }
     }
 
+    if (tail_put != 0xFFFFFFFFu) vm_write32(GCM_CONTROL_GUEST_ADDR, io_begin);
     vm_write32(ctx_ea + 0x8, begin);                    /* recycle ring to base */
     atomic_thread_fence(memory_order_seq_cst);
     s_recycle_in_progress = 0;                           /* current no longer reads end */
