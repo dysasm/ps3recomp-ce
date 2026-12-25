@@ -26,6 +26,7 @@
 
 #include <time.h>
 #include "cellPad.h"
+#include "pad_host_state.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,29 +163,6 @@ static inline u8 pad_stick_to_u8(int raw, int deadzone)
  * a real DualShock 3's own report rate), so no game can tell the difference,
  * including one sampling for button-press edges. */
 #define PAD_POLL_INTERVAL_MS 4
-
-typedef struct {
-    int  connected;
-    u16  buttons;           /* CELL_PAD_CTRL_* bitmask */
-    u8   analog_lx;         /* 0-255, center=128 */
-    u8   analog_ly;
-    u8   analog_rx;
-    u8   analog_ry;
-    u8   trigger_l2;        /* 0-255 */
-    u8   trigger_r2;        /* 0-255 */
-    /* Pressure-sensitive face buttons (0-255) */
-    u8   press_right;
-    u8   press_left;
-    u8   press_up;
-    u8   press_down;
-    u8   press_triangle;
-    u8   press_circle;
-    u8   press_cross;
-    u8   press_square;
-    u8   press_l1;
-    u8   press_r1;
-} PadHostState;
-
 static int           s_pad_initialized = 0;
 static u32           s_max_connect = 0;
 static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
