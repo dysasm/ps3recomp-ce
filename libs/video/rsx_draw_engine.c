@@ -4863,11 +4863,20 @@ static void sink_begin(void* user, const rsx_dispatch* r, u32 prim)
     dc_reset();
 }
 
+static void eng_warn_batch_limit(void)
+{
+    static int warned;
+    if (!warned) {
+        warned = 1;
+        fprintf(stderr, "[rsx] draw exceeded %u batches, dropping excess packets\n", (unsigned)ENG_MAX_BATCHES);
+    }
+}
+
 static void sink_draw_arrays(void* user, const rsx_dispatch* r, u32 first, u32 count)
 {
     (void)user; (void)r;
     dc.n_packets++;
-    if (dc.n_arr >= ENG_MAX_BATCHES) return;
+    if (dc.n_arr >= ENG_MAX_BATCHES) { eng_warn_batch_limit(); return; }
     dc.arr[dc.n_arr].first = first;
     dc.arr[dc.n_arr].count = count;
     dc.n_arr++;
@@ -4885,7 +4894,7 @@ static void sink_inline_array(void* user, const rsx_dispatch* r,
     dc.inl = data;
     dc.inl_bytes = bytes;
     dc.n_packets++;
-    if (dc.n_arr >= ENG_MAX_BATCHES) return;
+    if (dc.n_arr >= ENG_MAX_BATCHES) { eng_warn_batch_limit(); return; }
     dc.arr[dc.n_arr].first = 0;
     dc.arr[dc.n_arr].count = bytes / stride;
     dc.n_arr++;
@@ -4895,7 +4904,7 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
 {
     (void)user; (void)r;
     dc.n_packets++;
-    if (dc.n_idx >= ENG_MAX_BATCHES) return;
+    if (dc.n_idx >= ENG_MAX_BATCHES) { eng_warn_batch_limit(); return; }
     dc.idx[dc.n_idx].first = first;
     dc.idx[dc.n_idx].count = count;
     dc.n_idx++;
