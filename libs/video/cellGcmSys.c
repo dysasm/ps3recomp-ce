@@ -936,7 +936,12 @@ u32 cellGcmGetCurrentField(void)
 /* NID: 0xA53D12AE */
 void cellGcmSetFlipMode(u32 mode)
 {
-    printf("[cellGcmSys] SetFlipMode(mode=%u)\n", mode);
+    /* Titles call this every frame with the same mode; log the first call and
+     * each mode change only, to stderr so it does not interleave with stdout. */
+    static int s_logged = 0;
+    if (!s_logged || mode != s_flip_mode)
+        fprintf(stderr, "[cellGcmSys] SetFlipMode(mode=%u)\n", mode);
+    s_logged = 1;
     s_flip_mode = mode;
 }
 
