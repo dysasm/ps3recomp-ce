@@ -548,11 +548,11 @@ static void audio_mix_one_block(void)
 
         u32 nch    = (u32)port->param.nChannel;
         u32 nblock = (u32)port->param.nBlock;
-        /* 0 is an explicit mute. RPCS3 has no ceiling; 16 (+24 dB) only bounds
-         * a garbage INITLEVEL, and !(>= 0) also catches a NaN one. */
+        /* As it was set, measured in RPCS3's output: 0 is silence, 2 and 3 are
+         * twice and three times the samples, an initial level of -1 inverts
+         * them. The limiter below takes out what passes full scale. */
         float level = port->param.level;
-        if (!(level >= 0.0f)) level = 0.0f;
-        if (level > 16.0f) level = 16.0f;
+        if (!isfinite(level)) level = 0.0f;
 
         /* AUDIO_WRITEPOS=1: where the game writes relative to the index we
          * publish. Each mix, the blocks that went from cleared to written since
@@ -1277,16 +1277,17 @@ s32 cellAudioSetPortLevel(u32 portNum, float level)
         return CELL_AUDIO_ERROR_NOT_INIT;
     if (portNum >= CELL_AUDIO_PORT_MAX)
         return CELL_AUDIO_ERROR_PARAM;
-    /* Refuse negative, NaN, and infinite levels. */
-    if (!isfinite(level) || level < 0.0f)
-        return CELL_AUDIO_ERROR_PARAM;
 
     mutex_lock(&s_audio_mutex);
     if (!s_ports[portNum].in_use) {
         mutex_unlock(&s_audio_mutex);
         return CELL_AUDIO_ERROR_PORT_NOT_OPEN;
     }
-    s_ports[portNum].param.level = level;
+    /* A negative level is CELL_OK and leaves the one before it (measured in
+     * RPCS3). NaN and infinity are CELL_OK there too; what they then sound
+     * like was not measured, so they are left out the same way. */
+    if (isfinite(level) && level >= 0.0f)
+        s_ports[portNum].param.level = level;
     mutex_unlock(&s_audio_mutex);
     return CELL_OK;
 }

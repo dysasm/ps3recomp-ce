@@ -887,6 +887,15 @@ if(PS3RECOMP_BUILD_TESTS)
         add_executable(test_audio_pace libs/audio/tests/test_audio_pace.c)
         add_test(NAME audio_pace COMMAND test_audio_pace)
     endif()
+    # A cellAudio port's level: what cellAudioSetPortLevel and INITLEVEL answer
+    # and how loud the mix then is, as measured in RPCS3.
+    if(WIN32)
+        add_executable(test_audio_port_level libs/audio/tests/test_audio_port_level.c runtime/platform/env_cache.c)
+        target_include_directories(test_audio_port_level PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_link_libraries(test_audio_port_level PRIVATE ole32 winmm)
+        add_test(NAME audio_port_level COMMAND test_audio_port_level)
+        set_tests_properties(audio_port_level PROPERTIES TIMEOUT 60)
+    endif()
     # cellAudio's stereo output stage (libs/audio/audio_stereo.h): the 7.1
     # downmix's coefficients and the output limiter on synthetic signals.
     add_executable(test_audio_stereo libs/audio/tests/test_audio_stereo.c)

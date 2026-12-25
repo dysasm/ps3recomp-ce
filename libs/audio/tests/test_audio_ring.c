@@ -23,6 +23,7 @@ static void (*s_reg_fn)(ppu_context*);
 void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*))
 {
     (void)name;
+    if (nid != 0x56DFE179u) return;
     s_reg_nid = nid;
     s_reg_fn = fn;
 }
@@ -52,6 +53,7 @@ int main(void)
                    MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(vm_base != MAP_FAILED);
     mutex_init(&s_audio_mutex);
+    setenv("AUDIO_LIMITER", "0", 1);   /* its 1 ms of look-ahead would shift the samples read below */
     audio_register_ctx();
     assert(s_reg_nid == 0x56DFE179u && s_reg_fn);
     assert(set_level(0, 0.5) == CELL_AUDIO_ERROR_NOT_INIT);
@@ -135,7 +137,7 @@ int main(void)
     assert(cellAudioPortOpen((void*)0x100, (void*)0x200) == CELL_OK);
     assert(vm_read32(0x200) == 1 && s_ports[1].param.level == 0.5f);
 
-    /* SetPortLevel: f1 reaches the port, 0.0 mutes the mix, bad input is refused. */
+    /* SetPortLevel: f1 reaches the port, 0.0 mutes the mix, a negative one is ignored. */
     assert(set_level(0, 0.75) == CELL_OK && s_ports[0].param.level == 0.75f);
     assert(set_level(0, 0.0) == CELL_OK && s_ports[0].param.level == 0.0f);
     s_ports[0].read_index = 0;
@@ -143,9 +145,9 @@ int main(void)
     put_be_f32(&s_ports[0].buffer[1], -0.5f);
     audio_mix_one_block();
     assert(s_mix_buffer[0] == 0.0f && s_mix_buffer[1] == 0.0f);
-    assert(set_level(0, -0.5) == CELL_AUDIO_ERROR_PARAM);
-    assert(set_level(0, NAN) == CELL_AUDIO_ERROR_PARAM);
-    assert(set_level(0, INFINITY) == CELL_AUDIO_ERROR_PARAM);
+    assert(set_level(0, -0.5) == CELL_OK);
+    assert(set_level(0, NAN) == CELL_OK);
+    assert(set_level(0, INFINITY) == CELL_OK);
     assert(s_ports[0].param.level == 0.0f);
     assert(set_level(CELL_AUDIO_PORT_MAX, 1.0) == CELL_AUDIO_ERROR_PARAM);
     assert(cellAudioPortClose(2) == CELL_OK);
