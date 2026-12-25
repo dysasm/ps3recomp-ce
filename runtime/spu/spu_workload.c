@@ -749,10 +749,14 @@ static spu_ts_ls_slot* ts_ls_get(uint32_t taskset_ea, uint32_t taskid)
  * Taskset layout: bitsets of 16 bytes at +0x10 ready, +0x20 pending,
  * +0x30 enabled (task 0 = MSB of byte 0); task_info[t] at +0x80 + 0x30*t with
  * the ELF EA at +0x14 and the context save EA at +0x1C. */
-#define TS_TRACK 8
+#define TS_TRACK 32   /* as many as SPU_TASKSETS_MAX */
 static struct { uint32_t ea; uint8_t running[16]; } s_ts_run[TS_TRACK];
 static volatile LONG s_ts_lock;
 static _Thread_local int s_ts_held;   /* this thread holds s_ts_lock */
+static int spu_taskset_is_shut(uint32_t ea);   /* below */
+/* Set on a task's thread when its taskset's shutdown ended it at a wait or a
+ * yield: it has not exited, so its bits in the taskset stay as they are. */
+static _Thread_local int t_task_shut;
 static uint8_t* ts_running(uint32_t taskset_ea)
 {
     for (int i = 0; i < TS_TRACK; i++) if (s_ts_run[i].ea == taskset_ea) return s_ts_run[i].running;
@@ -917,7 +921,8 @@ static void spu_taskset_task_exited(uint32_t taskset_ea, uint32_t done_task)
         ts[0x30 + done_task / 8] &= (uint8_t)~m;
         if (run) run[done_task / 8] &= (uint8_t)~m;
     }
-    for (uint32_t t = 0; t < 128 && run; t++) {
+    const int may_start = run && !spu_taskset_is_shut(taskset_ea);
+    for (uint32_t t = 0; t < 128 && may_start; t++) {
         uint8_t m = (uint8_t)(0x80u >> (t & 7));
         if (!(t & 7) && !(ts[0x30 + t / 8] & (ts[0x10 + t / 8] | ts[0x20 + t / 8]) & ~run[t / 8])) {
             t += 7;   /* none of these eight */
@@ -1342,6 +1347,7 @@ static void spu_async_run(spu_async_job* j)
             serial_ts_wait_turn(j);     /* my turn? */
             spu_serial_acquire();       /* one SPU task runs at a time (LBP_SPU_SERIAL) */
             const uint64_t t_entry = j->t_submit ? spu_wl_now_ns() : 0;
+            t_task_shut = 0;
             /* The local store is not read after this run (no persistent slot,
              * no dump, not the cri task's resume loop): skip copying it out. */
             g_spu_job_ls_discard = !ts_slot && j->image_id != spu_cri_image() && !getenv("SPU_LS_DUMP");
@@ -1418,7 +1424,8 @@ static void spu_async_run(spu_async_job* j)
                 fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
                         "(job ran to completion, did not loop) (#%lu)\n", j->image_id, rc, _rl); }
             spu_serial_release();
-            if (j->taskset_ea) spu_taskset_task_exited(j->taskset_ea, j->taskid);
+            if (t_task_shut) spu_taskset_mark(j->taskset_ea, j->taskid, 0);
+            else if (j->taskset_ea) spu_taskset_task_exited(j->taskset_ea, j->taskid);
             spu_task_finished(j);
         }
         /* Persistent LS is retained in its taskset slot for the next task; a
@@ -2254,16 +2261,81 @@ void spu_taskset_signal_task(uint32_t taskset_ea, uint32_t taskId)
 #define SPU_TASKSETS_MAX 32
 static volatile uint32_t s_tasksets[SPU_TASKSETS_MAX];
 static volatile int s_n_tasksets;
+/* Shut down: no task of it starts any more, and one that waits or yields ends
+ * there. TASKSET_JOINED: the title has joined it, and may reuse the memory. */
+enum { TASKSET_LIVE, TASKSET_SHUT, TASKSET_JOINED };
+static volatile int s_taskset_state[SPU_TASKSETS_MAX];
+
+static int taskset_index(uint32_t ea)
+{
+    const int n = __atomic_load_n(&s_n_tasksets, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (s_tasksets[i] == ea) return i;
+    return -1;
+}
+static int spu_taskset_is_shut(uint32_t ea)
+{
+    const int i = taskset_index(ea);
+    return i >= 0 && __atomic_load_n(&s_taskset_state[i], __ATOMIC_ACQUIRE) != TASKSET_LIVE;
+}
 
 void spu_taskset_register(uint32_t ea)
 {
-    const int n = __atomic_load_n(&s_n_tasksets, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++) if (s_tasksets[i] == ea) return;
-    if (n < SPU_TASKSETS_MAX) {
-        s_tasksets[n] = ea;
-        __atomic_store_n(&s_n_tasksets, n + 1, __ATOMIC_RELEASE);
+    ts_lock();
+    int i = taskset_index(ea);
+    const int n = s_n_tasksets;
+    if (i < 0 && n < SPU_TASKSETS_MAX) i = n;
+    for (int k = 0; k < n && i < 0; k++) if (s_taskset_state[k] == TASKSET_JOINED) i = k;
+    if (i >= 0) {
+        s_tasksets[i] = ea;
+        __atomic_store_n(&s_taskset_state[i], TASKSET_LIVE, __ATOMIC_RELEASE);
+        if (i == n) __atomic_store_n(&s_n_tasksets, n + 1, __ATOMIC_RELEASE);
     }
+    ts_unlock();
 }
+
+/* cellSpursShutdownTaskset: from here on nothing of the taskset starts, and
+ * its tasks that sleep in WAIT_SIGNAL end. */
+void spu_taskset_shutdown(uint32_t ea)
+{
+    ts_lock();
+    const int i = taskset_index(ea);
+    if (i >= 0) __atomic_store_n(&s_taskset_state[i], TASKSET_SHUT, __ATOMIC_RELEASE);
+    ts_unlock();
+    spu_taskset_wake_written(NULL);
+}
+
+/* Whether a task of the taskset is still on a host thread, or on its way there. */
+int spu_taskset_busy(uint32_t ea)
+{
+    int busy = 0;
+    ts_lock();
+    for (int i = 0; i < TS_TRACK; i++)
+        if (s_ts_run[i].ea == ea)
+            for (int b = 0; b < 16; b++) busy |= s_ts_run[i].running[b];
+    ts_unlock();
+    return busy != 0;
+}
+
+/* Joined, with no task left: another taskset may have its places in the tables. */
+void spu_taskset_joined(uint32_t ea)
+{
+    ts_lock();
+    const int i = taskset_index(ea);
+    if (i >= 0) __atomic_store_n(&s_taskset_state[i], TASKSET_JOINED, __ATOMIC_RELEASE);
+    for (int k = 0; k < TS_TRACK; k++)
+        if (s_ts_run[k].ea == ea) memset(&s_ts_run[k], 0, sizeof s_ts_run[k]);
+    ts_unlock();
+}
+
+/* A task's YIELD: 1 if its taskset is shut down, and the task ends here. */
+int spu_taskset_yield_ends(uint32_t taskset_ea)
+{
+    if (!spu_taskset_is_shut(taskset_ea)) return 0;
+    t_task_shut = 1;
+    return 1;
+}
+/* cellSpursCreateTask on a taskset that was shut down marks the task and no more. */
+int spu_taskset_may_start(uint32_t taskset_ea) { return !spu_taskset_is_shut(taskset_ea); }
 
 void spu_taskset_line_committed(uint32_t line)
 {
@@ -2302,7 +2374,8 @@ void spu_taskset_line_committed(uint32_t line)
 
 /* WAIT_SIGNAL from the task side (runs ON the task's host thread, called by
  * the 0xA70 taskset-syscall intercept). Consumes a pending signal or blocks
- * until one is delivered. Returns 0 (the syscall's success rc). */
+ * until one is delivered. Returns 0 (the syscall's success rc), or 1 when the
+ * taskset was shut down: the task never resumes, and its thread is to end. */
 static unsigned long long spu_wait_signal_now_ms(void)
 {
     extern unsigned long long ps3_ms_now(void);
@@ -2378,7 +2451,7 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
      * path (complete its loop / set completion flags) instead of hanging. 0/unset
      * keeps the block-forever behaviour. Reversible, opt-in. */
     unsigned drain = 0; { const char* e = ps3_env_once("LBP_WS_DRAIN"); if (e) { drain = (unsigned)atoi(e); if (!drain) drain = 1; } }
-    int drained = 0;
+    int drained = 0, shut = 0;
     /* Release the global SPU-serial lock while parked so another SPU task can
      * run (and possibly signal us); re-acquired before returning to resume. */
     spu_serial_release();
@@ -2401,14 +2474,14 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     spu_lockline_unlock();
 #ifdef _WIN32
     AcquireSRWLockExclusive(&s_sig_lock);
-    while (!spurs_bitset_test(taskset_ea + CSTS_SIGNALLED, taskId)) {
+    while (!(shut = spu_taskset_is_shut(taskset_ea)) && !spurs_bitset_test(taskset_ea + CSTS_SIGNALLED, taskId)) {
         if (!SleepConditionVariableSRW(&s_sig_cv, &s_sig_lock, poll_ms, 0) &&
             spu_wait_signal_tick(t_start, &secs, taskId, taskset_ea, drain)) { drained = 1; break; }
     }
     ReleaseSRWLockExclusive(&s_sig_lock);
 #else
     pthread_mutex_lock(&s_sig_lock);
-    while (!spurs_bitset_test(taskset_ea + CSTS_SIGNALLED, taskId)) {
+    while (!(shut = spu_taskset_is_shut(taskset_ea)) && !spurs_bitset_test(taskset_ea + CSTS_SIGNALLED, taskId)) {
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += (long)poll_ms * 1000000L;
         while (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
@@ -2421,7 +2494,7 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     spu_coh_watch_remove(&watch);
     spu_lockline_unlock();
     /* Signals coalesce in the bit, so consuming it outside s_sig_lock loses none. */
-    if (!drained) spu_signalled_update(taskset_ea, taskId, 0);
+    if (!drained && !shut) spu_signalled_update(taskset_ea, taskId, 0);
     if (drained) { static int _d = 0; if (PS3_LOG_FIRST(_d, 24))
         fprintf(stderr, "[spu_workload] task %u (taskset 0x%08X) WS_DRAIN resume "
                 "after %us (no signal)\n", taskId, taskset_ea, secs); fflush(stderr); }
@@ -2429,7 +2502,8 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     if (ft_t0) ps3_ft_span(PS3_FT_TASK_WAIT, spu_ft_thread(), taskset_ea, taskId, ft_t0, ps3_ft_now());
     { extern unsigned long long ps3_ms_now(void);
       s_wait_exit_ms = ps3_ms_now(); }   /* stamp for the next entry's ran= */
-    return 0;
+    t_task_shut = shut;
+    return shut;
 }
 
 int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,

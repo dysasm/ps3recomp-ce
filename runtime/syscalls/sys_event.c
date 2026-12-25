@@ -1478,6 +1478,15 @@ int64_t sys_event_flag_create_host(uint32_t id_out, uint64_t init_pattern)
     return sys_event_flag_create(&c);
 }
 
+/* And its end, by id. */
+int64_t sys_event_flag_destroy_host(uint32_t id)
+{
+    ppu_context c;
+    memset(&c, 0, sizeof c);
+    c.gpr[3] = id;
+    return sys_event_flag_destroy(&c);
+}
+
 int64_t sys_event_flag_create(ppu_context* ctx)
 {
     uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);

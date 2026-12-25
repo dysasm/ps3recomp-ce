@@ -2683,13 +2683,28 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
             }
             yz_lockstep_block_begin(ctx);
             spu_taskset_parked_add(ts, tid, wobj);
-            spu_taskset_wait_signal(ts, tid);
+            const int ended = spu_taskset_wait_signal(ts, tid);
             spu_taskset_parked_del(ts, tid);
             yz_lockstep_block_end(ctx);
+            if (ended) {   /* its taskset was shut down: it never resumes */
+                ctx->status = SPU_STATUS_STOPPED_BY_STOP;
+                spu_halt(ctx);
+                return;
+            }
             spu_ef_deliver_owed(ctx, wobj);
         }
         ctx->gpr[3]._u32[0] = 0;
         return;
+    }
+    if (num == 1) {
+        extern int spu_taskset_yield_ends(uint32_t);
+        const uint32_t ts = ((uint32_t)ctx->ls[0x27BC] << 24) | ((uint32_t)ctx->ls[0x27BD] << 16) |
+                            ((uint32_t)ctx->ls[0x27BE] << 8)  |  (uint32_t)ctx->ls[0x27BF];
+        if (ts && spu_taskset_yield_ends(ts)) {
+            ctx->status = SPU_STATUS_STOPPED_BY_STOP;
+            spu_halt(ctx);
+            return;
+        }
     }
     /* EXIT(0, cri bootstrap)/YIELD(1)/POLL(3)/RECV_WKL_FLAG(4):
      * report success and resume (return -> lifted caller continues at its link). */

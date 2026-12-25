@@ -517,6 +517,12 @@ static struct SpursInst {
     struct SpursPmSlot slots[6];
     u8 active[SPURS_MAX_WID], idle[SPURS_MAX_WID];
     u8 is2;   /* CellSpurs2: 32 workloads */
+    /* The taskset that has each workload id, 0 = none, and whether a thread is
+     * joining it. A taskset takes an id of its instance as a workload does, but
+     * its tasks run on host threads (spu_workload.c), so it has no entry in
+     * s_workloads and the coordinator never dispatches it. */
+    u32 taskset[SPURS_MAX_WID];
+    u8  taskset_joining[SPURS_MAX_WID];
     u32 cursor, pass_no;
     /* PS3RECOMP_SPURS_STORE_WAKE=1: a coherence watch on the request line
      * while the scheduler runs (spurs_request_line_written). */
@@ -1098,11 +1104,82 @@ static int spurs_guest_range_valid(u32 ea, u32 bytes)
  * Taskset
  * =====================================================================*/
 
+/* A taskset's life, as measured with Sony's libsre.sprx in RPCS3
+ * (tests/test_spurs_taskset_life.c replays it):
+ *
+ * Create gives it the instance's lowest free workload id, and is AGAIN when
+ * there is none. Shutdown stops its scheduling for good: a task that runs goes
+ * on until it exits, waits or yields, and one that sleeps in WAIT_SIGNAL, or is
+ * created later, never runs. Join waits for the shutdown and for the running
+ * tasks, not for the sleeping ones, then gives the id back and leaves 32 in the
+ * taskset, which every later call refuses. */
+#define TASKSET_WID_NONE 32u
+#define TASKSET_POLICY_ERROR_SRCH         ((s32)0x80410805u)
+#define TASKSET_POLICY_ERROR_NULL_POINTER ((s32)0x80410811u)
+extern void spu_taskset_shutdown(uint32_t ea);     /* spu_workload.c */
+extern int  spu_taskset_busy(uint32_t ea);
+extern void spu_taskset_joined(uint32_t ea);
+extern int  spu_taskset_may_start(uint32_t ea);
+
+/* Give the taskset a workload id and publish it in the instance as
+ * cellSpursAddWorkload does. Returns the id, or TASKSET_WID_NONE. */
+static u32 spurs_taskset_take_wid(struct SpursInst* si, u32 taskset_ea, u32 priority_ea, u32 maxContention)
+{
+    const u32 ea = si->ea, nwid = si->is2 ? SPURS_MAX_WID : 16u;
+    u32 wid = 0;
+    AcquireSRWLockExclusive(&si->lock);
+    AcquireSRWLockExclusive(&s_workload_registry_lock);
+    while (wid < nwid && (si->taskset[wid] || (s_workloads[wid].in_use && s_workloads[wid].spurs_ea == ea))) wid++;
+    if (wid < nwid) {
+        const u32 info = ea + wkl_info_off(wid);
+        si->taskset[wid] = taskset_ea;
+        si->taskset_joining[wid] = 0;
+        spu_lockline_lock();
+        vm_base[ea + wkl_ready_off(wid)] = 0;
+        wkl_count_set(ea, SPURS_WKL_CURCONT, wid, si->is2, 0);
+        ef_w16(ea + wkl_signal_off(wid), (u16)(vm_read16(ea + wkl_signal_off(wid)) & ~wkl_signal_bit(wid)));
+        ef_line_end(ea);
+        vm_write64(info + 0x00, 0);              /* the policy module is not in guest memory */
+        vm_write64(info + 0x08, taskset_ea);
+        vm_write32(info + 0x10, 0);
+        vm_write32(info + 0x14, wid << 24);
+        for (u32 b = 0; b < 8; b++) vm_base[info + 0x18 + b] = priority_ea ? vm_base[priority_ea + b] : 1;
+        vm_base[ea + wkl_state_off(wid)] = 2;    /* runnable */
+        if (wid < 16) vm_base[ea + SPURS_WKL_MINCONT + wid] = 8;
+        wkl_count_set(ea, SPURS_WKL_MAXCONT, wid, si->is2, spurs_clamp_contention(maxContention));
+        vm_write32(ea + SPURS_WKL_ENABLED, vm_read32(ea + SPURS_WKL_ENABLED) | (0x80000000u >> wid));
+    }
+    ReleaseSRWLockExclusive(&s_workload_registry_lock);
+    ReleaseSRWLockExclusive(&si->lock);
+    return wid < nwid ? wid : TASKSET_WID_NONE;
+}
+
+/* The checks Shutdown, Join and Destroy2 share. CELL_OK with the instance
+ * locked in *out; or with NULL there, when the instance is gone and its
+ * tasksets with it. */
+static s32 spurs_taskset_lock(u32 ea, struct SpursInst** out, u32* wid)
+{
+    *out = NULL;
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    if (ea & 0x7Fu) return CELL_SPURS_TASK_ERROR_ALIGN;
+    if (!spurs_guest_range_valid(ea, CSTS_STRUCT_END)) return CELL_SPURS_TASK_ERROR_FAULT;
+    *wid = vm_read32(ea + CSTS_WID);
+    if (*wid >= SPURS_MAX_WID) return CELL_SPURS_TASK_ERROR_INVAL;
+    const u32 spurs_ea = (u32)vm_read64(ea + CSTS_SPURS);
+    if (!spurs_ea) return TASKSET_POLICY_ERROR_NULL_POINTER;
+    struct SpursInst* si = spurs_inst_find(spurs_ea);
+    if (!si) return CELL_OK;
+    AcquireSRWLockExclusive(&si->lock);
+    if (si->ea != spurs_ea) { ReleaseSRWLockExclusive(&si->lock); return CELL_OK; }
+    if (si->taskset[*wid] != ea) { ReleaseSRWLockExclusive(&si->lock); return TASKSET_POLICY_ERROR_SRCH; }
+    *out = si;
+    return CELL_OK;
+}
+
 static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
-                                u64 args, const u8* priority, u32 maxContention,
+                                u64 args, u32 priority_ea, u32 maxContention,
                                 u32 taskset_size)
 {
-    (void)args; (void)priority; (void)maxContention;
 
     /* Capture the GUEST EAs (raw register values) BEFORE host translation -- the real
      * BE taskset builder writes to guest memory at these EAs. */
@@ -1133,6 +1210,13 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
      * little-endian = garbage to the SPU). Overwrites 0x00-0x80 with BE fields. */
     spurs_taskset_init(taskset_ea, spurs_ea, args, /*wid*/0,
                        taskset_size, /*evf1*/0, /*evf2*/0);
+    const u32 wid = spurs_taskset_take_wid(spurs_inst_find(spurs_ea), taskset_ea, priority_ea, maxContention);
+    if (wid == TASKSET_WID_NONE) {
+        fprintf(stderr, "[cellSpurs] CreateTaskset ea=0x%08X: spurs 0x%08X has no free workload id\n",
+                taskset_ea, spurs_ea);
+        return CELL_SPURS_TASK_ERROR_AGAIN;
+    }
+    vm_write32(taskset_ea + CSTS_WID, wid);
     g_ydkj_real_taskset_ea = taskset_ea;
 
     g_ydkj_real_spurs_ea = spurs_ea;   /* capture for the taskset-policy handoff (LS[0x1C0]) */
@@ -1147,7 +1231,10 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
 s32 cellSpursCreateTaskset(CellSpurs* spurs, CellSpursTaskset* taskset,
                            u64 args, const u8* priority, u32 maxContention)
 {
-    return spurs_create_taskset(spurs, taskset, args, priority, maxContention,
+    const u32 priority_ea = (u32)(uintptr_t)priority;
+    for (u32 i = 0; priority_ea && i < 8; i++)
+        if (vm_read8(priority_ea + i) > 15) return CELL_SPURS_TASK_ERROR_INVAL;
+    return spurs_create_taskset(spurs, taskset, args, priority_ea, maxContention,
                                 CSTS_STRUCT_END);
 }
 
@@ -1177,7 +1264,7 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
     u64 args = vm_read64(attr_ea + TSATTR_ARGS);
     u32 maxContention = vm_read32(attr_ea + TSATTR_MAX_CONTENTION);
     uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
-    s32 rc = spurs_create_taskset(spurs, taskset, args, NULL, maxContention, size);
+    s32 rc = spurs_create_taskset(spurs, taskset, args, attr_ea + TSATTR_PRIORITY, maxContention, size);
     if (rc != CELL_OK) return rc;
     /* One SPU only -- maxContention 1, or a priority on a single SPU -- means
      * the tasks run one at a time in creation order on hardware, and a title
@@ -1245,7 +1332,8 @@ s32 cellSpursCreateTaskset2(CellSpurs* spurs, CellSpursTaskset* taskset, u64 att
         if (vm_read32((u32)attr_ea + TS2ATTR_NAME_BUF) & 0xFu) return CELL_SPURS_TASK_ERROR_ALIGN;
     }
     if (((u32)(uintptr_t)taskset) & 0x7Fu) return CELL_SPURS_TASK_ERROR_ALIGN;
-    s32 rc = spurs_create_taskset(spurs, taskset, args, NULL, maxContention, SPURS_TASKSET2_SIZE);
+    s32 rc = spurs_create_taskset(spurs, taskset, args, attr_ea ? (u32)attr_ea + TS2ATTR_PRIORITY : 0,
+                                  maxContention, SPURS_TASKSET2_SIZE);
     if (rc == CELL_OK) {
         u32 ts_ea = (u32)(uintptr_t)taskset;
         /* Only a Taskset2 has the task exit-code array (+0x1980) that the SPU
@@ -1276,48 +1364,84 @@ s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
 
 s32 cellSpursShutdownTaskset(CellSpursTaskset* taskset)
 {
-    taskset = GUEST_PTR(taskset, CellSpursTaskset*);
-    if (!taskset)
-        return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-
-    printf("[cellSpurs] ShutdownTaskset()\n");
+    const u32 ea = (u32)(uintptr_t)taskset;
+    struct SpursInst* si;
+    u32 wid;
+    const s32 rc = spurs_taskset_lock(ea, &si, &wid);
+    printf("[cellSpurs] ShutdownTaskset() ea=0x%08X rc=0x%08X\n", ea, (u32)rc);
+    if (rc) return rc;
+    if (si) {
+        if (vm_read8(si->ea + wkl_state_off(wid)) == 2)
+            vm_write8(si->ea + wkl_state_off(wid), 3);   /* shutting down */
+        ReleaseSRWLockExclusive(&si->lock);
+    }
+    spu_taskset_shutdown(ea);
     return CELL_OK;
 }
 
-/* Join returns once every task of the taskset has exited: the runtime clears a
- * task's ENABLED bit when it exits (spu_workload.c, as the real policy does),
- * so all sixteen bytes of the bitset reading zero means the taskset is done.
- * A guest's Shutdown, Join, Destroy, re-Create sequence relies on that. The
- * wait is bounded; on expiry Join reports BUSY and says so, rather than
- * hanging the caller on a task that never exits. */
+/* A task that never ends would hold the caller for good, as on the console;
+ * Join says so and returns BUSY instead. The shutdown it waits for without a
+ * limit. */
 static unsigned s_taskset_join_timeout_ms = 10000;
-
-static int spurs_taskset_tasks_enabled(u32 ea)
-{
-    for (u32 off = 0; off < 16; off++)
-        if (__atomic_load_n(vm_base + ea + CSTS_ENABLED + off, __ATOMIC_ACQUIRE)) return 1;
-    return 0;
-}
 
 s32 cellSpursJoinTaskset(CellSpursTaskset* taskset)
 {
     const u32 ea = (u32)(uintptr_t)taskset;
-    if (!ea)
-        return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-    if (!spurs_guest_range_valid(ea, CSTS_TASKINFO))
-        return CELL_SPURS_TASK_ERROR_FAULT;
-
-    printf("[cellSpurs] JoinTaskset() ea=0x%08X\n", ea);
-    const ULONGLONG deadline = GetTickCount64() + s_taskset_join_timeout_ms;
-    while (spurs_taskset_tasks_enabled(ea)) {
-        if (GetTickCount64() >= deadline) {
-            fprintf(stderr, "[cellSpurs] JoinTaskset ea=0x%08X: tasks still enabled after %u ms; "
+    struct SpursInst* si;
+    u32 wid;
+    s32 rc = spurs_taskset_lock(ea, &si, &wid);
+    printf("[cellSpurs] JoinTaskset() ea=0x%08X rc=0x%08X\n", ea, (u32)rc);
+    if (rc || !si) return rc;
+    if (si->taskset_joining[wid]) { ReleaseSRWLockExclusive(&si->lock); return CELL_SPURS_TASK_ERROR_INVAL; }
+    si->taskset_joining[wid] = 1;
+    ULONGLONG shut_at = 0;
+    while (si->taskset[wid] == ea) {   /* else its instance was finalized */
+        const int shut = vm_read8(si->ea + wkl_state_off(wid)) != 2;
+        if (shut && !shut_at) shut_at = GetTickCount64();
+        ReleaseSRWLockExclusive(&si->lock);
+        const int done = shut && !spu_taskset_busy(ea);
+        const int late = shut && !done && GetTickCount64() - shut_at >= s_taskset_join_timeout_ms;
+        if (!done && !late) Sleep(1);
+        AcquireSRWLockExclusive(&si->lock);
+        if (si->taskset[wid] != ea) break;
+        if (late) {
+            si->taskset_joining[wid] = 0;
+            ReleaseSRWLockExclusive(&si->lock);
+            fprintf(stderr, "[cellSpurs] JoinTaskset ea=0x%08X: a task still runs %u ms after the shutdown; "
                     "returning BUSY\n", ea, s_taskset_join_timeout_ms);
             return CELL_SPURS_TASK_ERROR_BUSY;
         }
-        Sleep(1);
+        if (!done) continue;
+        spu_taskset_joined(ea);
+        vm_write32(si->ea + SPURS_WKL_ENABLED,
+                   vm_read32(si->ea + SPURS_WKL_ENABLED) & ~(0x80000000u >> wid));
+        vm_write8(si->ea + wkl_state_off(wid), 0);
+        if (vm_read32(ea + CSTS_SIZE_FIELD) == SPURS_TASKSET2_SIZE && vm_read32(ea + CSTS_EVENT_FLAG_ID1)) {
+            extern int64_t sys_event_flag_destroy_host(uint32_t id);
+            sys_event_flag_destroy_host(vm_read32(ea + CSTS_EVENT_FLAG_ID1));
+            sys_event_flag_destroy_host(vm_read32(ea + CSTS_EVENT_FLAG_ID2));
+        }
+        vm_write32(ea + CSTS_WID, TASKSET_WID_NONE);
+        si->taskset[wid] = 0;
+        si->taskset_joining[wid] = 0;
+        break;
     }
+    ReleaseSRWLockExclusive(&si->lock);
     return CELL_OK;
+}
+
+/* The end of a CellSpursTaskset2 in one call: Shutdown and Join. */
+s32 cellSpursDestroyTaskset2(CellSpursTaskset* taskset)
+{
+    const u32 ea = (u32)(uintptr_t)taskset;
+    struct SpursInst* si;
+    u32 wid;
+    s32 rc = spurs_taskset_lock(ea, &si, &wid);
+    if (si) ReleaseSRWLockExclusive(&si->lock);
+    if (rc) return rc;
+    if (vm_read32(ea + CSTS_SIZE_FIELD) != SPURS_TASKSET2_SIZE) return CELL_SPURS_TASK_ERROR_STAT;
+    rc = cellSpursShutdownTaskset(taskset);
+    return rc ? rc : cellSpursJoinTaskset(taskset);
 }
 
 s32 cellSpursTasksetAttributeInitialize(CellSpursTasksetAttribute* attr)
@@ -1521,7 +1645,11 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
                  * as the guest EA (the SPU job's DMA uses guest EAs / r3). */
                 const uint8_t* host_elf = GUEST_PTR(elf, const uint8_t*);
                 size_t sz = spu_elf_image_size(host_elf, 2u * 1024 * 1024);
-                if (sz) {
+                /* A taskset that was shut down keeps the task's bits and never
+                 * runs it. */
+                if (!spu_taskset_may_start(taskset_ea)) {
+                    spu_taskset_unclaim(taskset_ea, i);
+                } else if (sz) {
                     /* Async: SPURS tasks are persistent workers — running them
                      * inline would block this PPU thread forever (deadlock). */
                     /* SPURS_TASK_ARGDUMP=1: the task's 16-byte argument and 16
@@ -1796,6 +1924,17 @@ s32 cellSpursJoinTask(CellSpursTaskset* taskset, CellSpursTaskId taskId,
     return CELL_SPURS_TASK_ERROR_SRCH;
 }
 
+/* The checks of both signal calls: a joined taskset is INVAL, and so is an id
+ * past the last; a task that does not exist is SRCH and is left no signal. */
+static s32 spurs_send_signal(u32 ea, u32 taskId)
+{
+    if (!ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    if (taskId >= 128 || vm_read32(ea + CSTS_WID) >= TASKSET_WID_NONE) return CELL_SPURS_TASK_ERROR_INVAL;
+    if (!spurs_bitset_test(ea + CSTS_ENABLED, taskId)) return CELL_SPURS_TASK_ERROR_SRCH;
+    spu_taskset_signal_task(ea, taskId);
+    return CELL_OK;
+}
+
 s32 cellSpursSendSignal(CellSpursTaskset* taskset, CellSpursTaskId taskId)
 {
     /* Capture the guest taskset EA before host translation -- the WAIT_SIGNAL
@@ -1808,8 +1947,7 @@ s32 cellSpursSendSignal(CellSpursTaskset* taskset, CellSpursTaskId taskId)
      * SIGNALLED bitset and wake its blocked host thread. (Was a documented
      * no-op from the pre-SPU-execution era -- a dropped signal deadlocked any
      * task parked in WAIT_SIGNAL waiting for it.) */
-    if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
-    return CELL_OK;
+    return spurs_send_signal(taskset_ea, taskId);
 }
 
 s32 cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr)
@@ -1870,7 +2008,7 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
 
     const u32 nwid = si->is2 ? SPURS_MAX_WID : 16u;
     for (u32 i = 0; i < nwid; i++) {
-        if (!s_workloads[i].in_use) {
+        if (!s_workloads[i].in_use && !si->taskset[i]) {
             spurs_scheduler_forget(i);
             si->idle[i] = 0;
             spu_lockline_lock();
@@ -2549,6 +2687,11 @@ static void spurs_scheduler_retire(u32 ea)
             memset(&s_workloads[wid], 0, sizeof(s_workloads[wid]));
             spurs_scheduler_forget(wid);
         }
+    struct SpursInst* si = spurs_inst_find(ea);
+    if (si) {
+        memset(si->taskset, 0, sizeof(si->taskset));
+        memset(si->taskset_joining, 0, sizeof(si->taskset_joining));
+    }
     ReleaseSRWLockExclusive(&s_workload_registry_lock);
 }
 
@@ -2938,8 +3081,7 @@ s32 _cellSpursSendSignal(void* taskset, u32 taskId)
     if (PS3_LOG_FIRST(_n, 16))
         printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u)\n", taskset_ea, taskId);
     /* Real delivery now that SPU tasks execute (comment was stale). */
-    if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
-    return CELL_OK;
+    return spurs_send_signal(taskset_ea, taskId);
 }
 
 /* =========================================================================
@@ -4729,8 +4871,12 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
 
     if (!spurs_ea || !info_ea)
         return CELL_SPURS_CORE_ERROR_NULL_POINTER;
-    if (wid >= SPURS_MAX_WID || !s_workloads[wid].in_use)
+    if (wid >= SPURS_MAX_WID)
         return CELL_SPURS_CORE_ERROR_INVAL;
+    const struct SpursInst* si = spurs_inst_find((u32)spurs_ea);
+    const u32 ts = si ? si->taskset[wid] : 0;
+    if (!ts && !s_workloads[wid].in_use)
+        return TASKSET_POLICY_ERROR_SRCH;
 
     /* CellSpursWorkloadInfo is a GUEST out-buffer (cell/spurs/workload_types.h),
      * big-endian, 32-bit pointers. This used to return CELL_OK writing NOTHING,
@@ -4738,7 +4884,16 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
      * Fill the header from our workload mirror + the live BE instance counters;
      * zero the pointer/name/hook fields we do not track. Byte fields are single
      * bytes (endian-neutral); multi-byte fields go through vm_write* (BE). */
+    SpursWorkload of_taskset;
     const SpursWorkload* w = &s_workloads[wid];
+    if (ts) {
+        memset(&of_taskset, 0, sizeof(of_taskset));
+        of_taskset.data = ts;
+        memcpy(of_taskset.priority, vm_base + (u32)spurs_ea + wkl_info_off(wid) + 0x18, sizeof(of_taskset.priority));
+        of_taskset.minContention = 8;
+        of_taskset.maxContention = wkl_count_get((u32)spurs_ea, SPURS_WKL_MAXCONT, wid, si->is2);
+        w = &of_taskset;
+    }
     u32 base = (u32)info_ea;
     for (u32 o = 0; o < 0x30; o += 4) vm_write32(base + o, 0);   /* header clean */
 
@@ -4750,7 +4905,6 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
     /* nameClass/nameInstance (0x18/0x1C): not tracked -> left 0 by the zero above. */
 
     u32 se = (u32)spurs_ea;
-    const struct SpursInst* si = spurs_inst_find(se);
     const int is2 = si && si->is2;
     *(vm_base + base + 0x20) = wkl_count_get(se, SPURS_WKL_CURCONT, wid, is2); /* contention */
     *(vm_base + base + 0x21) = (u8)w->minContention;                       /* minContention */
@@ -4996,6 +5150,7 @@ s32 cellSpursGetTasksetInfo(u64 taskset_ea, u64 info_ea)
     if (taskset_ea & 127u) return CELL_SPURS_TASK_ERROR_ALIGN;
 
     const uint32_t ts = (uint32_t)taskset_ea, info = (uint32_t)info_ea;
+    if (vm_read32(ts + CSTS_WID) >= TASKSET_WID_NONE) return CELL_SPURS_TASK_ERROR_INVAL;   /* joined */
     for (uint32_t o = 0; o < TSI_BYTES; o += 4u) vm_write32(info + o, 0);
     vm_write64(info + TSI_ARGUMENT, vm_read64(ts + CSTS_ARGS));
     vm_write32(info + TSI_WORKLOAD, vm_read32(ts + CSTS_WID));

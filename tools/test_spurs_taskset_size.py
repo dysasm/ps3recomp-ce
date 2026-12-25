@@ -29,6 +29,11 @@ void spu_taskset_set_serial(uint32_t ea, int on) {(void)ea;(void)on;}
 void spu_taskset_set_contention(uint32_t ea, int n) {(void)ea;(void)n;}
 void spu_taskset2_register(uint32_t ea) {(void)ea;}
 void spu_taskset_register(uint32_t ea) {(void)ea;}
+void spu_taskset_shutdown(uint32_t ea) {(void)ea;}
+int spu_taskset_busy(uint32_t ea) {(void)ea; return 0;}
+void spu_taskset_joined(uint32_t ea) {(void)ea;}
+int spu_taskset_may_start(uint32_t ea) {(void)ea; return 1;}
+int64_t sys_event_flag_destroy_host(uint32_t id) {(void)id; return 0;}
 int64_t sys_event_flag_create_host(uint32_t id_out, uint64_t init) {
     vm_write32(id_out, 7u); (void)init; return 0; }
 static _Alignas(128) uint8_t memory[0x10000];

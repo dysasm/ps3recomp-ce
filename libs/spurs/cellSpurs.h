@@ -221,6 +221,7 @@ s32 _cellSpursTasksetAttribute2Initialize(u64 attr_ea, u32 revision);
 s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset);
 s32 cellSpursShutdownTaskset(CellSpursTaskset* taskset);
 s32 cellSpursJoinTaskset(CellSpursTaskset* taskset);
+s32 cellSpursDestroyTaskset2(CellSpursTaskset* taskset);
 
 s32 cellSpursTasksetAttributeInitialize(CellSpursTasksetAttribute* attr);
 s32 cellSpursTasksetAttributeSetName(CellSpursTasksetAttribute* attr,
