@@ -12,6 +12,7 @@
  */
 #include "rsx_draw_engine.h"
 #include "rsx_capture.h"
+#include "rsx_fifo_busy.h"
 
 #include "rsx_fp_decompiler.h"
 #include "rsx_primitives.h"
@@ -5615,6 +5616,7 @@ static int eng_draws_timed(void)
 }
 static void sink_end(void* user, const rsx_dispatch* r)
 {
+    rsx_fifo_busy_enter(RSX_FIFO_BUSY_DRAW);
     const int timed = eng_draws_timed();
     const double t0 = timed ? eng_now_ms() : 0.0;
 #ifdef RSX_DRAW_ENGINE_TEXTURE_DECODE_TEST
@@ -5631,6 +5633,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
     s_fstat.draws++;
     if (timed) s_fstat.draw_ms += eng_now_ms() - t0;
     s_frame_draws++;
+    rsx_fifo_busy_leave(RSX_FIFO_BUSY_DRAW);
 }
 /* 2^(ex - 15) for a half float's exponent field 1..30, as the float with that
  * exponent: no libm, which the standalone draw-engine test is linked without
@@ -6655,7 +6658,14 @@ static void eng_small_rt_writeback(void)
 
 static int s_alpha_reset_on_flip;
 
+static void eng_present_core(u32 buffer_id);
 static void eng_present(u32 buffer_id)
+{
+    rsx_fifo_busy_enter(RSX_FIFO_BUSY_PRESENT);
+    eng_present_core(buffer_id);
+    rsx_fifo_busy_leave(RSX_FIFO_BUSY_PRESENT);
+}
+static void eng_present_core(u32 buffer_id)
 {
     if (!g.ready) return;
     const u32 target = eng_present_surface(buffer_id);
@@ -7193,8 +7203,11 @@ void rsx_draw_engine_sync_queries(void)
 
 void rsx_draw_engine_flush(void)
 {
-    if (g.ready && g.be->submit_and_wait)
+    if (g.ready && g.be->submit_and_wait) {
+        rsx_fifo_busy_enter(RSX_FIFO_BUSY_FLUSH);
         g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
+        rsx_fifo_busy_leave(RSX_FIFO_BUSY_FLUSH);
+    }
 }
 
 void rsx_draw_engine_present(void)
