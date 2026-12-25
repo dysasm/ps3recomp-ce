@@ -1549,6 +1549,30 @@ static void eng_unvtc_3d_slice(u8* dst, const u8* src, u32 blocks, u32 d, u32 z,
  * single lane is one dependent 64-bit multiply per 8 bytes, latency-bound at a
  * few GB/s, and it was 13% of the draw engine's time in Drakengard 3's battle
  * areas. The lanes run in parallel and cover every byte as before. */
+/* On ARMv8 with its CRC32 instructions, four CRC32C lanes cover every byte
+ * (one 8-byte step per cycle). The value is only compared within a run. */
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+static u64 eng_bytes_hash(const u8* src, u32 span)
+{
+    u32 c0 = 0xFFFFFFFFu, c1 = 0x9E3779B9u, c2 = 0x7F4A7C15u, c3 = 0x85EBCA6Bu;
+    u32 i = 0;
+    for (; i + 32 <= span; i += 32) {
+        u64 w[4];
+        memcpy(w, src + i, sizeof w);
+        c0 = __crc32cd(c0, w[0]);
+        c1 = __crc32cd(c1, w[1]);
+        c2 = __crc32cd(c2, w[2]);
+        c3 = __crc32cd(c3, w[3]);
+    }
+    for (; i + 8 <= span; i += 8) { u64 w; memcpy(&w, src + i, 8); c0 = __crc32cd(c0, w); }
+    for (; i < span; i++) c1 = __crc32cb(c1, src[i]);
+    const u64 P = 1099511628211ull;
+    u64 hash = (1469598103934665603ull ^ (((u64)c0 << 32) | c1)) * P;
+    hash = (hash ^ (((u64)c2 << 32) | c3)) * P;
+    return hash ^ span;
+}
+#else
 static u64 eng_bytes_hash(const u8* src, u32 span)
 {
     const u64 P = 1099511628211ull;
@@ -1565,6 +1589,7 @@ static u64 eng_bytes_hash(const u8* src, u32 span)
     for (; i < span; i++) { hash ^= src[i]; hash *= P; }
     return hash;
 }
+#endif
 static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
                                     int* readable)
 {
