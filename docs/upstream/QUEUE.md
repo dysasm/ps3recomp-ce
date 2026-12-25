@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (49)
+## To evaluate (41)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -16,9 +16,7 @@ None.
 | [soyjxck 72f9a556](https://github.com/soyjxck/ps3recomp/commit/72f9a556e5d2fa4ca77a140c3cf60af1d3ddc82e) Publish PPU reservations before reads and fence SPU line invalidation | 4 | read in part only; judge with 652e7915 |
 | [sp00nznet #630](https://github.com/sp00nznet/ps3recomp/pull/630) SPURS: a worker picks its next workload itself; profiling for policy modules | 4 | needs a port: SPURS scheduling series (rigaz29); 15 hunks |
 | [sp00nznet #631](https://github.com/sp00nznet/ps3recomp/pull/631) SPU: position-independent code pieces, job-module lifting, functions by reachability | 4 | needs a port: SPU lifting series (rigaz29); 21 hunks |
-| [sp00nznet #632](https://github.com/sp00nznet/ps3recomp/pull/632) SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | 4 | needs a port: SPU float/x86 series (rigaz29); 7 hunks |
-| [sp00nznet #633](https://github.com/sp00nznet/ps3recomp/pull/633) Saves under PS3_HDD0_ROOT and their backups, the wall clock on Windows, usleep on a high-resolution timer, lwmutex words in place | 4 | needs a port: saves under `PS3_HDD0_ROOT`, Windows clock; 5 hunks incl. CI |
-| [sp00nznet #650](https://github.com/sp00nznet/ps3recomp/pull/650) trace: PS3RECOMP_TRACE, a per-thread frame timeline in Chrome trace JSON | 4 | needs a port: trace timeline; 5 hunks in SPURS/SPU |
+| [sp00nznet #632](https://github.com/sp00nznet/ps3recomp/pull/632) SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | 4 | SSE4.1 quadword bit shifts (828b40e7) ported in a37fac44 and verified on 2M random vectors at SSE4.1/AVX2; remaining RTZ float, parked poller, and PUT head-last commits still Tier 4 to evaluate |
 | [sp00nznet #712](https://github.com/sp00nznet/ps3recomp/pull/712) cellSpurs: run a job chain's jobs in parallel up to maxContention (opt-in, SPURS_JC_PARALLEL=1) | 4 | needs a port: parallel job chains (opt-in); 7 hunks |
 | [sp00nznet #786](https://github.com/sp00nznet/ps3recomp/pull/786) spurs: implement Task2 creation, join, and taskset teardown | 4 | updated 2026-11-29: expanded to 21 files; needs a port (conflicts in `cellSpurs.c` and `spu_workload.c`; stack order `#848 -> #786 -> #883 -> #884`) |
 | [sp00nznet #883](https://github.com/sp00nznet/ps3recomp/pull/883) SPURS: route user events by their captured instance owner | 4 | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
@@ -32,11 +30,8 @@ None.
 | [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
-| [sp00nznet #735](https://github.com/sp00nznet/ps3recomp/pull/735) feat(ppu_lifter): opt-in nonlocal control flow for lifted guest longjmp | 3 | needs a port: lifted longjmp (opt-in); 8 hunks |
 | [sp00nznet #740](https://github.com/sp00nznet/ps3recomp/pull/740) feat(osk): opt-in SDL2 OSK dialog on the Vulkan game window | 3 | needs a port: SDL2 OSK for the Linux Vulkan window; the Vulkan presenter was reworked |
-| [sp00nznet #745](https://github.com/sp00nznet/ps3recomp/pull/745) feat(video): opt-in FIFO consumer busy accounting | 3 | needs a port: FIFO busy accounting; 12 hunks |
 | [sp00nznet #750](https://github.com/sp00nznet/ps3recomp/pull/750) feat(osk): opt-in Windows host for the native OSK | 3 | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
-| [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
@@ -44,13 +39,10 @@ None.
 | [sp00nznet #807](https://github.com/sp00nznet/ps3recomp/pull/807) fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | 2 | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
 | [sp00nznet #808](https://github.com/sp00nznet/ps3recomp/pull/808) fix(metal): never let a window nobody can see pace the presenter | 2 | needs a port: Metal present guard; same as #807 for Metal |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
-| [sp00nznet #896](https://github.com/sp00nznet/ps3recomp/pull/896) video/vertex: SSE4.1 & ARM64 NEON vertex compaction, WC stream writes, and fast index remap | 2 | needs a port: conflicts in `rsx_vertex_compact.c` and `rsx_vertex_compact.h` |
-| [sp00nznet #898](https://github.com/sp00nznet/ps3recomp/pull/898) video/hud: opt-in zero-dependency FPS & frametime HUD overlay (PS3RECOMP_HUD=1) | 2 | needs a port: conflicts in `rsx_metal_backend.m` |
 | [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto ec854716; needs a Linux Vulkan title to check |
 | [sp00nznet #584](https://github.com/sp00nznet/ps3recomp/pull/584) rsx_d3d12: build guest shaders and pipelines on worker threads | 1 | needs a port: D3D12 legacy backend worker threads; 7 hunks |
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
-| [sp00nznet #773](https://github.com/sp00nznet/ps3recomp/pull/773) rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | 1 | merges cleanly; needs a game check: it changes when a display-sized texture is replaced by the rendered frame, by sampling guest memory for non-zero bytes |
 | [sp00nznet #887](https://github.com/sp00nznet/ps3recomp/pull/887) D3D12: refresh sampled current-depth snapshots before drawing | 1 | needs a port: needs `rsx_fp_texture_units` from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
 | [sp00nznet #928](https://github.com/sp00nznet/ps3recomp/pull/928) d3d12: apply the per-draw alpha test in legacy fragment shaders | 1 | targets upstream rsx_fp_decompiler.c for legacy D3D12 b1 alpha test; trunk rewrote rsx_fp_decompiler.c and already applies alpha test in draw engine (#968) |
 | [sp00nznet #929](https://github.com/sp00nznet/ps3recomp/pull/929) D3D12: reuse validated per-draw pipelines for indexed vertex pulling | 1 | builds on upstream rsx_fp_decompiler.c b1 layout (#928) for legacy D3D12 |
@@ -69,4 +61,4 @@ None.
 
 ## Decided
 
-116 merged, 43 already covered, 17 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+135 merged, 46 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
