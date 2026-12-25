@@ -40,7 +40,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "test_http_request_room")
         cmd = [cc, "-std=gnu17", "-w", "-I" + os.path.join(ROOT, "include"),
-               "-o", exe] + SOURCES + (["-lws2_32"] if os.name == "nt" else [])
+               "-o", exe] + SOURCES + (["-lws2_32"] if os.name == "nt" else ["-pthread"])
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print("FAIL: fixture did not build")

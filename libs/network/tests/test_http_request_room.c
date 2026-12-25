@@ -10,9 +10,7 @@
  */
 #include "../cellHttp.h"
 #include "../cellHttp.c"
-#ifndef _WIN32
-#include <arpa/inet.h>
-#endif
+#include "http_listener.h"
 
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
@@ -44,17 +42,13 @@ int main(void)
     if (cellHttpInit(NULL, 0) != CELL_OK ||
         cellHttpCreateClient((CellHttpClientId*)(uintptr_t)CLIENT) != CELL_OK) { puts("FAIL: init"); return 1; }
 
-    http_socket_t lfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t al = sizeof a;
-    if (lfd == HTTP_INVALID_SOCKET || bind(lfd, (struct sockaddr*)&a, sizeof a) != 0 || listen(lfd, 4) != 0 ||
-        getsockname(lfd, (struct sockaddr*)&a, &al) != 0) { puts("SKIP: no loopback listener"); return 0; }
+    static const Page pages[] = {{"/list", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"}, {0}};
+    if (!listener_bind() || !listener_start(pages)) { puts("SKIP: no loopback listener"); return 0; }
 
     vm_write32(URI + 0, 0x100); vm_write32(URI + 4, 0x110); vm_write32(URI + 8, 0);
-    vm_write32(URI + 12, 0);    vm_write32(URI + 16, 0x140); vm_write32(URI + 20, ntohs(a.sin_port));
+    vm_write32(URI + 12, 0);    vm_write32(URI + 16, 0x140); vm_write32(URI + 20, listener_port);
     vm_write32(URI + 24, 0);
-    const CellHttpClientId client = *(CellHttpClientId*)(vm_base + CLIENT);   /* written host-endian */
+    const CellHttpClientId client = vm_read32(CLIENT);
     if (cellHttpCreateTransaction((CellHttpTransId*)(uintptr_t)TRANS, client, (const char*)(uintptr_t)0x180,
                                   (const CellHttpUri*)(uintptr_t)URI) != CELL_OK) { puts("FAIL: transaction"); return 1; }
     const CellHttpTransId t = vm_read32(TRANS);
@@ -76,17 +70,9 @@ int main(void)
     CHECK(added == 12, "%d headers added", added);
     CHECK(cellHttpSendRequest(t, NULL, 0, (u32*)(uintptr_t)SENT) == CELL_OK, "request sent");
 
-    static char req[16384];
-    size_t n = 0;
-    const http_socket_t cfd = accept(lfd, NULL, NULL);
-    cellHttpDestroyTransaction(t);   /* closes the sending side: the read below ends */
-    while (n < sizeof req - 1) {
-        const int r = (int)recv(cfd, req + n, (int)(sizeof req - 1 - n), 0);
-        if (r <= 0) break;
-        n += (size_t)r;
-    }
-    http_closesocket(cfd);
-    http_closesocket(lfd);
+    cellHttpDestroyTransaction(t);
+    const char* req = listener_request(0);
+    const size_t n = strlen(req);
 
     int whole = 0, torn = 0;
     for (const char* p = strstr(req, "X-Pad-"); p; p = strstr(p + 1, "X-Pad-")) {

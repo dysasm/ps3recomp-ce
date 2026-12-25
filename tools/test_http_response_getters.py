@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""cellHttp response getters and cellHttpRecvResponse into guest memory.
+"""A cellHttp response, as Sony's libhttp reads it and hands it to the title.
 
-cellHttpResponseGetStatusCode, cellHttpResponseGetContentLength and
-cellHttpResponseGetAllHeaders did not exist, so a title's calls took the
-unresolved-NID path (status unset, a NULL header array). And
-cellHttpRecvResponse recv()'d a body that outgrew the header read into the
-host address equal to the guest buffer's EA. This builds
-libs/network/tests/test_http_response_getters.c, which talks to a loopback
-listener, and runs it.
+Builds libs/network/tests/test_http_response_getters.c, which makes the calls a
+probe program made with Sony's libhttp.sprx in RPCS3, against a listener that
+answers the same way, and compares the return values, the guest memory, the
+body and the requests that redirects led to.
 
 It needs a host C compiler (under CI=1 a missing one fails instead of
 skipping).
@@ -44,7 +41,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "test_http_response_getters")
         cmd = [cc, "-std=gnu17", "-w", "-I" + os.path.join(ROOT, "include"),
-               "-o", exe] + SOURCES
+               "-o", exe] + SOURCES + (["-lws2_32"] if os.name == "nt" else ["-pthread"])
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print("FAIL: fixture did not build")

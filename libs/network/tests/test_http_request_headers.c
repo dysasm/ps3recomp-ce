@@ -8,9 +8,7 @@
  */
 #include "../cellHttp.h"
 #include "../cellHttp.c"
-#ifndef _WIN32
-#include <arpa/inet.h>
-#endif
+#include "http_listener.h"
 
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
@@ -34,8 +32,7 @@ enum { MEM = 1 << 20, URI = 0x200, CLIENT = 0x300, TRANS = 0x304, RES = 0x310, H
 #define UA "PS3Application libhttp/4.9.3-000 (CellOS)"
 
 static u32 s_str = STR, client, t;
-static http_socket_t lfd;
-static u16 port;
+static int requests;
 
 static u32 gstr(const char* s)
 {
@@ -83,18 +80,19 @@ static void list_is(int line, u32 n, u32 strings_at, const char* want)
 /* What the listener got from the transaction, which this ends. */
 static void wire_is(int line, const char* fmt)
 {
-    static char got[16384], want[16384];
-    size_t n = 0;
-    snprintf(want, sizeof want, fmt, port);
-    const http_socket_t c = accept(lfd, NULL, NULL);
+    static char want[16384];
+    snprintf(want, sizeof want, fmt, listener_port);
     cellHttpDestroyTransaction(t);
-    for (int r; n < sizeof got - 1 && (r = (int)recv(c, got + n, (int)(sizeof got - 1 - n), 0)) > 0;) n += (size_t)r;
-    got[n] = 0;
-    http_closesocket(c);
+    const char* got = listener_request(requests++);
     CHECK(!strcmp(got, want), "(from line %d) on the wire:\n%s\nwant:\n%s", line, got, want);
 }
 #define WIRE(s) wire_is(__LINE__, s)
 #define HOST_UA "Host: 127.0.0.1:%u\r\nUser-Agent: " UA "\r\nConnection: Keep-Alive\r\n"
+
+#define EMPTY "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+static const Page pages[] = {
+    {"/", EMPTY}, {"/list.jsp", EMPTY}, {"/a", EMPTY}, {"/b", EMPTY, NULL, 0, 5}, {"/d", EMPTY, NULL, 0, 5}, {0},
+};
 
 int main(void)
 {
@@ -215,19 +213,13 @@ int main(void)
     open_port("GET", "/", 80); GET(0, "Host", POOL, 300, POOL, POOL + 5, 0x0F); cellHttpDestroyTransaction(t);
 
     /* On the wire */
-    lfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t al = sizeof a;
-    if (lfd == HTTP_INVALID_SOCKET || bind(lfd, (struct sockaddr*)&a, sizeof a) || getsockname(lfd, (struct sockaddr*)&a, &al)) {
-        puts("SKIP: no loopback listener"); return fails != 0;
-    }
-    port = ntohs(a.sin_port);
+    if (!listener_bind()) { puts("SKIP: no loopback listener"); return fails != 0; }
+    const u16 port = listener_port;
     open_port("GET", "/", port);
     SEND(0x8071053D, NULL, 0, 0);             /* bound, not listening: refused */
     RC(0, set("Z", "1"));
     cellHttpDestroyTransaction(t);
-    if (listen(lfd, 4)) { puts("FAIL: listen"); return 1; }
+    if (!listener_start(pages)) { puts("FAIL: listen"); return 1; }
 
     open_port("GET", "/list.jsp", port);
     SEND(0, NULL, 0, 0);
@@ -259,7 +251,6 @@ int main(void)
 
     cellHttpDestroyClient(client);
     cellHttpEnd();
-    http_closesocket(lfd);
     printf("%s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails != 0;
 }

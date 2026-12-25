@@ -31,9 +31,15 @@ extern "C" {
 #define CELL_HTTP_ERROR_ALREADY_SENT            (CELL_ERROR_BASE_HTTP | 0x15)
 #define CELL_HTTP_ERROR_NO_HEADER               (CELL_ERROR_BASE_HTTP | 0x16)
 #define CELL_HTTP_ERROR_NO_CONTENT_LENGTH       (CELL_ERROR_BASE_HTTP | 0x17)
+#define CELL_HTTP_ERROR_TOO_MANY_REDIRECTS      (CELL_ERROR_BASE_HTTP | 0x18)
+#define CELL_HTTP_ERROR_NO_HTTPS                (CELL_ERROR_BASE_HTTP | 0x26) /* redirected to https, not set up */
+#define CELL_HTTP_ERROR_LINE_TOO_LONG           (CELL_ERROR_BASE_HTTP | 0x45) /* a line of the response's headers */
+#define CELL_HTTP_ERROR_USE_PROXY               (CELL_ERROR_BASE_HTTP | 0x54) /* a 305 */
+#define CELL_HTTP_ERROR_BODY_CUT                (CELL_ERROR_BASE_HTTP | 0x5A) /* closed within a chunked body */
 #define CELL_HTTP_ERROR_CONNECTION_REFUSED      (CELL_ERROR_BASE_HTTP | 0x53D)
 #define CELL_HTTP_ERROR_POOL_TOO_SMALL          (CELL_ERROR_BASE_HTTP | 0x1001) /* the strings do not fit */
 #define CELL_HTTP_ERROR_NO_POOL                 (CELL_ERROR_BASE_HTTP | 0x1002) /* neither a pool nor `required` */
+#define CELL_HTTP_ERROR_NO_RESPONSE             (CELL_ERROR_BASE_HTTP | 0x1008) /* closed, or no status line */
 /* Not measured: this runtime's own values, some of which the library uses for
  * something else. */
 #define CELL_HTTP_ERROR_NO_MEMORY               (CELL_ERROR_BASE_HTTP | 0x03)
@@ -110,13 +116,14 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
 s32 cellHttpRecvResponse(CellHttpTransId transId, void* buf, u32 size,
                          u32* received);
 
-s32 cellHttpGetResponseContentLength(CellHttpTransId transId, u64* length);
-/* SDK names (CellHttpHeader** headers; size_t items/poolSize/required are 32-bit guest values) */
+/* The response, after cellHttpSendRequest (CellHttpHeader** headers; size_t items/poolSize/required are 32-bit guest values) */
 s32 cellHttpResponseGetStatusCode(CellHttpTransId transId, s32* code);
 s32 cellHttpResponseGetContentLength(CellHttpTransId transId, u64* length);
 s32 cellHttpResponseGetAllHeaders(CellHttpTransId transId, void* headers, u32* items, void* pool, u32 poolSize,
                                   u32* required);
-s32 cellHttpGetStatusCode(CellHttpTransId transId, s32* code);
+s32 cellHttpResponseGetHeader(CellHttpTransId transId, void* header, const char* name, void* pool, u32 poolSize,
+                              u32* required);
+s32 cellHttpResponseGetStatusLine(CellHttpTransId transId, void* line, void* pool, u32 poolSize, u32* required);
 
 s32 cellHttpSetResolveTimeOut(CellHttpTransId transId, u32 usec);
 s32 cellHttpSetConnectTimeOut(CellHttpTransId transId, u32 usec);
