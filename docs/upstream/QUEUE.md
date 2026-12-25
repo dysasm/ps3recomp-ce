@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (47)
+## To evaluate (46)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -26,7 +26,6 @@ None.
 | [sp00nznet #901](https://github.com/sp00nznet/ps3recomp/pull/901) perf(spurs): add an optional lane count | 4 | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
 | [sp00nznet #970](https://github.com/sp00nznet/ps3recomp/pull/970) ppu: always take the lock-line lock around stwcx/stdcx | 4 | conflicts in ppu_loader.cpp (the trunk has resv_still_held); an unconditional lock-line lock on every conditional store needs a frame-rate A/B |
 | [sp00nznet #971](https://github.com/sp00nznet/ps3recomp/pull/971) spu: reject DMA ranges crossing guard pages | 4 | conflicts in spu_dma.h; needs an A/B and a play session |
-| [tekulvw 441cdd9b](https://github.com/tekulvw/ps3recomp/commit/441cdd9b344f4f70a79f2e3b00afcb16253ac175) fix(spurs): release a legacy taskset's workload slot when it is joined | 4 | SPURS taskset slots; needs a reference and a play session |
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
 | [JonathanDC64 1903d8c0](https://github.com/JonathanDC64/ps3recomp/commit/1903d8c08c368698723c35a5344331eb00903104) sceNpMatching2: a LeaveRoom the lost connection left unanswered is done | 3 | `on_done` answers the leave with the connection's error here too; the fix builds on earlier commits of the fork (`room.conn`, `kicked_from`) and changes what the title is told |
 | [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
@@ -67,4 +66,4 @@ None.
 
 ## Decided
 
-74 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+75 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
