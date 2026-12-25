@@ -5860,7 +5860,10 @@ static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
 static id<MTLTexture> s_eng_zfallback;
 static id<MTLTexture> eng_fallback_depth(id<MTLTexture> rt0)
 {
-    if (s_eng_scale == 1.0f || !rt0) return s_depth;
+    /* Even at native scene scale a render target can outgrow the default depth
+     * buffer (e.g. scaled UI output); a smaller depth target clips the pass. */
+    if (!rt0 || (s_eng_scale == 1.0f && [s_depth width] >= [rt0 width] &&
+                 [s_depth height] >= [rt0 height])) return s_depth;
     const NSUInteger w = [rt0 width], h = [rt0 height];
     if (!s_eng_zfallback || [s_eng_zfallback width] < w || [s_eng_zfallback height] < h) {
         const NSUInteger nw = s_eng_zfallback && [s_eng_zfallback width]  > w ? [s_eng_zfallback width]  : w;
