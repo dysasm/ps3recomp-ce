@@ -126,14 +126,31 @@ static int decode_frame(AtracSlot* s, s32 k)
         at3p_flush(s->dec);
         s->next_frame = k > 0 ? k - 1 : 0;
     }
+    const u32 ba = s->t.block_align;
+    const u32 end = s->t.data_off + s->t.data_bytes;
     while (s->next_frame <= k) {
-        const u32 at = s->t.data_off + (u32)s->next_frame * s->t.block_align;
+        const u32 at = s->t.data_off + (u32)s->next_frame * ba;
+        const u8* frame = s->file + at;
+        u8 stack_pad[4096 + 32];
+        u8* heap_pad = NULL;
+        /* The bit reader expects AV_INPUT_BUFFER_PADDING_SIZE (32) readable
+         * bytes past the frame (third_party/at3_standalone/get_bits.h). Copy
+         * trailing frames into a zero-padded buffer so decoding never reads
+         * past the guest track buffer. */
+        if (at + ba + 32u > end) {
+            u8* dst = ba <= sizeof(stack_pad) - 32u ? stack_pad : (heap_pad = (u8*)malloc((size_t)ba + 32u));
+            if (dst) {
+                memcpy(dst, frame, ba);
+                memset(dst + ba, 0, 32u);
+                frame = dst;
+            }
+        }
         int n = 0;
-        if (at3p_decode(s->dec, s->pcm[0], s->pcm[1], &n, s->file + at,
-                        (int)s->t.block_align) < 0 || n != AT3P_SAMPLES) {
+        if (at3p_decode(s->dec, s->pcm[0], s->pcm[1], &n, frame, (int)ba) < 0 || n != AT3P_SAMPLES) {
             /* A bad frame decodes as silence rather than ending the track. */
             memset(s->pcm, 0, sizeof(s->pcm));
         }
+        free(heap_pad);
         s->next_frame++;
     }
     s->pcm_frame = k;
