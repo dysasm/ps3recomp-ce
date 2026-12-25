@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (50)
+## To evaluate (49)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -38,7 +38,6 @@ None.
 | [sp00nznet #750](https://github.com/sp00nznet/ps3recomp/pull/750) feat(osk): opt-in Windows host for the native OSK | 3 | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
 | [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
-| [JonathanDC64 8c0a6af0](https://github.com/JonathanDC64/ps3recomp/commit/8c0a6af08c324afcec38d1daeb3ac75215e2cdc1) cellAtrac: zero bytes after a track, so the last frame's read-ahead stays inside | 2 | the trunk decodes from guest memory in place, so padding needs a copy of the last frame; the over-read is the fork's measurement, not repeated here |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [soyjxck 92f2c336](https://github.com/soyjxck/ps3recomp/commit/92f2c3364418eb2b4760bb7f5187bda3b30c0601) Vulkan: shaders keep NaN and infinity (SignedZeroInfNanPreserve) where the device does | 2 | nothing in the trunk asks for `SignedZeroInfNanPreserve`; needs a frame to compare |
@@ -70,4 +69,4 @@ None.
 
 ## Decided
 
-115 merged, 43 already covered, 17 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+116 merged, 43 already covered, 17 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
