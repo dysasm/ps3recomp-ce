@@ -94,6 +94,7 @@ extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*
 extern "C" void     vm_write32(uint64_t a, uint32_t v);
 extern "C" void     vm_write64(uint64_t a, uint64_t v);
 #include "../platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
+#include "ps3emu/fs_disc.h"
 #include "ps3emu/log_first.h"
 #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
 
@@ -346,6 +347,10 @@ static void cellFsOpen(ppu_context* ctx)
     uint32_t flags  = (uint32_t)ctx->gpr[4];
     uint32_t fd_ptr = (uint32_t)ctx->gpr[5];
     host_path(hpath, sizeof hpath, gpath);
+    if (ps3_fs_on_disc(gpath)) {
+        const int32_t rc = ps3_fs_disc_open(hpath, (int32_t*)&flags);
+        if (rc != CELL_OK) { ctx->gpr[3] = (uint64_t)(int64_t)rc; return; }
+    }
 
     /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
      * file and that is opened in its place. SDATA stays raw here: only
@@ -1005,6 +1010,20 @@ static int host_mkdir_p(const char* path)
     return r;
 }
 
+/* A call that would change the disc (ps3emu/fs_disc.h). */
+static bool disc_refuses(ppu_context* ctx, const char* gpath)
+{
+    if (!ps3_fs_on_disc(gpath)) return false;
+    ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EROFS;
+    return true;
+}
+static void disc_refuses_or_ok(ppu_context* ctx)
+{
+    char gpath[1024];
+    guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
+    if (!disc_refuses(ctx, gpath)) ctx->gpr[3] = CELL_OK;
+}
+
 /* cellFsMkdir(path, mode): create the guest directory on the host. A no-op stub
  * here silently breaks games that create then poll a dir (e.g. LBP's boot waits
  * for /dev_hdd0/game/<title>/USRDIR to appear). Create parents too. */
@@ -1012,12 +1031,13 @@ static void cellFsMkdir(ppu_context* ctx)
 {
     char gpath[1024], hpath[1100];
     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
+    if (disc_refuses(ctx, gpath)) return;
     host_path(hpath, sizeof hpath, gpath);
     int r = host_mkdir_p(hpath);
     if (ps3_env_once("PS3_FSLOG")) fprintf(stderr, "[fs] mkdir '%s' -> '%s' (%s)\n", gpath, hpath, r == 0 ? "OK" : "FAIL");
     ctx->gpr[3] = CELL_OK;   /* existing dir is benign for boot */
 }
-static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = CELL_OK; }
+static void cellFsRmdir(ppu_context* ctx)  { disc_refuses_or_ok(ctx); }
 static void cellFsUnlink(ppu_context* ctx)
 {
     const uint32_t address = (uint32_t)ctx->gpr[3];
@@ -1028,6 +1048,7 @@ static void cellFsUnlink(ppu_context* ctx)
     char guest[1024], host[1100];
     guest_strcpy(guest, address, sizeof guest);
     host_path(host, sizeof host, guest);
+    if (ps3_fs_on_disc(guest)) { ctx->gpr[3] = (uint64_t)(int64_t)ps3_fs_disc_unlink(host); return; }
 #ifdef _WIN32
     const int result = _unlink(host);
 #else
@@ -1132,8 +1153,8 @@ static void cellFsGetFreeSize(ppu_context* ctx)
     if (fb) vm_write64(fb, (32ULL << 30) / 4096);
     ctx->gpr[3] = CELL_OK;
 }
-static void cellFsChmod(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }   /* host ignores PS3 mode bits */
-static void cellFsUtime(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }   /* timestamps are not modelled */
+static void cellFsChmod(ppu_context* ctx) { disc_refuses_or_ok(ctx); }   /* host ignores PS3 mode bits */
+static void cellFsUtime(ppu_context* ctx) { disc_refuses_or_ok(ctx); }   /* timestamps are not modelled */
 /* SDATA opened from an already-open fd is not implemented: fail visibly rather
  * than return CELL_OK with *sdata_fd never written. */
 static void cellFsSdataOpenByFd(ppu_context* ctx)

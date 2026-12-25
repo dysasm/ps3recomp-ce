@@ -3,6 +3,7 @@
  */
 
 #include "ps3emu/vm_watch.h"
+#include "ps3emu/fs_disc.h"
 #include "sys_fs.h"
 #include "../../libs/filesystem/edat.h"
 #include "../memory/vm.h"
@@ -469,6 +470,11 @@ int64_t sys_fs_open(ppu_context* ctx)
     const char* ps3_path = (const char*)vm_to_host(path_addr);
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
+    if (ps3_fs_on_disc(ps3_path)) {
+        const int32_t rc = ps3_fs_disc_open(host_path, &flags);
+        if (rc != CELL_OK)
+            return rc;
+    }
 
     { extern char* getenv(const char*); if (getenv("FLOW_TITLEOPEN") && ps3_path && strstr(ps3_path, "Titles")) {
         size_t _l = strlen(ps3_path);
@@ -1191,6 +1197,8 @@ int64_t sys_fs_mkdir(ppu_context* ctx)
         return (int64_t)(int32_t)CELL_EINVAL;
 
     const char* ps3_path = (const char*)vm_to_host(path_addr);
+    if (ps3_fs_on_disc(ps3_path))
+        return (int64_t)(int32_t)CELL_EROFS;
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
 
@@ -1233,6 +1241,10 @@ int64_t sys_fs_rename(ppu_context* ctx)
     const char* old_ps3 = (const char*)vm_to_host(old_addr);
     const char* new_ps3 = (const char*)vm_to_host(new_addr);
 
+    const int32_t disc = ps3_fs_disc_rename(old_ps3, new_ps3);
+    if (disc != CELL_OK)
+        return disc;
+
     char old_host[1024], new_host[1024];
     sys_fs_translate_path(old_ps3, old_host, sizeof(old_host));
     sys_fs_translate_path(new_ps3, new_host, sizeof(new_host));
@@ -1258,6 +1270,8 @@ int64_t sys_fs_unlink(ppu_context* ctx)
     const char* ps3_path = (const char*)vm_to_host(path_addr);
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
+    if (ps3_fs_on_disc(ps3_path))
+        return ps3_fs_disc_unlink(host_path);
 
 #ifdef _WIN32
     if (_unlink(host_path) != 0)
@@ -1294,6 +1308,8 @@ int64_t sys_fs_rmdir(ppu_context* ctx)
         return (int64_t)(int32_t)CELL_EINVAL;
 
     const char* ps3_path = (const char*)vm_to_host(path_addr);
+    if (ps3_fs_on_disc(ps3_path))
+        return (int64_t)(int32_t)CELL_EROFS;
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
 

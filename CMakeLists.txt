@@ -738,6 +738,20 @@ if(PS3RECOMP_BUILD_TESTS)
         add_test(NAME ${_t} COMMAND test_${_t})
     endforeach()
     set_tests_properties(sys_memory_wrap atrac_riff game_space_root trophy_unlocks PROPERTIES TIMEOUT 60)
+    # /dev_bdvd is read-only in the PPU cellFs handlers, the cellFs library and
+    # the lv2 syscalls, with the error codes RPCS3 gives.
+    add_executable(test_fs_disc tests/test_fs_disc.cpp tests/test_fs_disc_lib.c runtime/syscalls/sys_fs.c
+        runtime/platform/ps3_dev_flash.c)
+    # ppu_fs.cpp takes ppu_context from the header a port's lifter writes.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fs_disc/ppu_recomp.h" "#include \"runtime/ppu/ppu_context.h\"\n")
+    target_include_directories(test_fs_disc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fs_disc" "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/ppu")
+    if(NOT WIN32)
+        target_sources(test_fs_disc PRIVATE runtime/platform/win32_compat.c)
+        target_link_libraries(test_fs_disc PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME fs_disc COMMAND test_fs_disc)
+    set_tests_properties(fs_disc PROPERTIES TIMEOUT 60)
     # PS3_LOG_FIRST, the saturating counter behind the "first n times" log lines.
     add_executable(test_log_first tests/test_log_first.c)
     target_include_directories(test_log_first PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")

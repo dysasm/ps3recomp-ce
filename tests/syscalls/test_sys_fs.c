@@ -73,11 +73,11 @@ static int64_t sc(int64_t (*f)(ppu_context*), uint64_t a, uint64_t b, uint64_t c
 }
 static void set_path(uint32_t at, const char* guest) { strcpy((char*)vm_base + at, guest); }
 
-/* Open guest path "/dev_bdvd/<name>" (maps to <root>/<name>) with flags. */
+/* Open guest path "/dev_hdd0/<name>" (maps to <root>/<name>) with flags. */
 static int32_t sys_open_named(const char* name, int32_t flags, int32_t* fd_out)
 {
     char g[256];
-    snprintf(g, sizeof g, "/dev_bdvd/%s", name);
+    snprintf(g, sizeof g, "/dev_hdd0/%s", name);
     set_path(A_PATH, g);
     int32_t rc = (int32_t)sc(sys_fs_open, A_PATH, (uint32_t)flags, A_OUT, 0644, 0);
     if (rc == 0 && fd_out) *fd_out = (int32_t)rd32(A_OUT);
@@ -86,7 +86,7 @@ static int32_t sys_open_named(const char* name, int32_t flags, int32_t* fd_out)
 static int32_t sys_path_call(int64_t (*f)(ppu_context*), const char* name)
 {
     char g[256];
-    snprintf(g, sizeof g, "/dev_bdvd/%s", name);
+    snprintf(g, sizeof g, "/dev_hdd0/%s", name);
     set_path(A_PATH, g);
     return (int32_t)sc(f, A_PATH, 0755, 0, 0, 0);
 }
@@ -233,7 +233,7 @@ static void test_readdir(void)
     host_put("walk/a.txt", "x");
     host_put("walk/b.txt", "y");
 
-    char g[64] = "/dev_bdvd/walk";
+    char g[64] = "/dev_hdd0/walk";
     set_path(A_PATH, g);
     CHECK_RC(sc(sys_fs_opendir, A_PATH, A_OUT, 0, 0, 0), CELL_OK);
     const uint32_t dfd = rd32(A_OUT);
@@ -281,7 +281,7 @@ static void test_table_full(void)
     /* Same for directory handles. */
     uint32_t dfds[SYS_FS_DIR_MAX];
     int dopened = 0;
-    set_path(A_PATH, "/dev_bdvd/walk");
+    set_path(A_PATH, "/dev_hdd0/walk");
     for (int i = 0; i < SYS_FS_DIR_MAX; i++) {
         if ((int32_t)sc(sys_fs_opendir, A_PATH, A_OUT, 0, 0, 0) != 0) break;
         dfds[dopened++] = rd32(A_OUT);
@@ -302,7 +302,7 @@ static void concurrent_body(int t)
 {
     const uint32_t path_at = 0x8000u + (uint32_t)t * 0x400u;
     const uint32_t out_at  = path_at + 0x200u;
-    set_path(path_at, "/dev_bdvd/conc.bin");
+    set_path(path_at, "/dev_hdd0/conc.bin");
     int ok = 1;
     for (int i = 0; i < PER_THREAD; i++) {
         ppu_context ctx;
@@ -354,7 +354,7 @@ int main(void)
     vm_base = (uint8_t*)calloc(1, VM_SIZE);
     if (!vm_base) return 2;
 
-    /* A fresh directory under the temp area; the guest's "/dev_bdvd/" maps to it. */
+    /* A fresh directory under the temp area; the guest's "/dev_hdd0/" maps to it. */
     const char* tmp = getenv("TMPDIR");
     if (!tmp) tmp = getenv("TEMP");
     if (!tmp) tmp = getenv("TMP");

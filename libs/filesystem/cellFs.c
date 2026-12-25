@@ -9,6 +9,7 @@
 #include <errno.h>
 #include "cellFs.h"
 #include "../../runtime/platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
+#include "ps3emu/fs_disc.h"
 #include "ps3emu/vm_watch.h"
 #include "ps3emu/endian.h"
 #include <stdio.h>
@@ -457,6 +458,12 @@ s32 cellFsOpen(const char* path, s32 flags, CellFsFd* fd, const void* arg, u64 s
         return (s32)CELL_ENOENT;
     }
 
+    if (ps3_fs_on_disc(gpath(path))) {
+        const s32 rc = ps3_fs_disc_open(host_path, &flags);
+        if (rc != CELL_OK)
+            return rc;
+    }
+
     /* If creating, ensure parent directories exist */
     if (flags & CELL_FS_O_CREAT) {
         ensure_parent_dirs(host_path);
@@ -695,6 +702,9 @@ s32 cellFsTruncate(const char* path, u64 size)
     if (!path)
         return CELL_EFAULT;
 
+    if (ps3_fs_on_disc(gpath(path)))
+        return (s32)CELL_EROFS;
+
     char host_path[CELL_FS_MAX_FS_PATH_LENGTH];
     if (translate_path(gpath(path), host_path, sizeof(host_path)) != 0)
         return (s32)CELL_ENOENT;
@@ -791,6 +801,9 @@ s32 cellFsChmod(const char* path, s32 mode)
 
     if (!path)
         return CELL_EFAULT;
+
+    if (ps3_fs_on_disc(gpath(path)))
+        return (s32)CELL_EROFS;
 
     /* On host we mostly ignore PS3 permission bits; just succeed */
     return CELL_OK;
@@ -940,6 +953,9 @@ s32 cellFsMkdir(const char* path, s32 mode)
     if (!path)
         return CELL_EFAULT;
 
+    if (ps3_fs_on_disc(gpath(path)))
+        return (s32)CELL_EROFS;
+
     char host_path[CELL_FS_MAX_FS_PATH_LENGTH];
     if (translate_path(gpath(path), host_path, sizeof(host_path)) != 0)
         return (s32)CELL_ENOENT;
@@ -966,6 +982,10 @@ s32 cellFsRename(const char* from, const char* to)
 
     if (!from || !to)
         return CELL_EFAULT;
+
+    const s32 disc = ps3_fs_disc_rename(gpath(from), gpath(to));
+    if (disc != CELL_OK)
+        return disc;
 
     char host_from[CELL_FS_MAX_FS_PATH_LENGTH];
     char host_to[CELL_FS_MAX_FS_PATH_LENGTH];
@@ -995,7 +1015,10 @@ s32 cellFsUnlink(const char* path)
         return CELL_EFAULT;
 
     char host_path[CELL_FS_MAX_FS_PATH_LENGTH];
-    if (translate_path(gpath(path), host_path, sizeof(host_path)) != 0)
+    const int mapped = translate_path(gpath(path), host_path, sizeof(host_path)) == 0;
+    if (ps3_fs_on_disc(gpath(path)))
+        return ps3_fs_disc_unlink(mapped ? host_path : "");
+    if (!mapped)
         return (s32)CELL_ENOENT;
 
     if (remove(host_path) != 0) {
