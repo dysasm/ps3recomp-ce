@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (46)
+## To evaluate (51)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -54,8 +54,13 @@ None.
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
 | [sp00nznet #773](https://github.com/sp00nznet/ps3recomp/pull/773) rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | 1 | merges cleanly; needs a game check: it changes when a display-sized texture is replaced by the rendered frame, by sampling guest memory for non-zero bytes |
 | [sp00nznet #887](https://github.com/sp00nznet/ps3recomp/pull/887) D3D12: refresh sampled current-depth snapshots before drawing | 1 | needs a port: needs `rsx_fp_texture_units` from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
+| [sp00nznet #928](https://github.com/sp00nznet/ps3recomp/pull/928) d3d12: apply the per-draw alpha test in legacy fragment shaders | 1 | targets upstream rsx_fp_decompiler.c for legacy D3D12 b1 alpha test; trunk rewrote rsx_fp_decompiler.c and already applies alpha test in draw engine (#968) |
+| [sp00nznet #929](https://github.com/sp00nznet/ps3recomp/pull/929) D3D12: reuse validated per-draw pipelines for indexed vertex pulling | 1 | builds on upstream rsx_fp_decompiler.c b1 layout (#928) for legacy D3D12 |
 | [sp00nznet #937](https://github.com/sp00nznet/ps3recomp/pull/937) cellPad/Vulkan: serialise SDL pad calls with the window's event pump | 1 | conflicts with the trunk's own SDL pad thread and its s_sdl_lock; whether the event pump still races needs SDL on a Linux handheld |
 | [sp00nznet #941](https://github.com/sp00nznet/ps3recomp/pull/941) video/metal: pump AppKit events on main thread instead of dispatch_sync | 1 | merges clean; worker threads stop pumping, so a port with an older main.cpp would get no window events; needs a macOS 27 run |
+| [sp00nznet #955](https://github.com/sp00nznet/ps3recomp/pull/955) D3D12: handle restart indices in pulled strips and fans and check flat guest spans | 1 | stacked on #929 and upstream rsx_fp_decompiler.c |
+| [sp00nznet #957](https://github.com/sp00nznet/ps3recomp/pull/957) D3D12: preserve fragment variants and reuse byte-verified short program digests | 1 | stacked on #887 (needs upstream rsx_fp_texture_units) and #928/#929 |
+| [sp00nznet #961](https://github.com/sp00nznet/ps3recomp/pull/961) D3D12: validate sampler hints and track unnormalized units during binding | 1 | stacked on #957 and #887 (needs upstream rsx_fp_texture_units) |
 
 ## Watching (4)
 
@@ -66,4 +71,4 @@ None.
 
 ## Decided
 
-75 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+97 merged, 38 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
