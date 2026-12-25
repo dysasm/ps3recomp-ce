@@ -976,6 +976,16 @@ if(PS3RECOMP_BUILD_TESTS)
     add_test(NAME vmx_fmaf COMMAND test_vmx_fmaf)
     set_tests_properties(vmx_fmaf PROPERTIES TIMEOUT 120)
 
+    # SSE2 VMX saturating multiply-accumulate, saturating add/sub, and packed
+    # integer compares against an independent wide-integer oracle (SIMD & scalar).
+    add_executable(test_vmx_msum_sat tests/test_vmx_msum_sat.c)
+    target_compile_options(test_vmx_msum_sat PRIVATE -UNDEBUG)
+    add_test(NAME vmx_msum_sat COMMAND test_vmx_msum_sat)
+    add_executable(test_vmx_msum_sat_scalar tests/test_vmx_msum_sat.c)
+    target_compile_definitions(test_vmx_msum_sat_scalar PRIVATE PPU_VMX_FORCE_SCALAR=1)
+    target_compile_options(test_vmx_msum_sat_scalar PRIVATE -UNDEBUG)
+    add_test(NAME vmx_msum_sat_scalar COMMAND test_vmx_msum_sat_scalar)
+
     # Current colors are explicit shader inputs even when they equal the
     # hardware default; exercise both compact fetch entry points without a GPU.
     add_executable(test_vertex_current_color

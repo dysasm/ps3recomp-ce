@@ -19,6 +19,16 @@
 #include <string.h>
 #include <math.h>
 
+/* SSE2 is baseline on x86-64. Keep the portable implementation available
+ * for other targets and for differential testing on the same host. */
+#if !defined(PPU_VMX_SCALAR) && !defined(PPU_VMX_FORCE_SCALAR) && !defined(_M_ARM64EC) && \
+    (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+# include <emmintrin.h>
+# define VMX_USE_SSE2 1
+#else
+# define VMX_USE_SSE2 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -78,6 +88,33 @@ VMX_INL uint32_t vmx_u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 #define VMX_ARGS_PREP const uint8_t* a = (const uint8_t*)a_; (void)a; \
     const uint8_t* b = (const uint8_t*)b_; (void)b; uint8_t r[16]
 #define VMX_OUT memcpy(d_, r, 16)
+
+#if VMX_USE_SSE2
+/* memcpy accepts unaligned and aliased byte storage without imposing a
+ * native-vector effective type. Load both inputs before storing the result. */
+VMX_INL __m128i vmx_x86_load(const void* p) {
+    __m128i x; memcpy(&x, p, 16); return x;
+}
+VMX_INL void vmx_x86_store(void* p, __m128i x) { memcpy(p, &x, 16); }
+VMX_INL __m128i vmx_x86_swap16(__m128i x) {
+    return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
+}
+VMX_INL __m128i vmx_x86_swap32(__m128i x) {
+    x = vmx_x86_swap16(x);
+    return _mm_or_si128(_mm_slli_epi32(x, 16), _mm_srli_epi32(x, 16));
+}
+VMX_INL __m128i vmx_x86_bytes(__m128i x) { return x; }
+
+/* A saturating result differs from the modular result exactly when at least
+ * one lane saturated. The guest VSCR SAT bit is sticky. */
+#define VMX_X86_SAT(name, convert, satop, modop) \
+VMX_INL void name(VMX_D, VMX_A, VMX_B, uint32_t* vscr) { \
+    const __m128i x = convert(vmx_x86_load(a_)), y = convert(vmx_x86_load(b_)); \
+    const __m128i r = satop(x, y); \
+    if (_mm_movemask_epi8(_mm_cmpeq_epi8(r, modop(x, y))) != 0xffff) *vscr |= VMX_SAT; \
+    vmx_x86_store(d_, convert(r)); \
+}
+#endif
 
 /* ---- saturation ---- */
 VMX_INL int32_t vmx_sat_s(int64_t x, int64_t lo, int64_t hi, uint32_t* vscr) {
@@ -148,17 +185,49 @@ VMX_BIN(vmx_vsubcuw, 4, vmx_w, vmx_sw, (uint32_t)(x >= y))
 #define VMX_SATOP(name, cnt, get, set, expr) \
 VMX_INL void name(VMX_D, VMX_A, VMX_B, uint32_t* vscr) { VMX_ARGS_PREP; \
     for (int i = 0; i < cnt; i++) { uint64_t x = get(a, i), y = get(b, i); set(r, i, expr); } VMX_OUT; }
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vaddubs, vmx_x86_bytes, _mm_adds_epu8, _mm_add_epi8)
+#else
 VMX_SATOP(vmx_vaddubs, 16, vmx_b, vmx_sb, (uint8_t)vmx_sat_u((int64_t)x + (int64_t)y, 0xFF, vscr))
+#endif
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vadduhs, vmx_x86_swap16, _mm_adds_epu16, _mm_add_epi16)
+#else
 VMX_SATOP(vmx_vadduhs, 8, vmx_h, vmx_sh, (uint16_t)vmx_sat_u((int64_t)x + (int64_t)y, 0xFFFF, vscr))
+#endif
 VMX_SATOP(vmx_vadduws, 4, vmx_w, vmx_sw, (uint32_t)vmx_sat_u((int64_t)x + (int64_t)y, 0xFFFFFFFFll, vscr))
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vaddsbs, vmx_x86_bytes, _mm_adds_epi8, _mm_add_epi8)
+#else
 VMX_SATOP(vmx_vaddsbs, 16, vmx_b, vmx_sb, (uint8_t)vmx_sat_s((int64_t)(int8_t)x + (int8_t)y, -128, 127, vscr))
+#endif
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vaddshs, vmx_x86_swap16, _mm_adds_epi16, _mm_add_epi16)
+#else
 VMX_SATOP(vmx_vaddshs, 8, vmx_h, vmx_sh, (uint16_t)vmx_sat_s((int64_t)(int16_t)x + (int16_t)y, -32768, 32767, vscr))
+#endif
 VMX_SATOP(vmx_vaddsws, 4, vmx_w, vmx_sw, (uint32_t)vmx_sat_s((int64_t)(int32_t)x + (int32_t)y, INT32_MIN, INT32_MAX, vscr))
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vsububs, vmx_x86_bytes, _mm_subs_epu8, _mm_sub_epi8)
+#else
 VMX_SATOP(vmx_vsububs, 16, vmx_b, vmx_sb, (uint8_t)vmx_sat_u((int64_t)x - (int64_t)y, 0xFF, vscr))
+#endif
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vsubuhs, vmx_x86_swap16, _mm_subs_epu16, _mm_sub_epi16)
+#else
 VMX_SATOP(vmx_vsubuhs, 8, vmx_h, vmx_sh, (uint16_t)vmx_sat_u((int64_t)x - (int64_t)y, 0xFFFF, vscr))
+#endif
 VMX_SATOP(vmx_vsubuws, 4, vmx_w, vmx_sw, (uint32_t)vmx_sat_u((int64_t)x - (int64_t)y, 0xFFFFFFFFll, vscr))
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vsubsbs, vmx_x86_bytes, _mm_subs_epi8, _mm_sub_epi8)
+#else
 VMX_SATOP(vmx_vsubsbs, 16, vmx_b, vmx_sb, (uint8_t)vmx_sat_s((int64_t)(int8_t)x - (int8_t)y, -128, 127, vscr))
+#endif
+#if VMX_USE_SSE2
+VMX_X86_SAT(vmx_vsubshs, vmx_x86_swap16, _mm_subs_epi16, _mm_sub_epi16)
+#else
 VMX_SATOP(vmx_vsubshs, 8, vmx_h, vmx_sh, (uint16_t)vmx_sat_s((int64_t)(int16_t)x - (int16_t)y, -32768, 32767, vscr))
+#endif
 VMX_SATOP(vmx_vsubsws, 4, vmx_w, vmx_sw, (uint32_t)vmx_sat_s((int64_t)(int32_t)x - (int32_t)y, INT32_MIN, INT32_MAX, vscr))
 
 /* even / odd multiplies: element i of the result is the product of source
@@ -176,6 +245,34 @@ VMX_MUL(vmx_vmulesh, 4, vmx_h, vmx_sw, int16_t, 0)
 VMX_MUL(vmx_vmulosh, 4, vmx_h, vmx_sw, int16_t, 1)
 
 /* ---- multiply-add / multiply-sum (VA-form) ---- */
+#if VMX_USE_SSE2
+/* Widen before shifting and adding: -32768 * -32768 >> 15 is +32768,
+ * which must not be prematurely saturated before the signed addend. */
+VMX_INL void vmx_x86_hadd_sat(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr, int round) {
+    const __m128i a = vmx_x86_swap16(vmx_x86_load(a_));
+    const __m128i b = vmx_x86_swap16(vmx_x86_load(b_));
+    const __m128i c = vmx_x86_swap16(vmx_x86_load(c_));
+    const __m128i lo = _mm_mullo_epi16(a, b), hi = _mm_mulhi_epi16(a, b);
+    const __m128i bias = _mm_set1_epi32(round ? 0x4000 : 0);
+    const __m128i sign = _mm_srai_epi16(c, 15);
+    const __m128i x = _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_unpacklo_epi16(lo, hi), bias), 15),
+                                    _mm_unpacklo_epi16(c, sign));
+    const __m128i y = _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_unpackhi_epi16(lo, hi), bias), 15),
+                                    _mm_unpackhi_epi16(c, sign));
+    const __m128i r = _mm_packs_epi32(x, y);
+    const __m128i rs = _mm_srai_epi16(r, 15);
+    const __m128i same = _mm_and_si128(_mm_cmpeq_epi32(x, _mm_unpacklo_epi16(r, rs)),
+                                       _mm_cmpeq_epi32(y, _mm_unpackhi_epi16(r, rs)));
+    if (_mm_movemask_epi8(same) != 0xffff) *vscr |= VMX_SAT;
+    vmx_x86_store(d_, vmx_x86_swap16(r));
+}
+VMX_INL void vmx_vmhaddshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) {
+    vmx_x86_hadd_sat(d_, a_, b_, c_, vscr, 0);
+}
+VMX_INL void vmx_vmhraddshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) {
+    vmx_x86_hadd_sat(d_, a_, b_, c_, vscr, 1);
+}
+#else
 VMX_INL void vmx_vmhaddshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 8; i++) {
         int64_t p = ((int64_t)(int16_t)vmx_h(a, i) * (int16_t)vmx_h(b, i)) >> 15;
@@ -186,6 +283,7 @@ VMX_INL void vmx_vmhraddshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) { VMX_AR
         int64_t p = ((int64_t)(int16_t)vmx_h(a, i) * (int16_t)vmx_h(b, i) + 0x4000) >> 15;
         vmx_sh(r, i, (uint16_t)vmx_sat_s(p + (int16_t)vmx_h(c, i), -32768, 32767, vscr));
     } VMX_OUT; }
+#endif
 VMX_INL void vmx_vmladduhm(VMX_D, VMX_A, VMX_B, VMX_C) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 8; i++) vmx_sh(r, i, (uint16_t)(vmx_h(a, i) * vmx_h(b, i) + vmx_h(c, i))); VMX_OUT; }
 VMX_INL void vmx_vmsumubm(VMX_D, VMX_A, VMX_B, VMX_C) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
@@ -200,21 +298,71 @@ VMX_INL void vmx_vmsumuhm(VMX_D, VMX_A, VMX_B, VMX_C) { VMX_ARGS_PREP; const uin
     for (int i = 0; i < 4; i++) vmx_sw(r, i, vmx_w(c, i) + (uint32_t)vmx_h(a, 2 * i) * vmx_h(b, 2 * i)
                                                         + (uint32_t)vmx_h(a, 2 * i + 1) * vmx_h(b, 2 * i + 1));
     VMX_OUT; }
+#if VMX_USE_SSE2
+VMX_INL __m128i vmx_x86_cmpgt_u32(__m128i a, __m128i b) {
+    const __m128i sign = _mm_set1_epi32((int32_t)0x80000000u);
+    return _mm_cmpgt_epi32(_mm_xor_si128(a, sign), _mm_xor_si128(b, sign));
+}
+VMX_INL void vmx_vmsumuhs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) {
+    const __m128i a = vmx_x86_swap16(vmx_x86_load(a_));
+    const __m128i b = vmx_x86_swap16(vmx_x86_load(b_));
+    const __m128i c = vmx_x86_swap32(vmx_x86_load(c_));
+    const __m128i low = _mm_mullo_epi16(a, b), high = _mm_mulhi_epu16(a, b);
+    const __m128i lo = _mm_unpacklo_epi16(low, high), hi = _mm_unpackhi_epi16(low, high);
+    const __m128i even = _mm_unpacklo_epi64(_mm_shuffle_epi32(lo, _MM_SHUFFLE(2, 0, 2, 0)),
+                                            _mm_shuffle_epi32(hi, _MM_SHUFFLE(2, 0, 2, 0)));
+    const __m128i odd = _mm_unpacklo_epi64(_mm_shuffle_epi32(lo, _MM_SHUFFLE(3, 1, 3, 1)),
+                                           _mm_shuffle_epi32(hi, _MM_SHUFFLE(3, 1, 3, 1)));
+    const __m128i pair = _mm_add_epi32(even, odd);
+    const __m128i total = _mm_add_epi32(pair, c);
+    /* Either carry proves saturation of the exact unsigned 34-bit sum. */
+    const __m128i sat = _mm_or_si128(vmx_x86_cmpgt_u32(even, pair), vmx_x86_cmpgt_u32(pair, total));
+    if (_mm_movemask_epi8(sat)) *vscr |= VMX_SAT;
+    vmx_x86_store(d_, vmx_x86_swap32(_mm_or_si128(total, sat)));
+}
+#else
 VMX_INL void vmx_vmsumuhs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 4; i++) {
         int64_t s = (int64_t)vmx_w(c, i) + (int64_t)vmx_h(a, 2 * i) * vmx_h(b, 2 * i)
                   + (int64_t)vmx_h(a, 2 * i + 1) * vmx_h(b, 2 * i + 1);
         vmx_sw(r, i, vmx_sat_u(s, 0xFFFFFFFFll, vscr)); } VMX_OUT; }
+#endif
 VMX_INL void vmx_vmsumshm(VMX_D, VMX_A, VMX_B, VMX_C) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 4; i++) vmx_sw(r, i, (uint32_t)((int32_t)vmx_w(c, i)
         + (int32_t)(int16_t)vmx_h(a, 2 * i) * (int16_t)vmx_h(b, 2 * i)
         + (int32_t)(int16_t)vmx_h(a, 2 * i + 1) * (int16_t)vmx_h(b, 2 * i + 1)));
     VMX_OUT; }
+#if VMX_USE_SSE2
+VMX_INL void vmx_vmsumshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) {
+    const __m128i a = vmx_x86_swap16(vmx_x86_load(a_));
+    const __m128i b = vmx_x86_swap16(vmx_x86_load(b_));
+    const __m128i c = vmx_x86_swap32(vmx_x86_load(c_));
+    const __m128i pair = _mm_madd_epi16(a, b);
+    const __m128i total = _mm_add_epi32(pair, c);
+    /* PMADDWD's sole overflow is +2^31 encoded as INT_MIN. No exact
+     * signed halfword pair can sum to -2^31. For that special case a
+     * negative addend produces an exact nonnegative result; otherwise
+     * the exact sum exceeds INT_MAX. */
+    const __m128i special = _mm_cmpeq_epi32(pair, _mm_set1_epi32(INT32_MIN));
+    const __m128i cneg = _mm_srai_epi32(c, 31);
+    const __m128i special_sat = _mm_andnot_si128(cneg, special);
+    const __m128i overflow = _mm_srai_epi32(_mm_and_si128(_mm_xor_si128(pair, total),
+                                                          _mm_xor_si128(c, total)), 31);
+    const __m128i normal_sat = _mm_andnot_si128(special, overflow);
+    const __m128i sat = _mm_or_si128(special_sat, normal_sat);
+    const __m128i limit = _mm_xor_si128(_mm_set1_epi32(INT32_MAX),
+                                        _mm_andnot_si128(special, _mm_srai_epi32(pair, 31)));
+    if (_mm_movemask_epi8(sat)) *vscr |= VMX_SAT;
+    const __m128i r = _mm_or_si128(_mm_and_si128(sat, limit), _mm_andnot_si128(sat, total));
+    vmx_x86_store(d_, vmx_x86_swap32(r));
+}
+#else
 VMX_INL void vmx_vmsumshs(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t* vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 4; i++) {
         int64_t s = (int64_t)(int32_t)vmx_w(c, i) + (int64_t)(int16_t)vmx_h(a, 2 * i) * (int16_t)vmx_h(b, 2 * i)
                   + (int64_t)(int16_t)vmx_h(a, 2 * i + 1) * (int16_t)vmx_h(b, 2 * i + 1);
         vmx_sw(r, i, (uint32_t)vmx_sat_s(s, INT32_MIN, INT32_MAX, vscr)); } VMX_OUT; }
+#endif
 
 /* ---- sums across ---- */
 VMX_INL void vmx_vsum4ubs(VMX_D, VMX_A, VMX_B, uint32_t* vscr) { VMX_ARGS_PREP;
@@ -389,6 +537,32 @@ VMX_INL uint32_t name(VMX_D, VMX_A, VMX_B) { VMX_ARGS_PREP; int all = 1, none = 
 VMX_INL void vmx_sb64(uint8_t* v, int i, uint64_t x) { v[i] = (uint8_t)x; }
 VMX_INL void vmx_sh64(uint8_t* v, int i, uint64_t x) { vmx_sh(v, i, (uint16_t)x); }
 VMX_INL void vmx_sw64(uint8_t* v, int i, uint64_t x) { vmx_sw(v, i, (uint32_t)x); }
+#if VMX_USE_SSE2
+/* Equality is endian-independent; greater-than first converts the guest
+ * lanes to native byte order. Unsigned comparison biases the sign bit.
+ * A true lane has every byte set, so mask results already have guest
+ * byte order. CR6[LT/EQ] records all/none, as in the scalar helpers. */
+#define VMX_X86_CMP(name, convert, op, bias) \
+VMX_INL uint32_t name(VMX_D, VMX_A, VMX_B) { \
+    const __m128i x = _mm_xor_si128(convert(vmx_x86_load(a_)), bias); \
+    const __m128i y = _mm_xor_si128(convert(vmx_x86_load(b_)), bias); \
+    const __m128i r = op(x, y); \
+    const int mask = _mm_movemask_epi8(r); \
+    vmx_x86_store(d_, r); \
+    return (uint32_t)((mask == 0xffff ? 8 : 0) | (mask == 0 ? 2 : 0)); \
+}
+VMX_X86_CMP(vmx_vcmpequb, vmx_x86_bytes, _mm_cmpeq_epi8, _mm_setzero_si128())
+VMX_X86_CMP(vmx_vcmpequh, vmx_x86_bytes, _mm_cmpeq_epi16, _mm_setzero_si128())
+VMX_X86_CMP(vmx_vcmpequw, vmx_x86_bytes, _mm_cmpeq_epi32, _mm_setzero_si128())
+VMX_X86_CMP(vmx_vcmpgtub, vmx_x86_bytes, _mm_cmpgt_epi8, _mm_set1_epi8(-128))
+VMX_X86_CMP(vmx_vcmpgtuh, vmx_x86_swap16, _mm_cmpgt_epi16, _mm_set1_epi16(-32768))
+VMX_X86_CMP(vmx_vcmpgtuw, vmx_x86_swap32, _mm_cmpgt_epi32, _mm_set1_epi32(INT32_MIN))
+VMX_X86_CMP(vmx_vcmpgtsb, vmx_x86_bytes, _mm_cmpgt_epi8, _mm_setzero_si128())
+VMX_X86_CMP(vmx_vcmpgtsh, vmx_x86_swap16, _mm_cmpgt_epi16, _mm_setzero_si128())
+VMX_X86_CMP(vmx_vcmpgtsw, vmx_x86_swap32, _mm_cmpgt_epi32, _mm_setzero_si128())
+#undef VMX_X86_CMP
+#undef VMX_X86_SAT
+#else
 VMX_CMP(vmx_vcmpequb, 16, vmx_b, vmx_sb64, x == y)
 VMX_CMP(vmx_vcmpequh, 8, vmx_h, vmx_sh64, x == y)
 VMX_CMP(vmx_vcmpequw, 4, vmx_w, vmx_sw64, x == y)
@@ -398,6 +572,7 @@ VMX_CMP(vmx_vcmpgtuw, 4, vmx_w, vmx_sw64, x > y)
 VMX_CMP(vmx_vcmpgtsb, 16, vmx_b, vmx_sb64, (int8_t)x > (int8_t)y)
 VMX_CMP(vmx_vcmpgtsh, 8, vmx_h, vmx_sh64, (int16_t)x > (int16_t)y)
 VMX_CMP(vmx_vcmpgtsw, 4, vmx_w, vmx_sw64, (int32_t)x > (int32_t)y)
+#endif
 VMX_CMP(VMX_REF(vmx_vcmpeqfp), 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) == vmx_f((uint32_t)y))
 VMX_CMP(VMX_REF(vmx_vcmpgefp), 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) >= vmx_f((uint32_t)y))
 VMX_CMP(VMX_REF(vmx_vcmpgtfp), 4, vmx_w, vmx_sw64, vmx_f((uint32_t)x) > vmx_f((uint32_t)y))
