@@ -45,6 +45,7 @@
 #include <stddef.h>
 #include "ps3emu/log_first.h"
 #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
+#include "ps3emu/ps3_trace.h"   /* PS3RECOMP_TRACE: one span per job */
 
 /* Environment switches are read where they are used, some of them per call:
  * answer from the pointer-keyed cache (ps3emu/env_cache.h). */
@@ -268,6 +269,8 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
               fprintf(stderr, "[job-shape] max io=%u out=%u scratch=%u dma=%u; %llu jobs of untracked shapes\n",
                       max_io, max_out, max_scr, max_dma, overflow);
           } } }
+    /* The whole job: DMA in, the run, DMA out. Its run and waits nest inside. */
+    PS3_TRACE_SCOPE(PS3_TR_SPU_JOB, job_ea, (uint32_t)image_id);
 
     spu_context* ctx = s_jctx;
     if (!ctx) {
