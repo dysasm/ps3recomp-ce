@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (52)
+## To evaluate (49)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -28,7 +28,6 @@ None.
 | [sp00nznet #971](https://github.com/sp00nznet/ps3recomp/pull/971) spu: reject DMA ranges crossing guard pages | 4 | conflicts in spu_dma.h; needs an A/B and a play session |
 | [tekulvw 441cdd9b](https://github.com/tekulvw/ps3recomp/commit/441cdd9b344f4f70a79f2e3b00afcb16253ac175) fix(spurs): release a legacy taskset's workload slot when it is joined | 4 | SPURS taskset slots; needs a reference and a play session |
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
-| [Ariq139 4c25cd25](https://github.com/Ariq139/ps3recomp/commit/4c25cd25814644392572c33e9316ae77920a23f2) LV2: sys_cond_signal_to wakes only the named thread (that part of a wider commit) | 3 | left out of the fixes 1-7 batch (user decision, 2026-12-07): the error codes for a target that is not waiting need an RPCS3 probe ELF, and the PhyreEngine title checked never makes syscall 110 |
 | [JonathanDC64 1903d8c0](https://github.com/JonathanDC64/ps3recomp/commit/1903d8c08c368698723c35a5344331eb00903104) sceNpMatching2: a LeaveRoom the lost connection left unanswered is done | 3 | `on_done` answers the leave with the connection's error here too; the fix builds on earlier commits of the fork (`room.conn`, `kicked_from`) and changes what the title is told |
 | [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
@@ -39,8 +38,6 @@ None.
 | [sp00nznet #750](https://github.com/sp00nznet/ps3recomp/pull/750) feat(osk): opt-in Windows host for the native OSK | 3 | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
 | [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
 | [sp00nznet #903](https://github.com/sp00nznet/ps3recomp/pull/903) cellHttp: request header setters, cookie init, and a request buffer that cannot overflow | 3 | the request-buffer overflow is in the trunk (eece5e81f714); left: SetHeader, GetAllHeaders and InitCookie, whose layout and error codes the pull request marks as assumptions |
-| [sp00nznet #964](https://github.com/sp00nznet/ps3recomp/pull/964) cellAudio: implement cellAudioSetPortLevel and PORTATTR_INITLEVEL; 0 mutes | 3 | two conflicts; return values and level behaviour need an RPCS3 measurement |
-| [tekulvw 13d8e43a](https://github.com/tekulvw/ps3recomp/commit/13d8e43ad1bc5cdca33d0270b007709da278c11a) fix(fs): enforce read-only disc mount before host mutations | 3 | error code needs an RPCS3 measurement |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [JonathanDC64 8c0a6af0](https://github.com/JonathanDC64/ps3recomp/commit/8c0a6af08c324afcec38d1daeb3ac75215e2cdc1) cellAtrac: zero bytes after a track, so the last frame's read-ahead stays inside | 2 | the trunk decodes from guest memory in place, so padding needs a copy of the last frame; the over-read is the fork's measurement, not repeated here |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
@@ -72,4 +69,4 @@ None.
 
 ## Decided
 
-69 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+72 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
