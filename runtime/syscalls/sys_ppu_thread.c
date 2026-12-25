@@ -6,6 +6,7 @@
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
+#include "ppu_host_unwind.h"
 
 /* sys_ppu_thread_exit never returns on hardware. Returning CELL_OK to the
  * guest lets it run on past the call: Twisted Metal has a thread that exits
@@ -870,7 +871,13 @@ int64_t sys_ppu_thread_exit(ppu_context* ctx)
 
     /* Hardware never returns from this. Unwind to the thread proc so the guest
      * cannot keep running past its own exit. */
-    if (unwind) { s_exit_armed = 0; longjmp(s_exit_jmp, 1); }
+    if (unwind) {
+        s_exit_armed = 0;
+        /* C longjmp skips generated C++ frame guards. Interrupt handlers
+         * may reenter this host thread, so discard their stale registry. */
+        ps3_ppu_notify_host_unwind();
+        longjmp(s_exit_jmp, 1);
+    }
     return CELL_OK;
 }
 

@@ -2,6 +2,7 @@
  * ends (the table has PPU_THREAD_MAX = 64 slots, slot 0 is main). Includes the real implementation and runs real host
  * threads through it; the guest entry is a trampoline that returns at once. A title that spawns a short-lived,
  * never-joined thread per piece of work (flags 0) used to fill the table after 63 of them and then got EAGAIN. */
+#include "../runtime/syscalls/ppu_host_unwind.c"
 #include "../runtime/syscalls/sys_ppu_thread.c"
 #include <assert.h>
 #include <sys/mman.h>

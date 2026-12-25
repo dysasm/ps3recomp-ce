@@ -36,8 +36,9 @@ def main():
         tmp=Path(tmp); (tmp/'ppu_recomp.h').write_text(stub_header())
         flags=['-O1','-ffunction-sections','-fdata-sections','-pthread']
         subprocess.run([os.environ.get('CC','cc'),*flags,'-D_GNU_SOURCE','-I'+str(ROOT/'include'),'-c',str(ROOT/'runtime/syscalls/sys_ppu_thread.c'),'-o',str(tmp/'threads.o')],check=True)
+        subprocess.run([os.environ.get('CC','cc'),*flags,'-D_GNU_SOURCE','-I'+str(ROOT/'include'),'-c',str(ROOT/'runtime/syscalls/ppu_host_unwind.c'),'-o',str(tmp/'unwind.o')],check=True)
         linker=['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections','-ldl']
-        subprocess.run([os.environ.get('CXX','c++'),*flags,'-std=c++17','-I'+str(tmp),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'runtime/platform'),str(ROOT/'runtime/ppu/ppu_loader.cpp'),str(ROOT/'runtime/ppu/tests/test_ppu_primary_priority.cpp'),str(tmp/'threads.o'),*linker,'-o',str(tmp/'test')],check=True)
+        subprocess.run([os.environ.get('CXX','c++'),*flags,'-std=c++17','-I'+str(tmp),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'runtime/platform'),str(ROOT/'runtime/ppu/ppu_loader.cpp'),str(ROOT/'runtime/ppu/tests/test_ppu_primary_priority.cpp'),str(tmp/'threads.o'),str(tmp/'unwind.o'),*linker,'-o',str(tmp/'test')],check=True)
         bad_magic=bytearray(PROCESS_PARAM); bad_magic[4:8]=bytes(4)
         short_declared=bytearray(PROCESS_PARAM); short_declared[:4]=struct.pack('>I',16)
         cases=[('default',image(PROCESS_PARAM),1001),('different',image(header(700)),700),

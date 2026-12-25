@@ -13,6 +13,7 @@
  * 42 must answer CELL_ENOSYS and leave the caller running -- and must do so
  * because slot 42 holds a real handler, not because the fallback was reached:
  * the fallback writes CELL_OK. `sc` 53 (unregistered) pins the fallback. */
+#include "../runtime/syscalls/ppu_host_unwind.c"
 #include "../runtime/syscalls/sys_ppu_thread.c"
 #include <assert.h>
 #include <sys/mman.h>

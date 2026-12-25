@@ -2,6 +2,7 @@
  * blocks, as lv2's scheduler does. Includes the real implementation and runs real host threads through it; the guest
  * entry is a trampoline whose behaviour the thread argument picks. tools/test_ppu_prio_start.py runs the binary twice,
  * with PS3_PRIO_START=1 and without, and the expectations follow the variable. */
+#include "../runtime/syscalls/ppu_host_unwind.c"
 #include "../runtime/syscalls/sys_ppu_thread.c"
 #include <assert.h>
 #include <sys/mman.h>

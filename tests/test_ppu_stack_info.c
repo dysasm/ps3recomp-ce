@@ -2,6 +2,7 @@
  * (ppu_thread_register_main, slot 0) with no recorded stack, so it used to be told 0 + 0, and a title that looks for
  * data at (addr + size - 0x1000) went to 0xFFFFF000. It now gets the host's g_ppu_main_stack_addr/size, or the
  * VM_STACK_BASE default; a created thread still gets its own stack. */
+#include "../runtime/syscalls/ppu_host_unwind.c"
 #include "../runtime/syscalls/sys_ppu_thread.c"
 #include <assert.h>
 
