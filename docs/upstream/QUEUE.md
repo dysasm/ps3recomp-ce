@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (53)
+## To evaluate (50)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -42,16 +42,13 @@ None.
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [soyjxck 92f2c336](https://github.com/soyjxck/ps3recomp/commit/92f2c3364418eb2b4760bb7f5187bda3b30c0601) Vulkan: shaders keep NaN and infinity (SignedZeroInfNanPreserve) where the device does | 2 | nothing in the trunk asks for `SignedZeroInfNanPreserve`; needs a frame to compare |
-| [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
 | [sp00nznet #807](https://github.com/sp00nznet/ps3recomp/pull/807) fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | 2 | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
 | [sp00nznet #808](https://github.com/sp00nznet/ps3recomp/pull/808) fix(metal): never let a window nobody can see pace the presenter | 2 | needs a port: Metal present guard; same as #807 for Metal |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
-| [sp00nznet #886](https://github.com/sp00nznet/ps3recomp/pull/886) D3D12: expand non-indexed guest points with selected sprite coordinates | 2 | trial: cherry-picked, without the shared test-fixture commits (#882 is merged); its test (`test_d3d12_point_upload`) needs the same draw-engine stand-ins as `test_d3d12_drop_stats` |
 | [sp00nznet #896](https://github.com/sp00nznet/ps3recomp/pull/896) video/vertex: SSE4.1 & ARM64 NEON vertex compaction, WC stream writes, and fast index remap | 2 | needs a port: conflicts in `rsx_vertex_compact.c` and `rsx_vertex_compact.h` |
 | [sp00nznet #898](https://github.com/sp00nznet/ps3recomp/pull/898) video/hud: opt-in zero-dependency FPS & frametime HUD overlay (PS3RECOMP_HUD=1) | 2 | needs a port: conflicts in `rsx_metal_backend.m` |
 | [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto ec854716; needs a Linux Vulkan title to check |
-| [sp00nznet #555](https://github.com/sp00nznet/ps3recomp/pull/555) rsx_d3d12: keep compiled guest shaders on disk | 1 | trial: conflict resolved: next to the trunk's env-switch cache |
 | [sp00nznet #584](https://github.com/sp00nznet/ps3recomp/pull/584) rsx_d3d12: build guest shaders and pipelines on worker threads | 1 | needs a port: D3D12 legacy backend worker threads; 7 hunks |
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
 | [sp00nznet #773](https://github.com/sp00nznet/ps3recomp/pull/773) rsx_d3d12: avoid overriding non-zero display-sized guest textures in SCREEN_AS_TEX | 1 | merges cleanly; needs a game check: it changes when a display-sized texture is replaced by the rendered frame, by sampling guest memory for non-zero bytes |
@@ -73,4 +70,4 @@ None.
 
 ## Decided
 
-107 merged, 42 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+115 merged, 43 already covered, 17 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
