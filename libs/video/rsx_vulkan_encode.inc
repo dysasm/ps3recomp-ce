@@ -1802,6 +1802,7 @@ static void eng_shutdown(void* user)
     eng_list_stop();   /* its workers build into s_pipe */
     if (s_dev) vkDeviceWaitIdle(s_dev);
     for (u32 i = 0; i < s_obj_count; i++) if (s_obj[i].kind) eng_obj_destroy(&s_obj[i]);
+    s_snapshot_count = 0;
     s_obj_count = s_obj_free_count = s_retired_count = 0;
     for (u32 i = 0; i < s_pipe_count; i++) {
         for (int k = 0; k < 3; k++) {

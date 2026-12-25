@@ -3451,12 +3451,24 @@ static void eng_buffer_release(void* user, u32 h)
     eng_collect_retired_buffers();
 }
 
+static struct { u32 surface, snap; } s_snapshots[32];
+static u32 s_snapshot_count;
+
 static void eng_obj_release(void* user, u32 handle)
 {
     (void)user;
     if (!handle || handle > s_eng_obj_count || !s_eng_obj[handle - 1] ||
         s_eng_obj_retired[handle - 1]) return;
     s_eng_obj_retired[handle - 1] = 1;
+    /* Retire the copy through the normal GPU fence path before the
+     * surface handle can be assigned to a different resource. */
+    for (u32 i = 0; i < s_snapshot_count; ++i) {
+        if (s_snapshots[i].surface != handle) continue;
+        u32 snap = s_snapshots[i].snap;
+        s_snapshots[i] = s_snapshots[--s_snapshot_count];
+        eng_obj_release(NULL, snap);
+        break;
+    }
     /* Any view cut from this object stops being valid with it. */
     for (u32 i = 0; i < s_eng_view_count; i++)
         if (s_eng_view[i].surface == handle) {
@@ -3734,6 +3746,7 @@ static void eng_query_report(void* user, u32 query, u32 report_index)
 static void eng_pt_stop(void);
 static void eng_shutdown(void* user)
 {
+    s_snapshot_count = 0;
     (void)user;
     eng_pt_stop();   /* joins the present thread before anything it uses goes */
     eng_archive_save();
@@ -4003,14 +4016,14 @@ static u32 eng_color_snapshot(void* user, u32 surface)
     id<MTLTexture> t = eng_obj(surface);
     if (!t) return 0;
     if (!eng_record_room()) return 0;
-    static struct { u32 surface, snap; } pool[32]; static u32 npool;
-    u32 dst = 0, slot = npool;
-    for (u32 i = 0; i < npool; i++) if (pool[i].surface == surface) { slot = i; break; }
-    if (slot < npool) {
-        id<MTLTexture> d = eng_obj(pool[slot].snap);
+    u32 dst = 0, slot = s_snapshot_count;
+    for (u32 i = 0; i < s_snapshot_count; i++) if (s_snapshots[i].surface == surface) { slot = i; break; }
+    if (slot < s_snapshot_count) {
+        id<MTLTexture> d = eng_obj(s_snapshots[slot].snap);
         if (d && [d width] == [t width] && [d height] == [t height] && [d pixelFormat] == [t pixelFormat])
-            dst = pool[slot].snap;
+            dst = s_snapshots[slot].snap;
     }
+    if (slot == s_snapshot_count && s_snapshot_count >= 32) return 0;
     if (!dst) {
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:[t pixelFormat]
@@ -4019,8 +4032,9 @@ static u32 eng_color_snapshot(void* user, u32 surface)
         td.usage = MTLTextureUsageShaderRead;
         dst = eng_obj_add([s_dev newTextureWithDescriptor:td]);
         if (!dst) return 0;
-        if (slot == npool) { if (npool >= 32) return 0; npool++; }
-        pool[slot].surface = surface; pool[slot].snap = dst;
+        if (slot == s_snapshot_count) s_snapshot_count++;
+        else eng_obj_release(NULL, s_snapshots[slot].snap);
+        s_snapshots[slot].surface = surface; s_snapshots[slot].snap = dst;
         eng_obj_set_guest(dst, s_eng_obj_gw[surface - 1], s_eng_obj_gh[surface - 1]);
     }
     EngRecord* r = &s_eng_rec[s_eng_rec_count++];
