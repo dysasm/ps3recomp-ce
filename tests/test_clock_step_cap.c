@@ -216,6 +216,7 @@ static void rule_test(void)
 
 /* Defined by sys_timer.c, included below; the fake clock calls it first. */
 void ps3_clock_frame_mark(void);
+uint32_t g_rsx_engine_frame;
 
 static uint64_t g_fake_now;      /* the host clock the fixture's reads see */
 static int      g_probe;         /* record the lock state of each reading */

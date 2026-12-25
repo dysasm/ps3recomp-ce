@@ -13,6 +13,7 @@
  * substituted, so nothing here depends on real time.
  */
 #include "../cellGcmSys.c"
+void ps3_clock_frame_mark(void) {}
 #include "gcm_fork_standins.h"
 #include "../rsx_tiling.c"
 #include <stdio.h>

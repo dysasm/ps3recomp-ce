@@ -3,6 +3,7 @@
  *   -o /tmp/test_gcm_user_command && /tmp/test_gcm_user_command
  */
 #include "../cellGcmSys.c"
+void ps3_clock_frame_mark(void) {}
 #include "../rsx_tiling.c"
 #include <assert.h>
 #include <pthread.h>

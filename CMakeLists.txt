@@ -781,7 +781,7 @@ if(PS3RECOMP_BUILD_TESTS)
     # made-up host times. And the cap-on path's lock discipline: the test also
     # compiles sys_timer.c in with the host clock faked, so it needs the
     # runtime's include dir.
-    add_executable(test_clock_step_cap tests/test_clock_step_cap.c)
+    add_executable(test_clock_step_cap tests/test_clock_step_cap.c runtime/platform/env_cache.c)
     target_include_directories(test_clock_step_cap PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     if(NOT WIN32)
         find_package(Threads REQUIRED)

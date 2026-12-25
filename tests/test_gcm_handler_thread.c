@@ -6,6 +6,7 @@
  * (which only starts the interrupt thread). The handler checks it is not on the main thread, reads its own stack
  * size, and then runs a 16 MB deep call chain, which a 1 MB stack cannot hold. */
 #include "../libs/video/cellGcmSys.c"
+void ps3_clock_frame_mark(void) {}
 #include "../libs/video/tests/gcm_fork_standins.h"
 #include <assert.h>
 #include <pthread.h>
