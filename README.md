@@ -15,9 +15,10 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | **Register-file RSX draw engine** (D3D12 & Vulkan) + FIFO walker packets | ✅ | ❌ | ✅ |
 | **Windows Vulkan 1.3 renderer** (`RSX_BACKEND=vulkan`, startup pipeline list, lock-free builds) | ✅ | ❌ | ➖ |
 | **D3D12 upscalers & frame generation** (DLSS/DLAA, FSR, per-object motion) | ✅ | ❌ | ✅ |
-| **Port hooks & input** (close prompt, audio silence, movie redirect, DS3 pressure, opt-in SDL3) | ✅ | ❌ | ➖ |
+| **Port hooks & input** (close prompt, dialog listener, audio silence/recovery, movie redirect, DS3 pressure, opt-in SDL3) | ✅ | ❌ | ➖ |
+| **Profiling, diagnostics & SIMD** (`PS3RECOMP_TRACE`, `PS3RECOMP_RSX_FIFO_BUSY`, `PS3RECOMP_HUD`, DRED, SSE/NEON SIMD) | ✅ | ➖ | ➖ |
 | **Built-in ATRAC3plus decoder** (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF) | ✅ | ✅ | ❌ |
-| **SPU region lifting & single task queue** (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
+| **SPU whole-function region lifting** (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
 | **Console / mobile hosts** (PS5, Android) | ❌ | ❌ | ✅ |
 | **Prebuilt SDK release zips** | ❌ | ✅ | ❌ |
 
@@ -28,11 +29,12 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 |---|---|---|---|
 | Differential call-trace &amp; memory-diff toolkit against RPCS3 (`PS3_CALLTRACE`, `rpcs3_calltrace.py`, `hle_diff.py`) | ✅ | ❌ | ❌ |
 | 11-round RPCS3-measured HLE audit (40+ SDK error bases; `cellSync`, `cellSpurs`, `cellSail`, `cellSaveData`, `cellGem`, `cellPad`, `cellKb`, `cellMouse`, `cellVideoOut`, `cellAudioOut`, `cellL10n`, `cellPamf`, `cellJpgDec`, `cellGifDec`, `cellSheap`, `cellUserInfo`, `cellDaisy`) | ✅ | ➖ | ➖ |
-| `cellSaveData` RPCS3-verified fixes (`AutoLoad2` missing-slot `CBRESULT`, `StatGet.sizeKB`/`sysSizeKB`, Windows file times, `PS3_SAVEDATA_DUMP`, `cellSaveDataListAutoSave`) | ✅ | ❌ | ❌ |
-| `cellAudioAddData` / `Add2chData` / `Add6chData` &amp; per-key notify slots (`#869`) | ✅ | ❌ | ❌ |
+| `cellSaveData` RPCS3-verified fixes (`AutoLoad2` missing-slot `CBRESULT`, `StatGet.sizeKB`/`sysSizeKB`, Windows file times, `PS3_SAVEDATA_DUMP`, `cellSaveDataListAutoSave`, `PS3_HDD0_ROOT` &amp; opt-in `PS3_SAVEDATA_BACKUPS` `#633`) | ✅ | ➖ | ❌ |
+| `cellAudio` `AddData`/`Add2chData`/`Add6chData`, per-key notify slots (`#869`), `SetPortLevel`/`PORTATTR_INITLEVEL` (`#964`) &amp; WASAPI endpoint-loss recovery | ✅ | ➖ | ➖ |
 | `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
-| `ppu_lifter` `mfspr 268/269` timebase reads &amp; PRX stack-arg HLE bridge (`#845`) | ✅ | ❌ | ❌ |
-| 31+ community PRs reviewed &amp; merged past v0.20.0 / `#847` | ✅ | ❌ | ❌ |
+| `ppu_lifter` `mfspr 268/269` timebase, PRX stack-arg HLE bridge (`#845`), opt-in lifted `longjmp` (`#735`) &amp; `gen_hle_nids` PPC64 float/double `ctx` wrappers (`#940`) | ✅ | ➖ | ❌ |
+| Open-net v0.18.1 `psnr` client, `np_psnr` peer table/relay (`#965`) &amp; `cellHttp` header/room/response fixes | ✅ | ➖ | ❌ |
+| 87 community PRs &amp; 48 fork commits/series reviewed &amp; merged (248 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
 | Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
 | Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
 
@@ -52,9 +54,14 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | D3D12 guest sampler LOD bounds (`minLod`/`maxLod`, `#878`) | ✅ | ❌ | ✅ |
 | Translated fragment-program post-process hook (`rsx_draw_engine_set_fp_postprocess`) | ✅ | ❌ | ❌ |
 | Title FPS counting host presents instead of batches (`#900`) | ✅ | ❌ | ❌ |
-| D3D12 WARP &amp; GPU-based validation (`RSX_D3D12_WARP`, `D3D12_DBG=2`) | ✅ | ❌ | ✅ |
+| D3D12 WARP, GPU-based validation (`RSX_D3D12_WARP`, `D3D12_DBG=2`), DRED breadcrumbs &amp; swapchain recovery | ✅ | ❌ | ✅ |
+| D3D12 BC texture heap (`#931`), pipeline cache (`#932`) &amp; fragment HLSL source reuse (`#933`) | ✅ | ➖ | ❌ |
+| SSE4.1 &amp; ARM64 NEON vertex compaction, WC stream writes &amp; fast index remap (`#896`) | ✅ | ➖ | ❌ |
+| NV40 fragment pack/unpack opcodes (`PK4UB`/`UP4UB`/`PKG`/`UPG`/`PK4B`/`UP4B`/`PK2US`/`UP2US`/`PK2H`/`UP2H`) | ✅ | ❌ | ✅ |
+| `vm_watch` unarm-on-free/eviction, adaptive hot-page quarantine &amp; color-snapshot retirement | ✅ | ❌ | ✅ |
+| Opt-in FIFO consumer busy accounting (`PS3RECOMP_RSX_FIFO_BUSY=1`, `#745`) &amp; FPS/frametime HUD (`PS3RECOMP_HUD=1`, `#898`) | ✅ | ➖ | ❌ |
 | Forward-branch-only vertex programs flattened without a state-machine loop | ✅ | ❌ | ✅ |
-| Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`) | ❌ | ❌ | ✅ |
+| Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`) | ⏳ | ❌ | ✅ |
 | macOS Metal backend &amp; MetalFX spatial upscaling | ✅ | ✅ | ✅ |
 
 </details>
@@ -64,12 +71,14 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 
 | Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
-| `spu_shufb` in 9 SSE4.1 ops (`#716`, 4.7M brute-force verified) &amp; `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ❌ | ➖ |
+| `spu_shufb` in 9 SSE4.1 ops (`#716`), SSE4.1 SPU quadword bit shifts (`#632`) &amp; `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ➖ | ➖ |
+| SSE2 packed VMX saturating add/sub, multiply-accumulate &amp; integer compares (exact sticky `VSCR`) | ✅ | ❌ | ❌ |
 | `spu_drain_call` fast return (`#888`) &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ❌ |
 | Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
 | Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
-| Single SPURS task queue, `GETLLAR` wake-on-write, inline lifted channels | ✅ | ❌ | ✅ |
+| Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
+| Single SPURS task queue (`SPU_TASK_POOL`) &amp; `GETLLAR` wake-on-write (`SPU_GETLLAR_WAKE`) | ✅ | ❌ | ✅ |
 | SPU whole-function region lifting (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
 
 </details>
@@ -79,7 +88,8 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 
 | Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
-| Window close-confirmation hook (`rsx_host_window_on_close`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ❌ |
+| Window close-confirmation hook (`rsx_host_window_on_close`), `cellMsgDialog` host UI listener (`msgdialog_host.h`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ➖ |
+| Shared `PadHostState`, framework-free GameController map (`#825`) &amp; `PAD_NO_HOST=pads` | ✅ | ➖ | ➖ |
 | Host movie redirect hook (`sail_movie_redirect_hook`) &amp; Media Foundation `sail_movie` decoder | ✅ | ❌ | ❌ |
 | Lock-free SPSC stereo audio ring (`libs/audio/audio_ring.h`, `#824`) &amp; opt-in macOS AppKit OSK (`#749`) | ✅ | ❌ | ❌ |
 | DualShock 3 pressure-sensitive buttons | ✅ | ❌ | ❌ |
