@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""cellHttp request headers that outgrow the request buffer.
+"""cellHttp request headers of any size reach the server whole.
 
-cellHttpSendRequest added snprintf's untruncated length for every custom
-header, so headers past 4 KB made it write beyond its stack buffer, and
-cellHttpAddRequestHeader printed the guest addresses of its strings as host
-pointers. This builds libs/network/tests/test_http_request_room.c, which
-sends such a request to a loopback listener, and runs it.
+cellHttpSendRequest once built the request in a 4 KB stack buffer and wrote
+past it. This builds libs/network/tests/test_http_request_room.c, which sends
+6 KB of headers and one 6,000-byte header to a loopback listener, and runs it.
 
 It needs a host C compiler (under CI=1 a missing one fails instead of
 skipping).

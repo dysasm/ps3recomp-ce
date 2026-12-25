@@ -642,6 +642,8 @@ Wraps the host OS socket API with PS3 error code translation:
 - `cellHttpSendRequest(trans, body, body_len)` — send HTTP request
 - `cellHttpRecvResponse(trans, &buf, &buf_len)` — receive response
 - `cellHttpGetResponseStatusCode(trans, &code)` — get HTTP status
+- `cellHttpRequestSetHeader`, `AddHeader`, `GetHeader`, `GetAllHeaders`, `DeleteHeader`, `SetContentLength`, `GetContentLength` — the request's headers, as measured with Sony's `libhttp.sprx` in RPCS3 (`tools/test_http_request_headers.py`). A body is sent only up to the length `cellHttpRequestSetContentLength` announced
+- `cellHttpInitCookie`, `cellHttpEndCookie` — accepted; no cookie is kept
 
 ### cellNetCtl
 

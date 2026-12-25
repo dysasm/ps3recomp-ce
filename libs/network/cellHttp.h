@@ -15,22 +15,33 @@ extern "C" {
 #endif
 
 /* ---------------------------------------------------------------------------
- * Error codes (PS3 cell/http.h, base 0x80710000; verified against RPCS3)
+ * Error codes, base 0x80710000. The first group was measured with Sony's
+ * libhttp.sprx running in RPCS3.
  * -----------------------------------------------------------------------*/
-#define CELL_HTTP_ERROR_NOT_INITIALIZED         (CELL_ERROR_BASE_HTTP | 0x02) /* 0x80710002 */
-#define CELL_HTTP_ERROR_ALREADY_INITIALIZED     (CELL_ERROR_BASE_HTTP | 0x01) /* 0x80710001 */
+#define CELL_HTTP_ERROR_ALREADY_INITIALIZED     (CELL_ERROR_BASE_HTTP | 0x01)
+#define CELL_HTTP_ERROR_NOT_INITIALIZED         (CELL_ERROR_BASE_HTTP | 0x02)
+#define CELL_HTTP_ERROR_NO_BUFFER               (CELL_ERROR_BASE_HTTP | 0x04) /* a NULL where the call needs a buffer */
+#define CELL_HTTP_ERROR_NO_STRING               (CELL_ERROR_BASE_HTTP | 0x05) /* a NULL header name */
+#define CELL_HTTP_ERROR_INSUFFICIENT            (CELL_ERROR_BASE_HTTP | 0x06) /* the pool does not hold the header array */
+#define CELL_HTTP_ERROR_INVALID_URI             (CELL_ERROR_BASE_HTTP | 0x07)
+#define CELL_HTTP_ERROR_BAD_METHOD              (CELL_ERROR_BASE_HTTP | 0x09)
+#define CELL_HTTP_ERROR_BAD_CLIENT              (CELL_ERROR_BASE_HTTP | 0x10)
+#define CELL_HTTP_ERROR_BAD_TRANS               (CELL_ERROR_BASE_HTTP | 0x11)
+#define CELL_HTTP_ERROR_NO_REQUEST_SENT         (CELL_ERROR_BASE_HTTP | 0x13)
+#define CELL_HTTP_ERROR_ALREADY_SENT            (CELL_ERROR_BASE_HTTP | 0x15)
+#define CELL_HTTP_ERROR_NO_HEADER               (CELL_ERROR_BASE_HTTP | 0x16)
+#define CELL_HTTP_ERROR_NO_CONTENT_LENGTH       (CELL_ERROR_BASE_HTTP | 0x17)
+#define CELL_HTTP_ERROR_CONNECTION_REFUSED      (CELL_ERROR_BASE_HTTP | 0x53D)
+#define CELL_HTTP_ERROR_POOL_TOO_SMALL          (CELL_ERROR_BASE_HTTP | 0x1001) /* the strings do not fit */
+#define CELL_HTTP_ERROR_NO_POOL                 (CELL_ERROR_BASE_HTTP | 0x1002) /* neither a pool nor `required` */
+/* Not measured: this runtime's own values, some of which the library uses for
+ * something else. */
 #define CELL_HTTP_ERROR_NO_MEMORY               (CELL_ERROR_BASE_HTTP | 0x03)
-#define CELL_HTTP_ERROR_NOT_FOUND               (CELL_ERROR_BASE_HTTP | 0x04)
-#define CELL_HTTP_ERROR_INVALID_PARAMETER       (CELL_ERROR_BASE_HTTP | 0x05)
-#define CELL_HTTP_ERROR_NO_BUFFER               (CELL_ERROR_BASE_HTTP | 0x06)
 #define CELL_HTTP_ERROR_CONNECTION_FAILED       (CELL_ERROR_BASE_HTTP | 0x07)
 #define CELL_HTTP_ERROR_SEND_FAILED             (CELL_ERROR_BASE_HTTP | 0x08)
 #define CELL_HTTP_ERROR_RECV_FAILED             (CELL_ERROR_BASE_HTTP | 0x09)
-#define CELL_HTTP_ERROR_TIMEOUT                 (CELL_ERROR_BASE_HTTP | 0x0A)
-#define CELL_HTTP_ERROR_INVALID_URL             (CELL_ERROR_BASE_HTTP | 0x0B)
 #define CELL_HTTP_ERROR_ABORTED                 (CELL_ERROR_BASE_HTTP | 0x0C)
 #define CELL_HTTP_ERROR_UNKNOWN                 (CELL_ERROR_BASE_HTTP | 0xFF)
-#define CELL_HTTP_ERROR_NO_CONTENT_LENGTH       (CELL_ERROR_BASE_HTTP | 0x17) /* 0x80710017 */
 
 /* ---------------------------------------------------------------------------
  * HTTP methods
@@ -80,9 +91,6 @@ typedef struct CellHttpUri {
 #define CELL_HTTP_MAX_CLIENTS       8
 #define CELL_HTTP_MAX_TRANSACTIONS  32
 
-/* Max custom request headers per transaction */
-#define CELL_HTTP_MAX_CUSTOM_HEADERS 16
-
 /* ---------------------------------------------------------------------------
  * Functions
  * -----------------------------------------------------------------------*/
@@ -115,9 +123,19 @@ s32 cellHttpSetConnectTimeOut(CellHttpTransId transId, u32 usec);
 s32 cellHttpSetSendTimeOut(CellHttpTransId transId, u32 usec);
 s32 cellHttpSetRecvTimeOut(CellHttpTransId transId, u32 usec);
 
-s32 cellHttpSetRequestContentLength(CellHttpTransId transId, u64 length);
-s32 cellHttpAddRequestHeader(CellHttpTransId transId, const char* name,
-                             const char* value);
+/* The request's headers. A CellHttpHeader is two guest pointers, { name, value }. */
+s32 cellHttpRequestSetHeader(CellHttpTransId transId, const void* header);
+s32 cellHttpRequestAddHeader(CellHttpTransId transId, const void* header);
+s32 cellHttpRequestDeleteHeader(CellHttpTransId transId, const char* name);
+s32 cellHttpRequestGetHeader(CellHttpTransId transId, void* header, const char* name, void* pool, u32 poolSize,
+                             u32* required);
+s32 cellHttpRequestGetAllHeaders(CellHttpTransId transId, void* headers, u32* items, void* pool, u32 poolSize,
+                                 u32* required);
+s32 cellHttpRequestSetContentLength(CellHttpTransId transId, u64 length);
+s32 cellHttpRequestGetContentLength(CellHttpTransId transId, u64* length);
+/* Works before cellHttpInit too. No cookie is kept. */
+s32 cellHttpInitCookie(void* pool, u32 poolSize);
+s32 cellHttpEndCookie(void);
 s32 cellHttpAbortTransaction(CellHttpTransId transId);
 
 #ifdef __cplusplus

@@ -1,11 +1,9 @@
 /*
- * test_http_request_room - request headers that outgrow the request buffer.
+ * test_http_request_room - request headers of any size reach the server whole.
  *
- * Twelve headers of about 500 bytes are 6 KB against cellHttpSendRequest's
- * 4 KB buffer. A loopback listener reads the request: it must stay inside the
- * buffer, start with the request line, hold only whole header lines and end
- * with the blank line. cellHttpAddRequestHeader is called with guest
- * addresses, as a title does.
+ * Twelve headers of about 500 bytes and one of 6,000, which Sony's library
+ * sends whole too. A loopback listener reads the request: it must start with
+ * the request line, hold every header line and end with the blank line.
  *
  *   cc -std=gnu17 -I include -o test_http_request_room libs/network/tests/test_http_request_room.c
  * (Windows: add -lws2_32.) Driven by tools/test_http_request_room.py.
@@ -29,10 +27,10 @@ void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 
 static int fails = 0;
-#define CHECK(c, ...) do { printf((c) ? "[PASS] " : "[FAIL] "); printf(__VA_ARGS__); printf("\n"); \
-                           if (!(c)) fails++; } while (0)
+#define CHECK(c, ...) do { const int ok_ = !!(c); printf(ok_ ? "[PASS] " : "[FAIL] "); printf(__VA_ARGS__); \
+                           printf("\n"); fails += !ok_; } while (0)
 
-enum { MEM = 1 << 20, URI = 0x200, CLIENT = 0x300, TRANS = 0x304, SENT = 0x308, STR = 0x8000 };
+enum { MEM = 1 << 20, URI = 0x200, CLIENT = 0x300, TRANS = 0x304, SENT = 0x308, HDR = 0x320, STR = 0x8000, BIG = 0x10000 };
 
 int main(void)
 {
@@ -67,9 +65,14 @@ int main(void)
         char* vl = nm + 0x40;
         snprintf(nm, 0x40, "X-Pad-%02d", i);
         memset(vl, 'v', 500); vl[500] = 0;
-        added += cellHttpAddRequestHeader(t, (const char*)(uintptr_t)(STR + i * 0x400),
-                                          (const char*)(uintptr_t)(STR + i * 0x400 + 0x40)) == CELL_OK;
+        vm_write32(HDR, STR + i * 0x400);
+        vm_write32(HDR + 4, STR + i * 0x400 + 0x40);
+        added += cellHttpRequestAddHeader(t, (const void*)(uintptr_t)HDR) == CELL_OK;
     }
+    memset(vm_base + BIG + 2, 'L', 6000);
+    memcpy(vm_base + BIG, "L", 2);
+    vm_write32(HDR, BIG); vm_write32(HDR + 4, BIG + 2);
+    CHECK(cellHttpRequestSetHeader(t, (const void*)(uintptr_t)HDR) == CELL_OK, "a header of 6000 bytes");
     CHECK(added == 12, "%d headers added", added);
     CHECK(cellHttpSendRequest(t, NULL, 0, (u32*)(uintptr_t)SENT) == CELL_OK, "request sent");
 
@@ -90,9 +93,10 @@ int main(void)
         const char* e = strstr(p, "\r\n");
         if (e && e - p == 8 + 2 + 500) whole++; else torn++;
     }
-    CHECK(n > 0 && n < 4096, "request is %u bytes (the buffer holds 4096)", (unsigned)n);
     CHECK(strncmp(req, "GET /list HTTP/1.1\r\n", 20) == 0, "request line intact");
-    CHECK(whole > 0 && torn == 0, "%d whole header lines, %d torn", whole, torn);
+    CHECK(whole == 12 && torn == 0, "%d whole header lines, %d torn", whole, torn);
+    const char* l = strstr(req, "\r\nL: ");
+    CHECK(l && strspn(l + 5, "L") == 6000 && l[6005] == '\r', "the 6000-byte header is whole");
     CHECK(n >= 4 && memcmp(req + n - 4, "\r\n\r\n", 4) == 0, "request ends with the blank line");
 
     cellHttpDestroyClient(client);
