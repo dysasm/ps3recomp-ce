@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (51)
+## To evaluate (53)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -24,6 +24,7 @@ None.
 | [sp00nznet #883](https://github.com/sp00nznet/ps3recomp/pull/883) SPURS: route user events by their captured instance owner | 4 | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
 | [sp00nznet #884](https://github.com/sp00nznet/ps3recomp/pull/884) SPURS: keep event bindings tied to the attached queue incarnation | 4 | needs a port: stacked on #883 |
 | [sp00nznet #901](https://github.com/sp00nznet/ps3recomp/pull/901) perf(spurs): add an optional lane count | 4 | needs a port: conflicts in `cellSpurs.c` and `tools/test_spurs_api_limits.py` |
+| [sp00nznet #951](https://github.com/sp00nznet/ps3recomp/pull/951) SPURS: Add opt-in ordered job execution with DMA hazard checks and a PPU store observer | 4 | stacked on #786 and #883 (both to evaluate); needs Task2/owner-routing stack first and a Tier 4 A/B play session |
 | [sp00nznet #970](https://github.com/sp00nznet/ps3recomp/pull/970) ppu: always take the lock-line lock around stwcx/stdcx | 4 | conflicts in ppu_loader.cpp (the trunk has resv_still_held); an unconditional lock-line lock on every conditional store needs a frame-rate A/B |
 | [sp00nznet #971](https://github.com/sp00nznet/ps3recomp/pull/971) spu: reject DMA ranges crossing guard pages | 4 | conflicts in spu_dma.h; needs an A/B and a play session |
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
@@ -48,6 +49,7 @@ None.
 | [sp00nznet #886](https://github.com/sp00nznet/ps3recomp/pull/886) D3D12: expand non-indexed guest points with selected sprite coordinates | 2 | trial: cherry-picked, without the shared test-fixture commits (#882 is merged); its test (`test_d3d12_point_upload`) needs the same draw-engine stand-ins as `test_d3d12_drop_stats` |
 | [sp00nznet #896](https://github.com/sp00nznet/ps3recomp/pull/896) video/vertex: SSE4.1 & ARM64 NEON vertex compaction, WC stream writes, and fast index remap | 2 | needs a port: conflicts in `rsx_vertex_compact.c` and `rsx_vertex_compact.h` |
 | [sp00nznet #898](https://github.com/sp00nznet/ps3recomp/pull/898) video/hud: opt-in zero-dependency FPS & frametime HUD overlay (PS3RECOMP_HUD=1) | 2 | needs a port: conflicts in `rsx_metal_backend.m` |
+| [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto ec854716; needs a Linux Vulkan title to check |
 | [sp00nznet #555](https://github.com/sp00nznet/ps3recomp/pull/555) rsx_d3d12: keep compiled guest shaders on disk | 1 | trial: conflict resolved: next to the trunk's env-switch cache |
 | [sp00nznet #584](https://github.com/sp00nznet/ps3recomp/pull/584) rsx_d3d12: build guest shaders and pipelines on worker threads | 1 | needs a port: D3D12 legacy backend worker threads; 7 hunks |
@@ -71,4 +73,4 @@ None.
 
 ## Decided
 
-97 merged, 38 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+107 merged, 42 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
