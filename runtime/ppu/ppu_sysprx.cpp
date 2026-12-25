@@ -1221,7 +1221,7 @@ extern "C" void ppu_sysprx_register(void)
     cellSpurs_register_ctx_handlers();
     /* cellVideoOutSetGamma's float argument is in f1. */
     avconf_register_ctx();
-    /* cellAudioAdd*Data take their volume in f1 too. */
+    /* cellAudioAdd*Data and cellAudioSetPortLevel take a float in f1 too. */
     audio_register_ctx();
     /* sys_net offline model (NIDs from PSL1GHT libnet exports). Covers every
      * sys_net NID LBP imports so none fall to the unresolved-NID default. */

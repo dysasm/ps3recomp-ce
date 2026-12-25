@@ -18,7 +18,7 @@
 #include "audio_stereo.h"   /* the 7.1 downmix and the output limiter */
 #include "ps3emu/env_cache.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
-#include "../../runtime/ppu/ppu_context.h"  /* cellAudioAdd*Data: the volume is in f1 */
+#include "../../runtime/ppu/ppu_context.h"  /* cellAudioAdd*Data, cellAudioSetPortLevel: a float in f1 */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -548,9 +548,11 @@ static void audio_mix_one_block(void)
 
         u32 nch    = (u32)port->param.nChannel;
         u32 nblock = (u32)port->param.nBlock;
+        /* 0 is an explicit mute. RPCS3 has no ceiling; 16 (+24 dB) only bounds
+         * a garbage INITLEVEL, and !(>= 0) also catches a NaN one. */
         float level = port->param.level;
-        if (level <= 0.0f) level = 1.0f;
-        if (level > 1.0f) level = 1.0f;
+        if (!(level >= 0.0f)) level = 0.0f;
+        if (level > 16.0f) level = 16.0f;
 
         /* AUDIO_WRITEPOS=1: where the game writes relative to the index we
          * publish. Each mix, the blocks that went from cleared to written since
@@ -1126,6 +1128,11 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
 
     u64 nch  = vm_read64(param_ea + 0);   /* nChannel */
     u64 nblk = vm_read64(param_ea + 8);   /* nBlock   */
+    u64 attr = vm_read64(param_ea + 16);        /* attr */
+    u32 level_bits = vm_read32(param_ea + 24);  /* level, BE float */
+    float level = 1.0f;
+    if (attr & CELL_AUDIO_PORTATTR_INITLEVEL)
+        memcpy(&level, &level_bits, sizeof level);
     printf("[cellAudio] PortOpen(nChannel=%llu, nBlock=%llu)\n",
            (unsigned long long)nch, (unsigned long long)nblk);
 
@@ -1157,6 +1164,8 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
     memset(&port->param, 0, sizeof(port->param));
     port->param.nChannel = nch;
     port->param.nBlock   = nblk;
+    port->param.attr     = attr;
+    port->param.level    = level;
     port->read_index  = 0;
     port->write_index = 0;
     port->add_block   = 0;
@@ -1260,6 +1269,33 @@ s32 cellAudioPortStop(u32 portNum)
     mutex_unlock(&s_audio_mutex);
 
     return CELL_OK;
+}
+
+s32 cellAudioSetPortLevel(u32 portNum, float level)
+{
+    if (!s_audio_initialized)
+        return CELL_AUDIO_ERROR_NOT_INIT;
+    if (portNum >= CELL_AUDIO_PORT_MAX)
+        return CELL_AUDIO_ERROR_PARAM;
+    /* Refuse negative, NaN, and infinite levels. */
+    if (!isfinite(level) || level < 0.0f)
+        return CELL_AUDIO_ERROR_PARAM;
+
+    mutex_lock(&s_audio_mutex);
+    if (!s_ports[portNum].in_use) {
+        mutex_unlock(&s_audio_mutex);
+        return CELL_AUDIO_ERROR_PORT_NOT_OPEN;
+    }
+    s_ports[portNum].param.level = level;
+    mutex_unlock(&s_audio_mutex);
+    return CELL_OK;
+}
+
+/* The level is a float, which the PPU ABI passes in f1: a plain C prototype
+ * would read it from r4. */
+static void hle_audio_set_port_level(ppu_context* ctx)
+{
+    ctx->gpr[3] = (u64)(s64)cellAudioSetPortLevel((u32)ctx->gpr[3], (float)ctx->fpr[1]);
 }
 
 s32 cellAudioGetPortBlockTag(u32 portNum, u64 blockNo, u64* tag)
@@ -1576,6 +1612,7 @@ static void hle_audio_add_6ch(ppu_context* ctx)
 void audio_register_ctx(void)
 {
     extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
+    ps3_hle_register_ctx(0x56DFE179u, "cellAudioSetPortLevel", hle_audio_set_port_level);
     ps3_hle_register_ctx(0xDAB029AAu, "cellAudioAddData",    hle_audio_add_data);
     ps3_hle_register_ctx(0x9E4B1DB8u, "cellAudioAdd2chData", hle_audio_add_2ch);
     ps3_hle_register_ctx(0x832DF17Eu, "cellAudioAdd6chData", hle_audio_add_6ch);
