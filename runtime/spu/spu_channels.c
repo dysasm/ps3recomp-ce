@@ -706,6 +706,11 @@ static void spu_llar_poll_wait(spu_context* ctx, uint32_t ea)
     }
 #ifdef _WIN32
     Sleep(ctx->llar_idle > 1024 ? 1 : 0);
+#elif defined(__linux__) || defined(__APPLE__)
+    /* Past 4096 looks (about 0.6 s with nothing written) 1 ms, as Windows'
+     * Sleep(1), reducing idle poll wake-ups on Linux and macOS. */
+    { struct timespec d = { 0, ctx->llar_idle > 4096 ? 1000000 : ctx->llar_idle > 1024 ? 200000 : 50000 };
+      nanosleep(&d, NULL); }
 #else
     { struct timespec d = { 0, ctx->llar_idle > 1024 ? 200000 : 50000 }; nanosleep(&d, NULL); }
 #endif
