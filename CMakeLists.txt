@@ -787,12 +787,20 @@ if(PS3RECOMP_BUILD_TESTS)
     add_executable(test_atrac_pad libs/codec/tests/test_atrac_pad.c)
     add_executable(test_game_space_root libs/system/tests/test_game_space_root.c)
     add_executable(test_savedata_hdd0_backup libs/system/tests/test_savedata_hdd0_backup.c)
+    add_executable(test_msgdialog_host
+        libs/system/tests/test_msgdialog_host.c
+        libs/system/cellMsgDialog.c
+        libs/system/cellSysutil.c)
+    if(NOT WIN32)
+        target_sources(test_msgdialog_host PRIVATE runtime/platform/win32_compat.c)
+        target_link_libraries(test_msgdialog_host PRIVATE Threads::Threads)
+    endif()
     add_executable(test_trophy_unlocks libs/network/tests/test_trophy_unlocks.c)
-    foreach(_t atrac_riff atrac_pad game_space_root savedata_hdd0_backup trophy_unlocks)
+    foreach(_t atrac_riff atrac_pad game_space_root savedata_hdd0_backup msgdialog_host trophy_unlocks)
         target_include_directories(test_${_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
         add_test(NAME ${_t} COMMAND test_${_t})
     endforeach()
-    set_tests_properties(sys_memory_wrap atrac_riff atrac_pad game_space_root savedata_hdd0_backup trophy_unlocks PROPERTIES TIMEOUT 60)
+    set_tests_properties(sys_memory_wrap atrac_riff atrac_pad game_space_root savedata_hdd0_backup msgdialog_host trophy_unlocks PROPERTIES TIMEOUT 60)
     # /dev_bdvd is read-only in the PPU cellFs handlers, the cellFs library and
     # the lv2 syscalls, with the error codes RPCS3 gives.
     add_executable(test_fs_disc tests/test_fs_disc.cpp tests/test_fs_disc_lib.c runtime/syscalls/sys_fs.c
