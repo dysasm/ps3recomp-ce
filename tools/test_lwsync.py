@@ -35,6 +35,7 @@ HARNESS = r'''
 #include <thread>
 #include <vector>
 #include "platform/win32_compat.h"
+#include "ps3emu/ps3_trace.h"
 static uint8_t mem[0x10000];
 static void vm_write32(uint32_t a, uint32_t v) { __atomic_store_n((uint32_t*)(mem + a), __builtin_bswap32(v), __ATOMIC_SEQ_CST); }
 static uint32_t vm_read32(uint32_t a) { return __builtin_bswap32(__atomic_load_n((uint32_t*)(mem + a), __ATOMIC_SEQ_CST)); }
@@ -219,7 +220,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         cpp, exe = Path(td) / "t.cpp", Path(td) / "t.exe"
         cpp.write_text(code, encoding="utf-8")
-        cmd = [cxx, "-std=c++17", "-O1", "-w", "-I", str(ROOT / "runtime"), "-o", str(exe), str(cpp)]
+        cmd = [cxx, "-std=c++17", "-O1", "-w", "-I", str(ROOT / "include"), "-I", str(ROOT / "runtime"), "-o", str(exe), str(cpp)]
         if os.name == "nt":
             cmd += ["-lsynchronization"]
         else:   # the Win32 calls there, built as C
