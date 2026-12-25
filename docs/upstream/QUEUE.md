@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (48)
+## To evaluate (47)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -43,7 +43,6 @@ None.
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [soyjxck 92f2c336](https://github.com/soyjxck/ps3recomp/commit/92f2c3364418eb2b4760bb7f5187bda3b30c0601) Vulkan: shaders keep NaN and infinity (SignedZeroInfNanPreserve) where the device does | 2 | nothing in the trunk asks for `SignedZeroInfNanPreserve`; needs a frame to compare |
 | [soyjxck b51f8b43](https://github.com/soyjxck/ps3recomp/commit/b51f8b43a3ab3be1bba02374cd5b021d766f9382) ppu_vmx.h: vector forms with SSE4.1 alone, for the x86-64-v2 (NoAVX2) build | 2 | matters only for builds below x86-64-v3 (older CPUs without AVX2), where the vector forms now fall back to scalar calls |
-| [sp00nznet #706](https://github.com/sp00nznet/ps3recomp/pull/706) sysprx: real sys_lwcond and sys_lwmutex_destroy behind PS3_LWCOND_REAL=1 | 2 | needs a port: the trunk rebuilt lwcond wake-ups (generation counter, WaitOnAddress); the opt-in real lwcond needs folding into that |
 | [sp00nznet #807](https://github.com/sp00nznet/ps3recomp/pull/807) fix(vulkan): bound the swapchain acquire so a window nobody sees can't pace the title | 2 | needs a port: Vulkan present guard; the Vulkan presenter was reworked (present thread, frame-rate stats) |
 | [sp00nznet #808](https://github.com/sp00nznet/ps3recomp/pull/808) fix(metal): never let a window nobody can see pace the presenter | 2 | needs a port: Metal present guard; same as #807 for Metal |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
@@ -68,4 +67,4 @@ None.
 
 ## Decided
 
-73 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+74 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
