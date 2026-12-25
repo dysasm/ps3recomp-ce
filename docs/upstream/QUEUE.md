@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (49)
+## To evaluate (48)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -37,7 +37,6 @@ None.
 | [sp00nznet #745](https://github.com/sp00nznet/ps3recomp/pull/745) feat(video): opt-in FIFO consumer busy accounting | 3 | needs a port: FIFO busy accounting; 12 hunks |
 | [sp00nznet #750](https://github.com/sp00nznet/ps3recomp/pull/750) feat(osk): opt-in Windows host for the native OSK | 3 | needs a port: Windows OSK pumps through the legacy D3D12 backend; the draw engine has its own message pump |
 | [sp00nznet #825](https://github.com/sp00nznet/ps3recomp/pull/825) cellPad: share PadHostState, add a framework-free GameController mapping | 3 | trial: conflict resolved: the trunk's poll interval kept |
-| [sp00nznet #903](https://github.com/sp00nznet/ps3recomp/pull/903) cellHttp: request header setters, cookie init, and a request buffer that cannot overflow | 3 | the request-buffer overflow is in the trunk (eece5e81f714); left: SetHeader, GetAllHeaders and InitCookie, whose layout and error codes the pull request marks as assumptions |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [JonathanDC64 8c0a6af0](https://github.com/JonathanDC64/ps3recomp/commit/8c0a6af08c324afcec38d1daeb3ac75215e2cdc1) cellAtrac: zero bytes after a track, so the last frame's read-ahead stays inside | 2 | the trunk decodes from guest memory in place, so padding needs a copy of the last frame; the over-read is the fork's measurement, not repeated here |
 | [soyjxck 01337466](https://github.com/soyjxck/ps3recomp/commit/01337466e2d003e2090a6d0ce90648cb2d205b2a) Vulkan engine: BC textures decoded on the CPU for a GPU without them | 2 | only fires on Vulkan GPUs without textureCompressionBC (mainly Mali/Android; desktop GPUs and lavapipe support BC); 2 conflict hunks in CMakeLists.txt and docs/RSX_GRAPHICS.md |
@@ -69,4 +68,4 @@ None.
 
 ## Decided
 
-72 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+73 merged, 35 already covered, 16 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
