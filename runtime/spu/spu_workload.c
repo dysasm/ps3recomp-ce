@@ -108,6 +108,44 @@ static uint64_t spu_wl_now_ns(void)
 #endif
 static uint64_t spu_workload_fingerprint_cached(const uint8_t* image, uint32_t n)
 {
+#ifdef PS3RECOMP_SPU_EXACT_CACHE
+    /* Avoid hashing a stable workload twice. Compare all bytes, including
+     * embedded constants. Never retain the caller's image pointer as data. */
+    enum { SLOTS = 8, MAX_IMAGE = 128 * 1024 };
+    static struct { const uint8_t* image; uint32_t n; uint64_t fp; } s_fp[SLOTS];
+    static unsigned s_next;
+    static unsigned char snapshots[SLOTS][MAX_IMAGE];
+#ifdef _WIN32
+    static SRWLOCK s_fp_lock = SRWLOCK_INIT;
+#define FP_LOCK()   AcquireSRWLockExclusive(&s_fp_lock)
+#define FP_UNLOCK() ReleaseSRWLockExclusive(&s_fp_lock)
+#else
+    static pthread_mutex_t s_fp_lock = PTHREAD_MUTEX_INITIALIZER;
+#define FP_LOCK()   pthread_mutex_lock(&s_fp_lock)
+#define FP_UNLOCK() pthread_mutex_unlock(&s_fp_lock)
+#endif
+    if (n && n <= MAX_IMAGE) {
+        FP_LOCK();
+        for (unsigned i = 0; i < SLOTS; ++i) {
+            if (s_fp[i].image == image && s_fp[i].n == n &&
+                memcmp(snapshots[i], image, n) == 0) {
+                uint64_t hit = s_fp[i].fp;
+                FP_UNLOCK();
+                return hit;
+            }
+        }
+        unsigned i = s_next++ % SLOTS;
+        memcpy(snapshots[i], image, n);
+        uint64_t value = spu_workload_fingerprint(snapshots[i], n);
+        s_fp[i].image = image;
+        s_fp[i].n = n;
+        s_fp[i].fp = value;
+        FP_UNLOCK();
+        return value;
+    }
+#undef FP_LOCK
+#undef FP_UNLOCK
+#endif
     typedef struct { const uint8_t* image; uint32_t size; uint64_t fp;
                      uint64_t sample[32]; } fp_cache_ent;
     static SPU_WL_TLS fp_cache_ent s_fpc[8];
