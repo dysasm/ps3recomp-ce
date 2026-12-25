@@ -151,7 +151,7 @@ const uint8_t* spurs_job_ls_for_handle(uint32_t handle)
 #  define SPURS_JOB_TLS __thread
 #endif
 SPURS_JOB_TLS uint32_t g_spurs_job_mbox, g_spurs_job_mbox_intr;
-/* The command this job ran, read from its own command block. Only a query
+/* The command for a valid reply, or zero when there is no reply. Only a query
  * expects an answer back through the completion event. */
 SPURS_JOB_TLS uint32_t g_spurs_job_cmd;
 SPURS_JOB_TLS int g_spurs_job_mbox_valid;
@@ -542,12 +542,17 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
     g_spurs_job_mbox_valid = g_spurs_job_mbox || g_spurs_job_mbox_intr;
     /* Only a job that posted something has strings worth reading back. */
     s_job_ls_valid = 0;
+    g_spurs_job_cmd = 0;
     if (g_spurs_job_mbox_valid) {
         memcpy(s_job_ls, ctx->ls, SPU_LS_SIZE);   /* keep the store readable */
         s_job_ls_valid = 1;
+        /* Only classify a command when there is a reply to forward. Other jobs
+         * may use this descriptor field for data that is not a command pointer.
+         * Clear TLS so the preceding job cannot leave a stale classification.
+         * Keep the existing validity rule, including interrupt-only replies. */
+        uint32_t cb = g32(job_ea + 0x4C);
+        g_spurs_job_cmd = cb ? (g32(cb) >> 16) : 0;
     }
-    { uint32_t _cb = g32(job_ea + 0x4C);
-      g_spurs_job_cmd = _cb ? (g32(_cb) >> 16) : 0; }
     { static int s_t = -1; if (s_t < 0) s_t = ps3_env_once("SPURS_JOB_MBOX") ? 1 : 0;
       static int n = 0;
       if (s_t && PS3_LOG_FIRST(n, 16) && g_spurs_job_mbox_valid)
