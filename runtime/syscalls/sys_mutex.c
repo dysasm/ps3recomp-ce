@@ -145,6 +145,24 @@ int64_t sys_mutex_create(ppu_context* ctx)
     return CELL_OK;
 }
 
+int sys_mutex_cond_attach(uint32_t id)
+{
+    if (id == 0 || id > SYS_MUTEX_MAX) return 0;
+    mtx_table_lock();
+    sys_mutex_info* m = &g_sys_mutexes[id - 1];
+    const int ok = m->active;
+    if (ok) m->conds++;
+    mtx_table_unlock();
+    return ok;
+}
+
+void sys_mutex_cond_detach(uint32_t id)
+{
+    mtx_table_lock();
+    g_sys_mutexes[id - 1].conds--;
+    mtx_table_unlock();
+}
+
 /* ---------------------------------------------------------------------------
  * sys_mutex_destroy
  *
@@ -179,6 +197,15 @@ int64_t sys_mutex_destroy(ppu_context* ctx)
                     __atomic_load_n(&m->waiters, __ATOMIC_SEQ_CST));
         mtx_table_unlock();
         return (int64_t)(int32_t)CELL_EBUSY;
+    }
+
+    /* A mutex with a condition variable on it is EPERM, with a thread waiting
+     * on the condition or not; held as well, it is the EBUSY above (measured
+     * in RPCS3). It used to go, and the next mutex in its slot became the one
+     * the condition's waiters locked. */
+    if (m->conds > 0) {
+        mtx_table_unlock();
+        return (int64_t)(int32_t)CELL_EPERM;
     }
 
 #ifdef _WIN32

@@ -158,26 +158,29 @@ set_tests_properties(cellsync_mutex PROPERTIES LABELS "runtime;sync" TIMEOUT 20)
 
 # sys_mutex_destroy: EBUSY while the mutex is held or a thread is blocked
 # acquiring it. Win32 host threads, through the shim off Windows.
-add_executable(test_mutex_destroy
-    test_mutex_destroy.c test_shims.c
+# and sys_cond_signal_to: the named thread alone, and its refusals.
+foreach(_t mutex_destroy cond_signal_to)
+add_executable(test_${_t}
+    test_${_t}.c test_shims.c
     "${RUNTIME_SYNC_DIR}/sys_mutex.c"
     "${RUNTIME_SYNC_DIR}/sys_cond.c"
     # the cached getenv the sync objects read their knobs through
     "${PS3RECOMP_TREE_ROOT}/runtime/platform/env_cache.c")
 if(NOT WIN32)
-    target_sources(test_mutex_destroy PRIVATE
+    target_sources(test_${_t} PRIVATE
         "${PS3RECOMP_TREE_ROOT}/runtime/platform/win32_compat.c")
     find_package(Threads REQUIRED)
-    target_link_libraries(test_mutex_destroy PRIVATE Threads::Threads)
+    target_link_libraries(test_${_t} PRIVATE Threads::Threads)
 endif()
-target_include_directories(test_mutex_destroy PRIVATE
+target_include_directories(test_${_t} PRIVATE
     "${PS3RECOMP_TREE_ROOT}" "${PS3RECOMP_TREE_ROOT}/include"
     "${RUNTIME_SYNC_DIR}" "${PS3RECOMP_TREE_ROOT}/runtime")
 if(MSVC)
-    target_compile_definitions(test_mutex_destroy PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(test_${_t} PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
-add_test(NAME mutex_destroy COMMAND test_mutex_destroy)
-set_tests_properties(mutex_destroy PROPERTIES LABELS "runtime;sync" TIMEOUT 20)
+add_test(NAME ${_t} COMMAND test_${_t})
+set_tests_properties(${_t} PROPERTIES LABELS "runtime;sync" TIMEOUT 20)
+endforeach()
 
 # The focused condition tests use Win32 host threads. POSIX execution also
 # needs the waitable-handle implementation supplied by the native host port.

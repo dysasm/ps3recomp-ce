@@ -6,7 +6,7 @@
  * guest mutex, and a later waiter cannot steal an earlier waiter's wakeup.
  */
 #include "sys_cond.h"
-#include "sys_ppu_thread.h"   /* ppu_thread_note_block */
+#include "sys_ppu_thread.h"   /* ppu_thread_note_block, ppu_thread_exists */
 #include "sys_timer.h"        /* lv2_usec_deadline: QPC deadline for timed waits */
 #include "../memory/vm.h"
 #include <string.h>
@@ -21,6 +21,7 @@
 struct sys_cond_waiter {
     struct sys_cond_waiter* next;
     int signalled;
+    uint64_t tid;
 };
 
 sys_cond_info g_sys_conds[SYS_COND_MAX];
@@ -77,7 +78,7 @@ int64_t sys_cond_create(ppu_context* ctx)
     uint32_t out = LV2_ARG_PTR(ctx, 0);
     uint32_t mid = LV2_ARG_U32(ctx, 1);
     uint32_t attr = LV2_ARG_PTR(ctx, 2);
-    if (!mid || mid > SYS_MUTEX_MAX || !g_sys_mutexes[mid - 1].active)
+    if (!sys_mutex_cond_attach(mid))
         return (int32_t)CELL_ESRCH;
     table_lock();
     for (unsigned i = 0; i < SYS_COND_MAX; ++i) {
@@ -89,11 +90,11 @@ int64_t sys_cond_create(ppu_context* ctx)
             InitializeConditionVariable(&c->cv);
 #else
             int rc = pthread_mutex_init(&c->signal_lock, NULL);
-            if (rc) { table_unlock(); return (int32_t)CELL_EAGAIN; }
+            if (rc) { table_unlock(); sys_mutex_cond_detach(mid); return (int32_t)CELL_EAGAIN; }
             rc = pthread_cond_init(&c->cv, NULL);
             if (rc) {
                 pthread_mutex_destroy(&c->signal_lock);
-                table_unlock(); return (int32_t)CELL_EAGAIN;
+                table_unlock(); sys_mutex_cond_detach(mid); return (int32_t)CELL_EAGAIN;
             }
 #endif
             c->initialized = 1;
@@ -121,6 +122,7 @@ int64_t sys_cond_create(ppu_context* ctx)
         return CELL_OK;
     }
     table_unlock();
+    sys_mutex_cond_detach(mid);
     return (int32_t)CELL_EAGAIN;
 }
 
@@ -134,7 +136,7 @@ int64_t sys_cond_destroy(ppu_context* ctx)
     cond_lock(c);
     int32_t result = CELL_OK;
     if (c->waiters) result = (int32_t)CELL_EBUSY;
-    else { c->active = 0; g_cond_id_addr[id] = 0; }
+    else { c->active = 0; g_cond_id_addr[id] = 0; sys_mutex_cond_detach(c->mutex_id); }
     cond_unlock(c);
     table_unlock();
     return result;
@@ -175,7 +177,7 @@ int64_t sys_cond_wait(ppu_context* ctx)
     if (m->owner_tid != ctx->thread_id || m->lock_count <= 0) {
         cond_unlock(c); return (int32_t)CELL_EPERM;
     }
-    struct sys_cond_waiter waiter = {NULL, 0};
+    struct sys_cond_waiter waiter = {NULL, 0, ctx->thread_id};
     struct sys_cond_waiter** tail = &c->waiters;
     while (*tail) tail = &(*tail)->next;
     *tail = &waiter;
@@ -271,8 +273,23 @@ static int64_t signal_cond(uint32_t id, int all)
 int64_t sys_cond_signal(ppu_context* ctx) { return signal_cond(LV2_ARG_U32(ctx, 0), 0); }
 int64_t sys_cond_signal_all(ppu_context* ctx) { return signal_cond(LV2_ARG_U32(ctx, 0), 1); }
 
-/* Preserve upstream's current broadcast fallback for signal_to. */
-int64_t sys_cond_signal_to(ppu_context* ctx) { return signal_cond(LV2_ARG_U32(ctx, 0), 1); }
+/* Wakes the named thread and no other. Measured in RPCS3: ESRCH for a condition
+ * or a thread that does not exist (id 0 and 0xFFFFFFFF too), EPERM for a thread
+ * that is not waiting on this condition, whether it never was, waits on another
+ * one, was signalled already and is on its way out, or has ended unjoined. */
+int64_t sys_cond_signal_to(ppu_context* ctx)
+{
+    const uint64_t tid = LV2_ARG_U64(ctx, 1);
+    const int exists = ppu_thread_exists(tid);
+    sys_cond_info* c = acquire_cond(LV2_ARG_U32(ctx, 0));
+    if (!c) return (int32_t)CELL_ESRCH;
+    struct sys_cond_waiter* w = c->waiters;
+    while (w && (w->tid != tid || w->signalled)) w = w->next;
+    if (w) w->signalled = 1;
+    cond_unlock(c);
+    if (w) { cond_wake(c); return CELL_OK; }
+    return (int32_t)(exists ? CELL_EPERM : CELL_ESRCH);
+}
 
 void sys_cond_init(lv2_syscall_table* tbl)
 {

@@ -63,6 +63,7 @@ typedef struct sys_mutex_info {
     uint64_t owner_tid;   /* thread_id of current owner (for recursive/error checking) */
     int      lock_count;  /* recursive lock count */
     volatile int waiters; /* threads blocked acquiring it (sys_mutex_lock, cond re-lock) */
+    int      conds;       /* condition variables made on it and not destroyed; under the table lock */
 
 #ifdef _WIN32
     CRITICAL_SECTION cs;
@@ -81,6 +82,11 @@ int64_t sys_mutex_destroy(ppu_context* ctx);
 int64_t sys_mutex_lock(ppu_context* ctx);
 int64_t sys_mutex_trylock(ppu_context* ctx);
 int64_t sys_mutex_unlock(ppu_context* ctx);
+
+/* sys_cond.c: a condition variable is made on mutex `id` (0 when there is no
+ * such mutex) or is gone again. The mutex cannot be destroyed in between. */
+int  sys_mutex_cond_attach(uint32_t id);
+void sys_mutex_cond_detach(uint32_t id);
 
 /* Registration */
 void sys_mutex_init(lv2_syscall_table* tbl);
