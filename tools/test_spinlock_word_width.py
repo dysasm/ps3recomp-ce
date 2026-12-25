@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the production sys_spinlock helpers on four-byte guest words.
 
-Extract the complete spinlock section, as test_lwcond_layout.py does for its
+Extract the complete spinlock section, as test_lwsync.py does for its
 handlers, and use the real platform atomics. An eight-byte exchange must not
 overwrite the neighboring word or fault on a four-but-not-eight-aligned lock.
 """

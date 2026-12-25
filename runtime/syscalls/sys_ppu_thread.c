@@ -158,6 +158,15 @@ int ppu_thread_exists(uint64_t tid)
     return found;
 }
 
+int32_t ppu_thread_priority(uint64_t tid)
+{
+    table_lock();
+    const ppu_thread_info* t = find_thread(tid);
+    const int32_t priority = t ? t->priority : 1000;
+    table_unlock();
+    return priority;
+}
+
 /* ---------------------------------------------------------------------------
  * Priority at thread start (PS3_PRIO_START=1, off by default)
  *

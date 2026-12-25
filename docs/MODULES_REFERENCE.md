@@ -101,15 +101,12 @@ DECLARE_PS3_MODULE(cellFoo, "cellFoo")
 
 This is the most critical module. It provides:
 
-**Lightweight Mutexes (lwmutex):**
-- Backed by `CRITICAL_SECTION` (Windows) / `pthread_mutex_t` (POSIX)
-- Up to 256 concurrent lwmutex instances in a static pool
-- Supports recursive and non-recursive modes
+**Lightweight Mutexes (lwmutex) and Condition Variables (lwcond):**
 
-**Lightweight Condition Variables (lwcond):**
-- Backed by `CONDITION_VARIABLE` (Windows) / `pthread_cond_t` (POSIX)
-- Associated with a specific lwmutex
-- Signal, broadcast, and timed wait
+The handlers titles reach are in `runtime/ppu/ppu_sysprx.cpp`; `tools/test_lwsync.py` replays what Sony's `liblv2.sprx` returned and wrote in RPCS3.
+- Recursive or not (`EDEADLK`), timeouts (`ETIMEDOUT`), `EBUSY` for destroying one in use, `EINVAL` for using a destroyed one
+- A signal wakes one waiting thread, by priority or in order of arrival as the lwmutex was created; `sys_lwcond_signal_to` wakes the named one
+- One difference on purpose: unlocking an lwmutex another thread holds releases it, where the console returns `EPERM`
 
 **Thread Functions:**
 - `sys_ppu_thread_create` — creates real host threads

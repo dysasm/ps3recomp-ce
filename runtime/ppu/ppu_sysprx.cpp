@@ -21,8 +21,6 @@ extern "C" uint64_t ps3_system_time_us(void);             /* sys_timer.c: shared
 #include <stdlib.h>
 #include <string.h>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <mutex>
 /* win32_compat.h is <windows.h> on Windows (CRITICAL_SECTION for the real
  * lwmutex exclusion) and the POSIX shims elsewhere -- Sleep, DWORD, QPC. */
@@ -99,11 +97,24 @@ static void sys_process_is_stack(ppu_context* ctx)
  * sys_lwmutex_t (big-endian, 24 bytes):
  *   +0x00 owner (u32)   +0x04 waiter (u32)   +0x08 attribute (u32)
  *   +0x0C recursive_count (u32)   +0x10 sleep_queue (u32)   +0x14 pad
- * sys_lwmutex_attribute_t: +0x00 protocol  +0x04 recursive  +0x08 name[8]
+ * The owner is a thread id, LWM_FREE or LWM_DEAD; the count is the number of
+ * locks past the first. sys_lwmutex_attribute_t: +0x00 protocol
+ * +0x04 recursive  +0x08 name[8]
+ *
+ * What the handlers return and write here, and for sys_lwcond below, was
+ * measured with Sony's liblv2.sprx running in RPCS3 (tools/test_lwsync.py
+ * replays it).
  * -----------------------------------------------------------------------*/
 #define LWM_OWNER  0x00
 #define LWM_ATTR   0x08
 #define LWM_RECUR  0x0C
+#define LWM_QUEUE  0x10
+#define LWM_FREE   0xFFFFFFFFu
+#define LWM_DEAD   0xFFFFFFFEu   /* destroyed */
+#define LWM_NOT_RECURSIVE 0x20u  /* in the attribute; 0x10 is recursive */
+enum : uint32_t { LWS_EINVAL = 0x80010002u, LWS_ESRCH = 0x80010005u, LWS_EDEADLK = 0x80010008u,
+                  LWS_EPERM = 0x80010009u, LWS_EBUSY = 0x8001000Au, LWS_ETIMEDOUT = 0x8001000Bu };
+static inline void lws_return(ppu_context* ctx, uint32_t code) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)code; }
 /* Owner id = ctx->thread_id, which is nonzero for every thread since main
  * registers as id 1 (ppu_thread_register_main). The old 0->1 fallback made
  * main alias the FIRST CREATED thread: each passed the other's recursive
@@ -126,12 +137,17 @@ static void sys_lwmutex_create(ppu_context* ctx)
     /* sys_lwmutex_t.attribute is protocol | recursive (the two words of
      * sys_lwmutex_attribute_t OR-ed together); the recursive word was dropped. */
     uint32_t recursive = attr ? vm_read32(attr + 4) : 0;
-    vm_write32(lwm + 0x00, 0);          /* owner */
+    /* FIFO, priority or retry; recursive or not. Nothing is written otherwise. */
+    if (attr && ((protocol != 1 && protocol != 2 && protocol != 4) || (recursive != 0x10 && recursive != LWM_NOT_RECURSIVE))) {
+        lws_return(ctx, LWS_EINVAL);
+        return;
+    }
+    static std::atomic<uint32_t> s_ids{0};
+    vm_write32(lwm + LWM_OWNER, LWM_FREE);
     vm_write32(lwm + 0x04, 0);          /* waiter */
     vm_write32(lwm + LWM_ATTR, protocol | recursive);
     vm_write32(lwm + LWM_RECUR, 0);     /* recursive_count */
-    vm_write32(lwm + 0x10, 0);          /* sleep_queue */
-    vm_write32(lwm + 0x14, 0);
+    vm_write32(lwm + LWM_QUEUE, 0x95000000u | (++s_ids & 0xFFFFFFu));   /* the pad after it is left alone */
     /* A recreate at a reused address must not inherit a locked slot (e.g. the
      * previous holder exited while holding): release it. Releasing a free
      * lock does nothing. */
@@ -380,6 +396,21 @@ static void lwm_release(struct LwmSlot* sl)
 volatile int g_nd_inpump = 0;
 /* syscalls/sys_ppu_thread.c: this thread is about to wait (PS3_PRIO_START). */
 extern "C" void ppu_thread_note_block(uint64_t tid);
+/* A lock or trylock that the owner word alone decides: 1 with the result in
+ * r3, for the holder's own lock and a destroyed one. Only the holder ever
+ * stamps owner=self, so this check is race-free. */
+static inline int lwm_known(ppu_context* ctx, uint32_t lwm, uint32_t self)
+{
+    const uint32_t owner = vm_fast_read32(lwm + LWM_OWNER);
+    if (owner == self) {
+        if (vm_fast_read32(lwm + LWM_ATTR) & LWM_NOT_RECURSIVE) { lws_return(ctx, LWS_EDEADLK); return 1; }
+        vm_fast_write32(lwm + LWM_RECUR, vm_fast_read32(lwm + LWM_RECUR) + 1);
+        ctx->gpr[3] = 0;
+        return 1;
+    }
+    if (owner == LWM_DEAD) { lws_return(ctx, LWS_EINVAL); return 1; }
+    return 0;
+}
 static void sys_lwmutex_lock(ppu_context* ctx)
 {
     uint32_t lwm = (uint32_t)ctx->gpr[3];
@@ -392,13 +423,7 @@ static void sys_lwmutex_lock(ppu_context* ctx)
     uint64_t timeout_us = ctx->gpr[4];
     struct LwmSlot* sl0 = lwm_slot(lwm);
     if (sl0) {
-        /* Recursive re-lock by the current holder: bump the count, no wait.
-         * Only the holder ever stamps owner=self, so this check is race-free. */
-        if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
-            vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
-            ctx->gpr[3] = 0;
-            return;
-        }
+        if (lwm_known(ctx, lwm, self)) return;
         if (!lwm_try(sl0)) {
             /* Contended: log who we're stuck behind (owner stamped at acquire),
              * then block. Bounded diagnostics for park hunts; uncapped while the
@@ -420,7 +445,7 @@ static void sys_lwmutex_lock(ppu_context* ctx)
             if (!lwm_acquire(sl0, timeout_us)) {   /* honor the timeout: ETIMEDOUT, no acquire */
                 if (lwm_trace()) fprintf(stderr, "[LWM-CONVOY] tid=%llu TIMED-OUT on lwm=0x%08X after %lldus (ETIMEDOUT, retry)\n",
                     (unsigned long long)ctx->thread_id, lwm, lwm_now_us() - _blk_start);
-                ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Bu;
+                lws_return(ctx, LWS_ETIMEDOUT);
                 return;
             }
             if (lwm_trace()) fprintf(stderr, "[LWM-CONVOY] tid=%llu ACQUIRED lwm=0x%08X after waiting %lldus\n",
@@ -430,11 +455,11 @@ static void sys_lwmutex_lock(ppu_context* ctx)
     }
     if (lwm_trace()) { struct LwmSlot* sl = lwm_find(lwm); if (sl) { sl->holder = (long)self; sl->acq_us = lwm_now_us(); sl->acq_fences = g_gcm_ref_pub_count; sl->acq_cpu_us = ppu_thread_cpu_us(self); } }
     vm_write32(lwm + LWM_OWNER, self);
-    vm_write32(lwm + LWM_RECUR, 1);
+    vm_write32(lwm + LWM_RECUR, 0);
     ctx->gpr[3] = 0;   // CELL_OK
 }
 /* Fast forms for ps3_hle_call (see ps3_hle_register_fast): a lock that is
- * free or already ours, and any unlock. A lock that has to wait, and every
+ * free or already ours, and the holder's unlock. A lock that has to wait, and every
  * call while PS3_LWMUTEX_TRACE is on, take the full handler. */
 static int sys_lwmutex_lock_fast(ppu_context* ctx)
 {
@@ -442,13 +467,10 @@ static int sys_lwmutex_lock_fast(ppu_context* ctx)
     struct LwmSlot* sl = lwm_slot(lwm);
     if (!sl || lwm_trace()) return 0;
     const uint32_t self = LWM_SELF(ctx);
-    if (vm_fast_read32(lwm + LWM_OWNER) == self && vm_fast_read32(lwm + LWM_RECUR) > 0)
-        vm_fast_write32(lwm + LWM_RECUR, vm_fast_read32(lwm + LWM_RECUR) + 1);
-    else if (lwm_try(sl)) {
-        vm_fast_write32(lwm + LWM_OWNER, self);
-        vm_fast_write32(lwm + LWM_RECUR, 1);
-    } else
-        return 0;
+    if (lwm_known(ctx, lwm, self)) return 1;
+    if (!lwm_try(sl)) return 0;
+    vm_fast_write32(lwm + LWM_OWNER, self);
+    vm_fast_write32(lwm + LWM_RECUR, 0);
     ctx->gpr[3] = 0;
     return 1;
 }
@@ -457,12 +479,12 @@ static int sys_lwmutex_unlock_fast(ppu_context* ctx)
 {
     if (lwm_trace()) return 0;
     const uint32_t lwm = (uint32_t)ctx->gpr[3];
+    if (vm_fast_read32(lwm + LWM_OWNER) != LWM_SELF(ctx)) return 0;
     const uint32_t rc = vm_fast_read32(lwm + LWM_RECUR);
-    if (rc > 1) {
+    if (rc) {
         vm_fast_write32(lwm + LWM_RECUR, rc - 1);
     } else {
-        vm_fast_write32(lwm + LWM_RECUR, 0);
-        vm_fast_write32(lwm + LWM_OWNER, 0);
+        vm_fast_write32(lwm + LWM_OWNER, LWM_FREE);
         if (struct LwmSlot* sl = lwm_slot(lwm)) lwm_release(sl);
     }
     ctx->gpr[3] = 0;
@@ -474,32 +496,37 @@ static void sys_lwmutex_trylock(ppu_context* ctx)
     uint32_t self = LWM_SELF(ctx);
     struct LwmSlot* sl0 = lwm_slot(lwm);
     if (sl0) {
-        if (vm_read32(lwm + LWM_OWNER) == self && vm_read32(lwm + LWM_RECUR) > 0) {
-            vm_write32(lwm + LWM_RECUR, vm_read32(lwm + LWM_RECUR) + 1);
-            ctx->gpr[3] = 0;
-            return;
-        }
+        if (lwm_known(ctx, lwm, self)) return;
         /* Held by another thread: lv2 answers CELL_EBUSY (0x8001000A). 0x8001000B
          * is ETIMEDOUT, which only a lock with an expired timeout returns; titles
          * that poll with trylock and check for EBUSY treat it as a hard failure. */
-        if (!lwm_try(sl0)) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Au; return; }
+        if (!lwm_try(sl0)) { lws_return(ctx, LWS_EBUSY); return; }
     }
     if (lwm_trace()) { struct LwmSlot* sl = lwm_find(lwm); if (sl) { sl->holder = (long)self; sl->acq_us = lwm_now_us(); sl->acq_fences = g_gcm_ref_pub_count; sl->acq_cpu_us = ppu_thread_cpu_us(self); } }
     vm_write32(lwm + LWM_OWNER, self);
-    vm_write32(lwm + LWM_RECUR, 1);
+    vm_write32(lwm + LWM_RECUR, 0);
     ctx->gpr[3] = 0;
 }
 static void sys_lwmutex_unlock(ppu_context* ctx)
 {
     uint32_t lwm = (uint32_t)ctx->gpr[3];
-    uint32_t rc = vm_read32(lwm + LWM_RECUR);
-    if (rc > 1) {                       /* recursive hold: count down, keep the lock */
+    struct LwmSlot* sl0 = lwm_slot(lwm);
+    const uint32_t self = LWM_SELF(ctx), owner = vm_read32(lwm + LWM_OWNER);
+    if (owner != self) {
+        if (owner == LWM_DEAD || !sl0 || sl0->state == 0) { lws_return(ctx, LWS_EPERM); return; }   /* nobody holds it */
+        /* Another thread does. The library refuses this too (EPERM, and the
+         * holder keeps it); here it still releases the lock, because a title
+         * was seen to hang when it did not. */
+        static std::atomic<int> s_n{0};
+        if (s_n.fetch_add(1) < 8) fprintf(stderr, "[LWM] tid=%u unlocks lwm=0x%08X, which tid %u holds: released (EPERM on the console) lr=0x%08X\n",
+            self, lwm, owner, (uint32_t)ctx->lr);
+    } else if (const uint32_t rc = vm_read32(lwm + LWM_RECUR)) {   /* recursive hold: count down, keep the lock */
         vm_write32(lwm + LWM_RECUR, rc - 1);
         ctx->gpr[3] = 0;
         return;
     }
     vm_write32(lwm + LWM_RECUR, 0);
-    vm_write32(lwm + LWM_OWNER, 0);
+    vm_write32(lwm + LWM_OWNER, LWM_FREE);
     if (lwm_trace()) { struct LwmSlot* sl = lwm_find(lwm);
         if (sl && sl->holder) { long long held = lwm_now_us() - sl->acq_us;
             if (held > 100000) {
@@ -527,145 +554,173 @@ static void sys_lwmutex_unlock(ppu_context* ctx)
                 fprintf(stderr, "%s\n", b); fflush(stderr);
             }
             sl->holder = 0; } }
-    /* Any thread may release (unlike a CS) -- guest code hands lwmutex
-     * ownership across threads. Unlocking a free mutex does nothing. */
-    struct LwmSlot* sl0 = lwm_slot(lwm);
     if (sl0) lwm_release(sl0);
     ctx->gpr[3] = 0;
 }
 
-/* sys_lwcond (sysPrxForUser) — guest-side condition variable, paired with an
- * lwmutex. The CRT and (newly) libsre's cellSpurs create/wait/signal these. Like
- * sys_lwmutex above, model it directly in guest memory so the args stay GUEST
- * EAs (the generic adapter would pass them raw and the C sysPrxForUser impl
- * deref'd them as host pointers -> AV during cellSpurs init). A no-op wait is
- * adequate here: the CRT/SPURS paths that reach us use these for one-shot init
- * handshakes, not long-term blocking. sys_lwcond_t is 8 bytes: +0x00 lwmutex
- * EA (be32), +0x04 lwcond_queue id (be32). Guest code reads the lwmutex word
- * directly -- FIOS treats 0 there as "wait for invalid cond" -- and anything
- * written past +0x08 lands in the next field of the caller's struct. */
+/* sys_lwcond (sysPrxForUser): a condition variable paired with an lwmutex.
+ * Handled here, like sys_lwmutex, because the arguments are guest addresses.
+ * sys_lwcond_t is 8 bytes: +0x00 lwmutex EA (be32), +0x04 lwcond_queue id
+ * (be32). Guest code reads the lwmutex word directly -- FIOS treats 0 there as
+ * "wait for invalid cond" -- and anything written past +0x08 lands in the next
+ * field of the caller's struct.
+ *
+ * A signal picks one waiting thread, which returns once it has the lwmutex
+ * again: the first of the highest priority, or the first of all under an
+ * lwmutex that is not SYS_SYNC_PRIORITY. A signal that finds nobody is lost.
+ * It used to be a counter that every waiter watched, so a signal for one
+ * thread returned CELL_OK to all of them, and not every guest loops on its
+ * predicate. Each waiter has a record on its own stack, on the list of its
+ * lwcond's id, and sleeps on its thread's event; whoever takes the record off
+ * the list, a signaller or the timeout, decides how the wait ends. */
+#define LWC_LWMUTEX 0x00
+#define LWC_QUEUE   0x04
+#define LWC_ID_TAG  0x4C000000u
+extern "C" int     ppu_thread_exists(uint64_t tid);     /* sys_ppu_thread.c */
+extern "C" int32_t ppu_thread_priority(uint64_t tid);
+struct LwcWaiter { struct LwcWaiter* next; uint32_t id, lwmutex; uint64_t tid; int32_t priority; HANDLE ev;
+                   std::atomic<int> signalled; };
+enum { LWC_LISTS = 256 };
+static struct { std::mutex mu; struct LwcWaiter* head; } s_lwc[LWC_LISTS];   /* by id, oldest first */
+
+/* The id of an lwcond that exists, else 0. */
+static uint32_t lwc_id(uint32_t lwcond)
+{
+    const uint32_t id = vm_read32(lwcond + LWC_QUEUE);
+    return (id & 0xFF000000u) == LWC_ID_TAG ? id : 0;
+}
+static void lwc_unlink(uint32_t id, struct LwcWaiter* w)
+{
+    struct LwcWaiter** at = &s_lwc[id % LWC_LISTS].head;
+    while (*at != w) at = &(*at)->next;
+    *at = w->next;
+}
+static void lwc_wake(uint32_t id, struct LwcWaiter* w)
+{
+    lwc_unlink(id, w);
+    const HANDLE ev = w->ev;   /* w is on the waiter's stack: read it first */
+    w->signalled.store(1, std::memory_order_release);
+    SetEvent(ev);
+}
 static void sys_lwcond_create(ppu_context* ctx)
 {
-    static uint32_t s_lwcond_id = 0x4C000000u;
+    static std::atomic<uint32_t> s_ids{0};
     uint32_t lwcond  = (uint32_t)ctx->gpr[3];
     uint32_t lwmutex = (uint32_t)ctx->gpr[4];
-    vm_write32(lwcond + 0x00, lwmutex);
-    vm_write32(lwcond + 0x04, ++s_lwcond_id);
+    if (vm_read32(lwmutex + LWM_OWNER) == LWM_DEAD) { lws_return(ctx, LWS_ESRCH); return; }
+    vm_write32(lwcond + LWC_LWMUTEX, lwmutex);
+    vm_write32(lwcond + LWC_QUEUE, LWC_ID_TAG | (++s_ids & 0xFFFFFFu));
     ctx->gpr[3] = 0;
 }
-static void sys_lwcond_destroy(ppu_context* ctx)    { ctx->gpr[3] = 0; }
-
-/* Wake-ups. A signal used to be a no-op and a wait a 1 ms sleep, so every
- * hand-off through an lwcond took a millisecond and a half however soon the
- * signal came. FIOS passes each read request through several threads that way
- * (client, scheduler, media thread, completion): Drakengard 3's reads went
- * out one every ~5 ms whatever their size, and a chain of small dependent
- * reads -- a sound bank's header, its tables, its data -- took that long per
- * read. Now a signal bumps a per-lwcond generation and wakes its waiters, and
- * a wait sleeps until the generation moves. The wait is still capped at
- * PS3_LWCOND_POLL_MS (default 1) so a change made some other way is seen as
- * soon as before; the guest's own loop re-checks its predicate either way.
- * PS3_LWCOND_SLEEP=1: the old fixed sleep. Keyed by the id create hands out
- * (+0x04); an lwcond made some other way waits the old way. */
-enum { LWC_TAB = 4096 };
-static std::atomic<uint32_t> s_lwc_gen[LWC_TAB];
-static std::atomic<uint32_t>* lwc_gen(uint32_t lwcond)
+static void sys_lwcond_destroy(ppu_context* ctx)
 {
-    const uint32_t id = vm_read32(lwcond + 0x04);
-    return (id & 0xFF000000u) == 0x4C000000u ? &s_lwc_gen[id & (LWC_TAB - 1)] : nullptr;
+    const uint32_t lwcond = (uint32_t)ctx->gpr[3], id = lwc_id(lwcond);
+    if (!id) { lws_return(ctx, LWS_ESRCH); return; }
+    std::lock_guard<std::mutex> lk(s_lwc[id % LWC_LISTS].mu);
+    for (struct LwcWaiter* w = s_lwc[id % LWC_LISTS].head; w; w = w->next)
+        if (w->id == id) { lws_return(ctx, LWS_EBUSY); return; }
+    vm_write32(lwcond + LWC_QUEUE, LWM_DEAD);
+    ctx->gpr[3] = 0;
 }
-#ifndef _WIN32
-static std::mutex              s_lwc_mu[64];
-static std::condition_variable s_lwc_cv[64];
-#endif
-static void lwc_wake(uint32_t lwcond)
+static void sys_lwcond_signal_some(ppu_context* ctx, int all)
 {
-    std::atomic<uint32_t>* g = lwc_gen(lwcond);
-    if (!g) return;
-    g->fetch_add(1, std::memory_order_release);
-#ifdef _WIN32
-    WakeByAddressAll((PVOID)g);
-#else
-    const size_t k = (size_t)(g - s_lwc_gen) & 63;
-    { std::lock_guard<std::mutex> lk(s_lwc_mu[k]); }
-    s_lwc_cv[k].notify_all();
-#endif
+    const uint32_t lwcond = (uint32_t)ctx->gpr[3], id = lwc_id(lwcond), lwmutex = vm_read32(lwcond + LWC_LWMUTEX);
+    if (!id || vm_read32(lwmutex + LWM_OWNER) == LWM_DEAD) { lws_return(ctx, LWS_ESRCH); return; }
+    const int by_priority = (vm_read32(lwmutex + LWM_ATTR) & 0xFu) == 2;
+    std::lock_guard<std::mutex> lk(s_lwc[id % LWC_LISTS].mu);
+    do {
+        struct LwcWaiter* pick = nullptr;
+        for (struct LwcWaiter* w = s_lwc[id % LWC_LISTS].head; w; w = w->next)
+            if (w->id == id && (!pick || (by_priority && w->priority < pick->priority))) pick = w;
+        if (!pick) break;
+        lwc_wake(id, pick);
+    } while (all);
+    ctx->gpr[3] = 0;
 }
-static int lwc_sleep_mode(void)
-{ static int v = -1; if (v < 0) v = getenv("PS3_LWCOND_SLEEP") ? 1 : 0; return v; }
-static uint32_t lwc_poll_us(void)
+static void sys_lwcond_signal(ppu_context* ctx)     { sys_lwcond_signal_some(ctx, 0); }
+static void sys_lwcond_signal_all(ppu_context* ctx) { sys_lwcond_signal_some(ctx, 1); }
+/* r4 = the thread to wake, which has to wait on this lwcond. */
+static void sys_lwcond_signal_to(ppu_context* ctx)
 {
-    static uint32_t v = 0;
-    if (!v) { const char* e = getenv("PS3_LWCOND_POLL_MS"); v = (e && atoi(e) > 0 ? (uint32_t)atoi(e) : 1u) * 1000u; }
-    return v;
+    const uint32_t lwcond = (uint32_t)ctx->gpr[3], id = lwc_id(lwcond);
+    const uint64_t tid = ctx->gpr[4];
+    if (!id || !ppu_thread_exists(tid)) { lws_return(ctx, LWS_ESRCH); return; }
+    std::lock_guard<std::mutex> lk(s_lwc[id % LWC_LISTS].mu);
+    for (struct LwcWaiter* w = s_lwc[id % LWC_LISTS].head; w; w = w->next)
+        if (w->id == id && w->tid == tid) { lwc_wake(id, w); ctx->gpr[3] = 0; return; }
+    lws_return(ctx, LWS_EPERM);
 }
-static void lwc_wait(std::atomic<uint32_t>* g, uint32_t seen, uint32_t max_us)
-{
-#ifdef _WIN32
-    WaitOnAddress((volatile VOID*)g, &seen, sizeof seen, (max_us + 999) / 1000);
-#else
-    const size_t k = (size_t)(g - s_lwc_gen) & 63;
-    std::unique_lock<std::mutex> lk(s_lwc_mu[k]);
-    s_lwc_cv[k].wait_for(lk, std::chrono::microseconds(max_us),
-                         [&] { return g->load(std::memory_order_acquire) != seen; });
-#endif
-}
-
-static void sys_lwcond_signal(ppu_context* ctx)     { lwc_wake((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
-static void sys_lwcond_signal_all(ppu_context* ctx) { lwc_wake((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
-static void sys_lwcond_signal_to(ppu_context* ctx)  { lwc_wake((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
-/* Release the paired lwmutex, wait for a signal (or the poll interval, or the
- * guest's own timeout if shorter), reacquire. The guest's while(!predicate)
- * loop re-checks. Handles the common single (non-recursive) hold. */
+/* r4 = timeout in microseconds, 0 = none. The lwmutex is held again on return,
+ * as deep as before, ETIMEDOUT included. */
 static void sys_lwcond_wait(ppu_context* ctx)
 {
-    uint32_t lwcond  = (uint32_t)ctx->gpr[3];
+    const uint32_t lwcond = (uint32_t)ctx->gpr[3], lwmutex = vm_read32(lwcond + LWC_LWMUTEX), self = LWM_SELF(ctx);
     const uint64_t timeout_us = ctx->gpr[4];
-    uint32_t lwmutex = vm_read32(lwcond + 0x00);
+    if (vm_read32(lwmutex + LWM_OWNER) != self) { lws_return(ctx, LWS_EPERM); return; }
+    const uint32_t id = lwc_id(lwcond);
     struct LwmSlot* sl = lwm_slot(lwmutex);
-    if (sl) {
-        std::atomic<uint32_t>* g = lwc_sleep_mode() ? nullptr : lwc_gen(lwcond);
-        const uint32_t seen = g ? g->load(std::memory_order_acquire) : 0;   /* before the unlock: no lost signal */
-        uint32_t own = vm_read32(lwmutex + LWM_OWNER);
-        uint32_t rc  = vm_read32(lwmutex + LWM_RECUR);
-        vm_write32(lwmutex + LWM_RECUR, 0);
-        vm_write32(lwmutex + LWM_OWNER, 0);
-        ppu_thread_note_block(ctx->thread_id);
-        lwm_release(sl);
-        int timed_out = 0;
-        if (g) {
-            /* Return only once signalled (the generation moved) or, with a
-             * guest timeout, at its end with ETIMEDOUT -- as lv2 does. The
-             * poll interval only bounds each host wait. Returning CELL_OK at
-             * every poll interval was a spurious wake-up, and not every guest
-             * loops on its predicate: PhyreEngine's event wait (a PhyreEngine title 0x2BCC30) takes a 0 return as "set", so its render thread
-             * ran ahead of the 16-slot command ring the main thread fills, and
-             * the main thread then waited for ever for a command completion
-             * (the intermittent boot freeze). PS3_LWCOND_SPURIOUS=1: the old
-             * return-after-one-interval behaviour. */
-            static int spurious = -1;
-            if (spurious < 0) spurious = getenv("PS3_LWCOND_SPURIOUS") ? 1 : 0;
-            const long long t0 = lwm_now_us();
-            for (;;) {
-                if (g->load(std::memory_order_acquire) != seen) break;
-                uint32_t max_us = lwc_poll_us();
-                if (timeout_us) {
-                    const long long el = lwm_now_us() - t0;
-                    if (el >= (long long)timeout_us) { timed_out = 1; break; }
-                    if ((uint64_t)(timeout_us - (uint64_t)el) < max_us) max_us = (uint32_t)(timeout_us - (uint64_t)el);
-                }
-                lwc_wait(g, seen, max_us);
-                if (spurious) break;
-            }
-        } else {
-            Sleep(1);
-        }
-        lwm_acquire(sl, 0);
-        vm_write32(lwmutex + LWM_OWNER, own);
-        vm_write32(lwmutex + LWM_RECUR, rc ? rc : 1);
-        if (timed_out) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Bu; return; }   /* CELL_ETIMEDOUT */
+    if (!id || !sl) { lws_return(ctx, LWS_ESRCH); return; }
+
+    struct LwcWaiter w = { nullptr, id, lwmutex, ctx->thread_id, ppu_thread_priority(ctx->thread_id), lwm_thread_event(), {0} };
+    std::mutex& mu = s_lwc[id % LWC_LISTS].mu;
+    {   /* on the list before the lwmutex goes: no lost signal */
+        std::lock_guard<std::mutex> lk(mu);
+        struct LwcWaiter** at = &s_lwc[id % LWC_LISTS].head;
+        while (*at) at = &(*at)->next;
+        *at = &w;
     }
-    ctx->gpr[3] = 0;
+    const uint32_t depth = vm_read32(lwmutex + LWM_RECUR);
+    vm_write32(lwmutex + LWM_RECUR, 0);
+    vm_write32(lwmutex + LWM_OWNER, LWM_FREE);
+    ppu_thread_note_block(ctx->thread_id);
+    lwm_release(sl);
+
+    const long long until = timeout_us ? lwm_now_us() + (long long)(timeout_us < (1ull << 48) ? timeout_us : 1ull << 48) : 0;
+    int timed_out = 0;
+    while (!w.signalled.load(std::memory_order_acquire)) {
+        DWORD ms = INFINITE;
+        if (until) {
+            const long long left = until - lwm_now_us();
+            if (left <= 0) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (!w.signalled.load(std::memory_order_acquire)) { lwc_unlink(id, &w); timed_out = 1; }
+                break;
+            }
+            const unsigned long long m = ((unsigned long long)left + 999) / 1000;
+            ms = m > 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)m;
+        }
+        WaitForSingleObject(w.ev, ms);   /* a stale signal just loops */
+    }
+    lwm_acquire(sl, 0);
+    vm_write32(lwmutex + LWM_OWNER, self);
+    vm_write32(lwmutex + LWM_RECUR, depth);
+    lws_return(ctx, timed_out ? LWS_ETIMEDOUT : 0);
+}
+
+/* EBUSY while a thread holds it. While one waits on an lwcond of it, the
+ * library's call did not return in RPCS3; EBUSY here, rather than a waiter
+ * that can never be woken. */
+static void sys_lwmutex_destroy(ppu_context* ctx)
+{
+    const uint32_t lwm = (uint32_t)ctx->gpr[3];
+    { static long long _n=0; _n++;
+      if (getenv("LWM_COUNT") && (_n<=24 || (_n%50000)==0))
+        fprintf(stderr, "[LWM] destroy #%lld lwm=0x%08X r4=0x%08X r5=0x%08X\n", _n,
+                lwm, (uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[5]); }
+    if (vm_read32(lwm + LWM_OWNER) == LWM_DEAD) { lws_return(ctx, LWS_EINVAL); return; }
+    struct LwmSlot* sl = lwm_slot(lwm);
+    if (sl && !lwm_try(sl)) { lws_return(ctx, LWS_EBUSY); return; }
+    int waited = 0;
+    for (int i = 0; i < LWC_LISTS && !waited; i++) {
+        std::lock_guard<std::mutex> lk(s_lwc[i].mu);
+        for (struct LwcWaiter* w = s_lwc[i].head; w; w = w->next) waited |= w->lwmutex == lwm;
+    }
+    if (!waited) {
+        vm_write32(lwm + LWM_OWNER, LWM_DEAD);
+        vm_write32(lwm + LWM_RECUR, 0);
+    }
+    if (sl) lwm_release(sl);
+    lws_return(ctx, waited ? LWS_EBUSY : 0);
 }
 
 /* sys_ppu_thread_get_id(vm::ptr<u64> id) -> *id = calling thread's real id.
@@ -730,15 +785,6 @@ static void sys_mmapper_allocate_memory_from_container(ppu_context* ctx)
 
 /* A handful of CRT helpers the early boot tends to hit; accept and continue. */
 static void crt_ok(ppu_context* ctx) { ctx->gpr[3] = 0; }
-static void sys_lwmutex_destroy_counted(ppu_context* ctx)
-{
-    { static long long _n=0; _n++;
-      if (getenv("LWM_COUNT") && (_n<=24 || (_n%50000)==0))
-        fprintf(stderr, "[LWM] destroy #%lld lwm=0x%08X r4=0x%08X r5=0x%08X\n", _n,
-                (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[5]); }
-    ctx->gpr[3] = 0;
-}
-
 /* Real preemptive thread create/exit live in the lv2 syscall layer
  * (syscalls/sys_ppu_thread.c) and spawn a host thread that runs the guest
  * entry through the recompiled code. The CRT also reaches them as
@@ -1252,7 +1298,7 @@ extern "C" void ppu_sysprx_register(void)
 
     /* Lightweight mutex family (guards global/singleton init in the CRT). */
     ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_create"),  "sys_lwmutex_create",  sys_lwmutex_create);
-    ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_destroy"), "sys_lwmutex_destroy", sys_lwmutex_destroy_counted);
+    ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_destroy"), "sys_lwmutex_destroy", sys_lwmutex_destroy);
     ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_lock"),    "sys_lwmutex_lock",    sys_lwmutex_lock);
     ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_unlock"),  "sys_lwmutex_unlock",  sys_lwmutex_unlock);
     ps3_hle_register_ctx(ps3_compute_nid("sys_lwmutex_trylock"), "sys_lwmutex_trylock", sys_lwmutex_trylock);

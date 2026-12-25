@@ -108,6 +108,8 @@ uint64_t ppu_thread_register_main(void);
 void ppu_thread_note_block(uint64_t tid);
 /* Whether `tid` names a thread: running, or ended and not joined yet. */
 int ppu_thread_exists(uint64_t tid);
+/* Its priority, 0 the highest; 1000 for a thread not in the table. */
+int32_t ppu_thread_priority(uint64_t tid);
 /* Set the executable's validated PROC_PARAM priority before main dispatch. */
 uint64_t ppu_thread_register_main_priority(int32_t priority);
 int64_t sys_ppu_thread_exit(ppu_context* ctx);
