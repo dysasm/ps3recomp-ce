@@ -472,6 +472,32 @@ int main(int argc, char** argv)
         check("FACING FP HLSL", g_hlsl, "input._rsx_front ? float4(1,1,1,1) : float4(-1,-1,-1,-1)");
         if (translate("FACING FP", RSX_SHADER_STAGE_FRAGMENT) == 0)
             check("FACING FP MSL", g_msl, "[[front_facing]]");
+        check_absent("FACING FP HLSL", g_hlsl, "_rsx_pk4ub");
+    }
+
+    /* ---- fragment program: PK4UB r0, COL0 ; UPG r0, r0 ---------------------
+     * Pack/unpack pair used for sRGB<->linear conversion. The packed word is
+     * carried in r0's bits (asfloat), and the unpack reads them back (asuint). */
+    {
+        u8 fp[32];
+        rsx_test_fp_instr(fp,
+                          RSX_TEST_FP_OPC(0x27 /* PK4UB */) | RSX_TEST_FP_MASK_XYZW |
+                          RSX_TEST_FP_INSRC_COL0 | RSX_TEST_FP_OUTREG(0),
+                          RSX_TEST_FP_SRC_INPUT | RSX_TEST_FP_SWZ_IDENT);
+        rsx_test_fp_instr(fp + 16,
+                          RSX_TEST_FP_OPC(0x2D /* UPG */) | RSX_TEST_FP_MASK_XYZW |
+                          RSX_TEST_FP_OUTREG(0) | RSX_TEST_FP_END,
+                          /* src0 reg_type 0 (temp), reg 0 */ RSX_TEST_FP_SWZ_IDENT);
+        check_count("pack FP", rsx_fp_decompile_buffered_ex(fp, sizeof fp, 0x40u, 0,
+                                                            g_hlsl, sizeof g_hlsl, NULL), 2);
+        check("pack FP HLSL", g_hlsl, "asfloat(_rsx_pk4ub((input.col0).xyzw))");
+        check("pack FP HLSL", g_hlsl, "_rsx_srgb2lin(_rsx_up4ub(((r[0]).xyzw).x))");
+        check("pack FP HLSL", g_hlsl, "uint   _rsx_pk4ub(float4 v)");
+        check("pack FP HLSL", g_hlsl, "float4 _rsx_srgb2lin(float4 cs)");
+        if (translate("pack FP", RSX_SHADER_STAGE_FRAGMENT) == 0) {
+            check("pack FP MSL", g_msl, "fragment ");
+            check("pack FP MSL", g_msl, "[[color(0)]]");
+        }
     }
 
     /* ---- fragment program: MOV r0, TC8 / TC9 ------------------------------
