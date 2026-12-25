@@ -380,10 +380,24 @@ static int audio_backend_init(void)
         printf("[cellAudio] Failed to get render client: 0x%08lX\n", hr);
         s_wasapi_client->lpVtbl->Release(s_wasapi_client);
         s_wasapi_client = NULL;
+        if (s_wasapi_event) { CloseHandle(s_wasapi_event); s_wasapi_event = NULL; }
+        CoTaskMemFree(s_endpoint_id);
+        s_endpoint_id = NULL;
         return -1;
     }
 
-    s_wasapi_client->lpVtbl->Start(s_wasapi_client);
+    hr = s_wasapi_client->lpVtbl->Start(s_wasapi_client);
+    if (FAILED(hr)) {
+        printf("[cellAudio] WASAPI Start failed: 0x%08lX\n", hr);
+        s_wasapi_render->lpVtbl->Release(s_wasapi_render);
+        s_wasapi_render = NULL;
+        s_wasapi_client->lpVtbl->Release(s_wasapi_client);
+        s_wasapi_client = NULL;
+        if (s_wasapi_event) { CloseHandle(s_wasapi_event); s_wasapi_event = NULL; }
+        CoTaskMemFree(s_endpoint_id);
+        s_endpoint_id = NULL;
+        return -1;
+    }
     return 0;
 }
 
