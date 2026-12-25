@@ -8,6 +8,7 @@
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
 uint32_t ppu_hle_inject_base = 0x20000000u;
+void vm_watch_unarm(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 extern uint32_t g_sys_mem_bump_ptr;
 static lv2_syscall_table table;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)

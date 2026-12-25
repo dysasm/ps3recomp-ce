@@ -737,6 +737,11 @@ if(PS3RECOMP_BUILD_TESTS)
     endif()
     add_test(NAME vm_preserve COMMAND test_vm_preserve)
     set_tests_properties(vm_preserve PROPERTIES TIMEOUT 60)
+    # Unarming freed blocks restores write access and clears watch state.
+    add_executable(test_vm_watch_unarm tests/test_vm_watch_unarm.c runtime/platform/vm_watch.c)
+    target_include_directories(test_vm_watch_unarm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME vm_watch_unarm COMMAND test_vm_watch_unarm)
+    set_tests_properties(vm_watch_unarm PROPERTIES TIMEOUT 60)
     # sys_memory_allocate's room check on sizes that carry past 4 GB.
     add_executable(test_sys_memory_wrap tests/test_sys_memory_wrap.c
         runtime/syscalls/sys_memory.c runtime/memory/vm_watch.c)
