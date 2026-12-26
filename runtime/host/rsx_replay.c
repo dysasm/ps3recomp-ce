@@ -76,6 +76,10 @@ static int setenv(const char* k, const char* v, int overwrite)
 static int unsetenv(const char* k) { return _putenv_s(k, "") ? -1 : 0; }
 #else
 #include <sys/mman.h>
+#ifdef __linux__
+/* Linux: the Vulkan draw engine, in a window of its own. */
+#include "../../libs/video/rsx_vulkan_engine.h"
+#endif
 #endif
 
 #include "ps3emu/ps3types.h"
@@ -612,6 +616,10 @@ int main(int argc, char** argv)
                    : rsx_d3d12_engine_init(1280, 720, "rsx_replay") != 0) {
         fprintf(stderr, "%s engine backend init failed\n", use_vulkan ? "Vulkan" : "D3D12"); return 1;
     }
+#elif defined(__linux__)
+    if (rsx_vulkan_engine_init(1280, 720, "rsx_replay") != 0) {
+        fprintf(stderr, "Vulkan engine backend init failed\n"); return 1;
+    }
 #else
     if (rsx_metal_backend_init(1280, 720, "rsx_replay") != 0) {
         fprintf(stderr, "Metal backend init failed\n"); return 1;
@@ -790,6 +798,8 @@ int main(int argc, char** argv)
     free(s_mem);
 #ifdef _WIN32
     if (use_vulkan) rsx_vulkan_engine_shutdown(); else rsx_d3d12_engine_shutdown();
+#elif defined(__linux__)
+    rsx_vulkan_engine_shutdown();
 #endif
     return 0;
 }

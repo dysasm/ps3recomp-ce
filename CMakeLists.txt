@@ -1209,7 +1209,8 @@ if(UNIX)
 
     # Frame replay: a capture (RSX_CAPTURE=...) played back through the draw
     # engine and the headless Metal backend with no game -- see rsx_replay.c.
-    if(APPLE AND ZLIB_FOUND)
+    # (Linux: through the Vulkan draw engine.)
+    if(ZLIB_FOUND AND (APPLE OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PS3RECOMP_RSX_VULKAN)))
         add_executable(rsx_replay
             runtime/host/rsx_replay.c
             runtime/host/host_stubs.c
