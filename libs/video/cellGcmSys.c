@@ -2339,6 +2339,197 @@ static int gcm_spu_put_kick_on(void)
     return s_spu_put_kick;
 }
 
+/* NV406E SEMAPHORE_ACQUIRE switches (docs/GCM_SEMAPHORE_ACQUIRE.md), read
+ * together at the first acquire the walker meets:
+ *
+ *   GCM_SEMA_ACQUIRE=1        hold the walker until the label matches.
+ *   GCM_SEMA_ACQUIRE_MS=<ms>  bound on one held acquire (unset or 0: none).
+ *   GCM_SEMA_ACQUIRE_LABELS=<offset>[,<offset>...]
+ *                             with GCM_SEMA_ACQUIRE=1, hold only on these label
+ *                             offsets; an acquire on any other label passes at
+ *                             once, as with GCM_SEMA_ACQUIRE unset.
+ *   GCM_SEMA_KICK=1           while the walker is held on an acquire, an SPU
+ *                             transfer that writes that label wakes it at once,
+ *                             and its idle wait is at most 1 ms, so a label any
+ *                             other writer sets is seen within about a
+ *                             millisecond instead of at the next kick or idle tick.
+ *   GCM_SEMA_STATS=1          one [SEMA stats] line every 5 s, per label.
+ *
+ * Every one of them is off unless set. None changes which value an acquire
+ * waits for: scope decides whether a label holds the walker at all, and the
+ * kick only shortens how long the walker takes to notice a write. */
+enum { GCM_SEMA_SCOPE_MAX = 16, GCM_SEMA_STAT_LABELS = 8 };
+static struct {
+    int active;
+    u32 packet_io, argument_ea, offset, value;
+    unsigned long long started_ms;
+    unsigned long long started_us;   /* GCM_SEMA_STATS: when the hold began */
+} s_sema_wait;
+static struct {
+    int read;
+    int block;                 /* GCM_SEMA_ACQUIRE */
+    unsigned bound_ms;         /* GCM_SEMA_ACQUIRE_MS */
+    unsigned scope_n;          /* GCM_SEMA_ACQUIRE_LABELS; 0: every label */
+    u32 scope[GCM_SEMA_SCOPE_MAX];
+    int stats;                 /* GCM_SEMA_STATS */
+} s_sema_cfg;
+/* GCM_SEMA_KICK, read by SPU threads in gcm_note_spu_put: -1 until the walker
+ * reads the switches, then 0 or 1. */
+static int s_sema_kick = -1;
+/* The label the walker is held on (guest EA), and the value it waits for;
+ * 0: not held. Set by the walker when a pass stops on an acquire, taken by
+ * the transfer that writes it, cleared when the next pass starts. */
+static _Atomic u32 s_sema_kick_ea, s_sema_kick_want;
+static _Atomic unsigned long long s_sema_kicks, s_sema_self_kicks;
+unsigned long long ps3_qpc_us(void);
+
+static u32 gcm_sema_scope_parse(const char* s, u32* out, unsigned max, unsigned* n)
+{
+    unsigned bad = 0;
+    *n = 0;
+    while (s && *s) {
+        while (*s == ',' || *s == ' ' || *s == ';') s++;
+        if (!*s) break;
+        char* end = NULL;
+        const unsigned long v = strtoul(s, &end, 0);
+        if (end == s || v > 0xFFFFul || (*end && *end != ',' && *end != ' ' && *end != ';')) {
+            bad++;
+            while (*s && *s != ',' && *s != ' ' && *s != ';') s++;
+            continue;
+        }
+        if (*n < max) out[(*n)++] = (u32)v;
+        else bad++;
+        s = end;
+    }
+    return bad;
+}
+
+static void gcm_sema_config(void)
+{
+    if (s_sema_cfg.read) return;
+    const char* e = getenv("GCM_SEMA_ACQUIRE");
+    const char* t = getenv("GCM_SEMA_ACQUIRE_MS");
+    const char* l = getenv("GCM_SEMA_ACQUIRE_LABELS");
+    const char* k = getenv("GCM_SEMA_KICK");
+    const char* st = getenv("GCM_SEMA_STATS");
+    s_sema_cfg.block = e ? atoi(e) : 0;
+    s_sema_cfg.bound_ms = t ? (unsigned)atoi(t) : 0;
+    s_sema_cfg.stats = st && *st && strcmp(st, "0") != 0;
+    if (l && *l) {
+        const u32 bad = gcm_sema_scope_parse(l, s_sema_cfg.scope, GCM_SEMA_SCOPE_MAX, &s_sema_cfg.scope_n);
+        if (bad)
+            fprintf(stderr, "[SEMA] GCM_SEMA_ACQUIRE_LABELS=%s: %u entr%s not understood (label offsets 0..0xFFFF,"
+                            " at most %d), ignored\n", l, bad, bad == 1 ? "y" : "ies", GCM_SEMA_SCOPE_MAX);
+        if (!s_sema_cfg.scope_n)
+            fprintf(stderr, "[SEMA] GCM_SEMA_ACQUIRE_LABELS names no label: every label is held\n");
+    }
+    if (s_sema_cfg.block && (s_sema_cfg.scope_n || s_sema_cfg.stats || (k && *k && strcmp(k, "0")))) {
+        fprintf(stderr, "[SEMA] acquire: holds on %s, bound %u ms%s%s\n",
+                s_sema_cfg.scope_n ? "the listed labels" : "every label", s_sema_cfg.bound_ms,
+                k && *k && strcmp(k, "0") ? ", SPU label writes wake the walker" : "",
+                s_sema_cfg.stats ? ", stats every 5 s" : "");
+        for (unsigned i = 0; i < s_sema_cfg.scope_n; i++)
+            fprintf(stderr, "[SEMA]   held label offset 0x%X\n", s_sema_cfg.scope[i]);
+    } else if (!s_sema_cfg.block && (s_sema_cfg.scope_n || (k && *k && strcmp(k, "0")))) {
+        fprintf(stderr, "[SEMA] GCM_SEMA_ACQUIRE_LABELS and GCM_SEMA_KICK act only with GCM_SEMA_ACQUIRE=1:"
+                        " every acquire passes at once\n");
+    }
+    s_sema_cfg.read = 1;
+    __atomic_store_n(&s_sema_kick, (s_sema_cfg.block && k && *k && strcmp(k, "0")) ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static int gcm_sema_in_scope(u32 offset)
+{
+    if (!s_sema_cfg.scope_n) return 1;
+    for (unsigned i = 0; i < s_sema_cfg.scope_n; i++)
+        if (s_sema_cfg.scope[i] == (offset & 0xFFFFu)) return 1;
+    return 0;
+}
+
+enum { GCM_SEMA_END_AT_ONCE, GCM_SEMA_END_UNSCOPED, GCM_SEMA_END_SATISFIED, GCM_SEMA_END_TIMEOUT };
+static struct {
+    u32 offset;
+    unsigned long long n[4], held_us, max_us;
+} s_sema_stat[GCM_SEMA_STAT_LABELS + 1];
+static unsigned s_sema_stat_n;
+static unsigned long long s_sema_stat_t0_us, s_sema_stat_kicks0, s_sema_stat_self0;
+
+static void gcm_sema_stats_print(unsigned long long now)
+{
+    const unsigned long long kicks = atomic_load(&s_sema_kicks), self = atomic_load(&s_sema_self_kicks);
+    fprintf(stderr, "[SEMA stats] %.1f s: kicks=%llu self_kicks=%llu",
+            (double)(now - s_sema_stat_t0_us) / 1e6, kicks - s_sema_stat_kicks0, self - s_sema_stat_self0);
+    for (unsigned i = 0; i <= GCM_SEMA_STAT_LABELS; i++) {
+        if (i == GCM_SEMA_STAT_LABELS ? !(s_sema_stat[i].n[0] | s_sema_stat[i].n[1] | s_sema_stat[i].n[2] |
+                                          s_sema_stat[i].n[3])
+                                      : i >= s_sema_stat_n) continue;
+        if (i == GCM_SEMA_STAT_LABELS) fprintf(stderr, "; other:");
+        else fprintf(stderr, "; off=0x%X:", s_sema_stat[i].offset);
+        fprintf(stderr, " at_once=%llu unscoped=%llu satisfied=%llu timed_out=%llu held_ms=%.1f max_ms=%.1f",
+                s_sema_stat[i].n[GCM_SEMA_END_AT_ONCE], s_sema_stat[i].n[GCM_SEMA_END_UNSCOPED],
+                s_sema_stat[i].n[GCM_SEMA_END_SATISFIED], s_sema_stat[i].n[GCM_SEMA_END_TIMEOUT],
+                (double)s_sema_stat[i].held_us / 1000.0, (double)s_sema_stat[i].max_us / 1000.0);
+    }
+    fputc('\n', stderr);
+    for (unsigned i = 0; i <= GCM_SEMA_STAT_LABELS; i++) {
+        memset(s_sema_stat[i].n, 0, sizeof s_sema_stat[i].n);
+        s_sema_stat[i].held_us = s_sema_stat[i].max_us = 0;
+    }
+    s_sema_stat_t0_us = now;
+    s_sema_stat_kicks0 = kicks;
+    s_sema_stat_self0 = self;
+}
+
+static void gcm_sema_stat(u32 offset, int end, unsigned long long held_us)
+{
+    if (!s_sema_cfg.stats) return;
+    const unsigned long long now = ps3_qpc_us();
+    if (!s_sema_stat_t0_us) {
+        s_sema_stat_t0_us = now;
+        s_sema_stat_kicks0 = atomic_load(&s_sema_kicks);
+        s_sema_stat_self0 = atomic_load(&s_sema_self_kicks);
+    }
+    unsigned i = 0;
+    offset &= 0xFFFFu;
+    while (i < s_sema_stat_n && s_sema_stat[i].offset != offset) i++;
+    if (i == s_sema_stat_n) {
+        if (s_sema_stat_n < GCM_SEMA_STAT_LABELS) s_sema_stat[s_sema_stat_n++].offset = offset;
+        else i = GCM_SEMA_STAT_LABELS;
+    }
+    s_sema_stat[i].n[end]++;
+    s_sema_stat[i].held_us += held_us;
+    if (held_us > s_sema_stat[i].max_us) s_sema_stat[i].max_us = held_us;
+    if (now - s_sema_stat_t0_us >= 5000000ull) gcm_sema_stats_print(now);
+}
+
+/* GCM_SEMA_KICK: the walker is about to stop on an acquire of `want` at the
+ * label `ea`. Publish it, then look at the label again: a write that landed
+ * between the walker's read and the store above found nothing armed, so the
+ * walker kicks itself. */
+static void gcm_sema_kick_arm(u32 ea, u32 want)
+{
+    if (__atomic_load_n(&s_sema_kick, __ATOMIC_ACQUIRE) <= 0 || !ea) return;
+    atomic_store(&s_sema_kick_want, want);
+    atomic_store(&s_sema_kick_ea, ea);
+    if (vm_read32(ea) == want && atomic_exchange(&s_sema_kick_ea, 0u)) {
+        atomic_fetch_add(&s_sema_self_kicks, 1ull);
+        gcm_walker_wake();
+    }
+}
+
+static void gcm_sema_kick_put(u32 ea, u32 size)
+{
+    /* Pairs with gcm_sema_kick_arm: either this load sees the armed label,
+     * or the walker's reread sees this write. */
+    atomic_thread_fence(memory_order_seq_cst);
+    u32 le = atomic_load_explicit(&s_sema_kick_ea, memory_order_relaxed);
+    if (!le || le - ea >= size) return;
+    if (vm_read32(le) != atomic_load_explicit(&s_sema_kick_want, memory_order_relaxed)) return;
+    if (!atomic_compare_exchange_strong(&s_sema_kick_ea, &le, 0u)) return;
+    atomic_fetch_add(&s_sema_kicks, 1ull);
+    gcm_walker_wake();
+}
+
 void gcm_note_spu_put(u32 ea, u32 size)
 {
     /* [ea, ea + size) covers the put word (unsigned: a transfer below it wraps). */
@@ -2346,6 +2537,7 @@ void gcm_note_spu_put(u32 ea, u32 size)
         atomic_fetch_add_explicit(&s_spu_put_kicks, 1ull, memory_order_relaxed);
         gcm_walker_wake();
     }
+    if (__atomic_load_n(&s_sema_kick, __ATOMIC_ACQUIRE) > 0 && size) gcm_sema_kick_put(ea, size);   /* GCM_SEMA_KICK */
     if (!size || size > 0x40000u) return;
     u32 room = 0;
     u32 io = gcm_ea2io_range(ea, &room);
@@ -2630,6 +2822,11 @@ void cellGcm_put_on_store(void)
  * someone does. */
 void cellGcm_fifo_kick_wait(unsigned ms)
 {
+    /* GCM_SEMA_KICK: held on an acquire whose label may be set by a writer
+     * that kicks nothing (a PPU store), look again within about 1 ms. */
+    if (__atomic_load_n(&s_sema_kick, __ATOMIC_ACQUIRE) > 0 && ms > 1 &&
+        atomic_load_explicit(&s_sema_kick_ea, memory_order_relaxed))
+        ms = 1;
     static int on = -1;
     if (on < 0) { const char* e = getenv("GCM_FIFO_KICK"); on = (e && *e == '0') ? 0 : 1; }
     HANDLE ev = on ? (HANDLE)cellGcm_fifo_kick_event() : NULL;
@@ -3256,6 +3453,7 @@ static int gcm_fifo_packets(u32 put, int max, u32 last_subch)
  * RSX-thread profiles, so each is read once and cached, like the other knobs. */
 static void gcm_rsx_process_fifo_unlocked(void)
 {
+    if (__atomic_load_n(&s_sema_kick, __ATOMIC_ACQUIRE) > 0) atomic_store(&s_sema_kick_ea, 0u);
     { static unsigned _n = 0; static unsigned long long _t0 = 0;
       extern unsigned long long ps3_ms_now(void);
       _n++;
@@ -3805,6 +4003,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         ps3_trace_span(PS3_TR_RSX_SEMA_WAIT, s_tr_sema_t0, ps3_trace_now(), s_sema_offset, v);
                         s_tr_sema_t0 = 0;
                     }
+                    if (m == 0x68u && vm_read32(la) == v) {
+                        const int held = s_sema_wait.active && s_sema_wait.packet_io == s_fifo_getoff &&
+                                         s_sema_wait.argument_ea == dea;
+                        if (s_sema_cfg.stats)
+                            gcm_sema_stat(s_sema_offset, held ? GCM_SEMA_END_SATISFIED : GCM_SEMA_END_AT_ONCE,
+                                          held ? ps3_qpc_us() - s_sema_wait.started_us : 0);
+                        if (held) s_sema_wait.active = 0;
+                    }
                     if (m == 0x64u)      s_sema_offset = v;
                     else if (m == 0x6Cu) {
                         /* The RSX has fetched past a RELEASE before its
@@ -3829,34 +4035,48 @@ static void gcm_rsx_process_fifo_unlocked(void)
             /* GCM_SEMA_ACQUIRE=1 makes ACQUIRE actually block, which is what
              * the hardware does. Off by default: a title whose label nothing
              * ever writes would wedge the drain permanently, and RELEASE on
-             * its own is the half that unblocks a waiting guest. */
-            static int blk = -1; static unsigned blk_ms;
-            if (blk < 0) { const char* e = getenv("GCM_SEMA_ACQUIRE"); blk = e ? atoi(e) : 0;
-                           const char* t = getenv("GCM_SEMA_ACQUIRE_MS"); blk_ms = t ? (unsigned)atoi(t) : 0; }
-            if (blk) {
+             * its own is the half that unblocks a waiting guest.
+             * GCM_SEMA_ACQUIRE_LABELS narrows the hold to the listed labels:
+             * an acquire on any other one passes at once, as with the switch
+             * off (gcm_sema_config). */
+            gcm_sema_config();
+            if (s_sema_cfg.block && gcm_sema_in_scope(s_sema_offset)) {
                 /* GCM_SEMA_ACQUIRE_MS=<ms>: a bounded wait. The hardware waits
-                 * for ever; an emulated producer that never comes (a boot-time
-                 * label nobody services yet) would wedge the drain, so after
-                 * <ms> on the same acquire it is consumed and said so. inFAMOUS 2
-                 * acquires a label its SPU lighting writes each frame: waiting
-                 * here is what orders the RSX's sampling after that write. */
-                static u32 b_off, b_val; static unsigned long long b_t0;
+                 * for ever; an emulated producer that never comes would wedge
+                 * the drain, so after <ms> on the same acquire it is consumed
+                 * and logged. */
                 extern unsigned long long ps3_ms_now(void);
                 const unsigned long long now = ps3_ms_now();
-                if (!b_t0 || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; b_t0 = now; }
-                if (!blk_ms || now - b_t0 < blk_ms) {
+                const unsigned blk_ms = s_sema_cfg.bound_ms;
+                if (!s_sema_wait.active || s_sema_wait.packet_io != s_fifo_getoff ||
+                    s_sema_wait.argument_ea != dea || s_sema_wait.offset != s_sema_offset ||
+                    s_sema_wait.value != v) {
+                    s_sema_wait.active = 1;
+                    s_sema_wait.packet_io = s_fifo_getoff;
+                    s_sema_wait.argument_ea = dea;
+                    s_sema_wait.offset = s_sema_offset;
+                    s_sema_wait.value = v;
+                    s_sema_wait.started_ms = now;
+                    s_sema_wait.started_us = s_sema_cfg.stats ? ps3_qpc_us() : 0;
+                }
+                if (!blk_ms || now - s_sema_wait.started_ms < blk_ms) {
                     if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
                     if (!s_tr_sema_t0 && ps3_trace_on()) s_tr_sema_t0 = ps3_trace_now();
+                    gcm_sema_kick_arm(la, v);   /* GCM_SEMA_KICK */
                     sem_blocked = 1; break;
                 }
                 { static int tn; if (PS3_LOG_FIRST(tn, 12))
                     fprintf(stderr, "[SEMA] acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n",
                             s_sema_offset, v, blk_ms, vm_read32(la)); }
-                b_t0 = 0;
+                if (s_sema_cfg.stats)
+                    gcm_sema_stat(s_sema_offset, GCM_SEMA_END_TIMEOUT, ps3_qpc_us() - s_sema_wait.started_us);
+                s_sema_wait.active = 0;
                 if (s_tr_sema_t0) {   /* PS3RECOMP_TRACE: the bounded wait ended without the value */
                     ps3_trace_span(PS3_TR_RSX_SEMA_WAIT, s_tr_sema_t0, ps3_trace_now(), s_sema_offset, v);
                     s_tr_sema_t0 = 0;
                 }
+            } else if (s_sema_cfg.stats) {
+                gcm_sema_stat(s_sema_offset, s_sema_cfg.block ? GCM_SEMA_END_UNSCOPED : GCM_SEMA_END_AT_ONCE, 0);
             }
         }
                 }
