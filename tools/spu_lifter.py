@@ -703,6 +703,11 @@ class SPULifter:
         # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
         # each merged chunk entry hands back to the drain when one is pending.
         merged_starts = {a for a in getattr(self, "func_starts", ()) if start < a < end}
+        # A pure fall-through continuation of a --const-indirect branch already ran
+        # that branch's stricter interrupt check (and is not a loop head unless
+        # targeted internally), so skip the duplicate merged_starts poll there.
+        const_fall_cont = {a for a in merged_starts
+                           if a not in internal and self.const_bi.get(a - 4) == a}
         if self.byte_idioms:
             self._fused = compute_insert_shufb([i for i in insns if start <= i.addr < end],
                                                internal | merged_starts)
@@ -713,7 +718,7 @@ class SPULifter:
                 continue
             if insn.addr in internal or insn.addr in merged_starts:
                 func.body_lines.append(f"loc_{insn.addr:08X}:")
-            if insn.addr in merged_starts:
+            if insn.addr in merged_starts and insn.addr not in const_fall_cont:
                 func.body_lines.append(
                     f"    if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) "
                     f"{{ ctx->pc = {self._pc(insn.addr)}; g_spu_trampoline_fn = "
