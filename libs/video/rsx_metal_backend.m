@@ -89,6 +89,7 @@
 #include "../../third_party/smaa/smaa_msl.h"
 #include "../../third_party/smaa/AreaTex.h"
 #include "../../third_party/smaa/SearchTex.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3001,6 +3002,7 @@ typedef struct {
      * could not be made. */
     u8                           hdr_plane, plane_failed;
     id<MTLRenderPipelineState>   pso_plane[2];
+    u64                          vs_h, ps_h;   /* HLSL hashes for RSX_PASS_LABELS */
 } EngPipeline;
 static EngPipeline s_eng_pipe[ENG_MAX_PIPES];
 static u32 s_eng_pipe_count;
@@ -5109,11 +5111,11 @@ static u32 eng_pipeline_create_locked(void* user, const char* vs_hlsl, const cha
         pso_scaled = eng_pipeline_state(pd, &err);
         pd.fragmentFunction = fs;
     }
+    const u64 vs_h = fnv1a64(vs_hlsl, (u32)strlen(vs_hlsl), 1469598103934665603ull);
+    const u64 ps_h = fnv1a64(ps_hlsl, (u32)strlen(ps_hlsl), 1469598103934665603ull);
     {   /* the list, for the next launch's warm-up */
         char line[1024];
-        eng_list_line(line, sizeof line,
-                      fnv1a64(vs_hlsl, (u32)strlen(vs_hlsl), 1469598103934665603ull),
-                      fnv1a64(ps_hlsl, (u32)strlen(ps_hlsl), 1469598103934665603ull),
+        eng_list_line(line, sizeof line, vs_h, ps_h,
                       reads_wpos, layout->count, vertex_stride, rt_fmt, rt_count, rs);
         eng_list_record(line);
     }
@@ -5160,6 +5162,8 @@ static u32 eng_pipeline_create_locked(void* user, const char* vs_hlsl, const cha
     np.pd = pd;
     for (int a = 0; a < 2; a++) for (int b = 0; b < 3; b++) np.pso_ms[a][b] = nil;
     np.hdr_plane = strstr(ps_hlsl, "rsx_hdr_plane") != NULL;
+    np.vs_h = vs_h;
+    np.ps_h = ps_h;
     np.zwrite = (rs->depth_test && rs->depth_write) ||
                 (rs->stencil_enable && (rs->s_write_mask & 0xFFu));
     /* CULL_FACE FRONT=0x0404 BACK=0x0405 FRONT_AND_BACK=0x0408 (front here,
@@ -6046,6 +6050,38 @@ static id<MTLTexture> eng_fallback_depth(id<MTLTexture> rt0)
     return s_eng_zfallback;
 }
 
+/* RSX_PASS_LABELS=1: label each encoder with its target size, format, draw
+ * count and load actions for Instruments / Metal System Trace. */
+static int eng_pass_labels(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RSX_PASS_LABELS") ? 1 : 0;
+    return on;
+}
+/* RSX_PASS_SPLIT=1 (with RSX_PASS_LABELS): split each draw of a single-sampled
+ * pass into its own encoder labelled with shader hashes for per-draw profiling. */
+static int eng_pass_split(void)
+{
+    static int on = -1;
+    if (on < 0) on = eng_pass_labels() && getenv("RSX_PASS_SPLIT") ? 1 : 0;
+    return on;
+}
+static char eng_load_char(MTLLoadAction a)
+{
+    return a == MTLLoadActionClear ? 'C' : a == MTLLoadActionLoad ? 'L' : 'D';
+}
+static void eng_label(id<MTLCommandEncoder> e, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+static void eng_label(id<MTLCommandEncoder> e, const char* fmt, ...)
+{
+    if (!e || !eng_pass_labels()) return;
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    e.label = [NSString stringWithUTF8String:b];
+}
+
 static u32 s_ft_passes, s_ft_resolves, s_ft_copies;   /* PS3_FTRACE: per command buffer */
 static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
 {
@@ -6071,6 +6107,8 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
             id<MTLBlitCommandEncoder> copy = [cb blitCommandEncoder];
             if (!copy) { s_eng_dropped++; continue; }
             s_ft_copies++;
+            eng_label(copy, "copy %lux%lu f%lu", (unsigned long)[src width], (unsigned long)[src height],
+                      (unsigned long)[src pixelFormat]);
             [copy copyFromTexture:src sourceSlice:0 sourceLevel:0
                    sourceOrigin:MTLOriginMake(0, 0, 0)
                      sourceSize:MTLSizeMake([src width], [src height], 1)
@@ -6094,6 +6132,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
             id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
             if (!e) continue;
             s_ft_resolves++;
+            eng_label(e, "depth->colour %lux%lu", (unsigned long)[dst width], (unsigned long)[dst height]);
             [e setRenderPipelineState:pso];
             [e setFragmentTexture:src atIndex:0];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -6113,6 +6152,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
             id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
             if (!e) continue;
             s_ft_resolves++;
+            eng_label(e, "depth resolve %lux%lu", (unsigned long)[dst width], (unsigned long)[dst height]);
             [e setRenderPipelineState:pso];
             [e setFragmentTexture:src atIndex:0];
             [e setFragmentSamplerState:s_eng_point_sampler atIndex:0];
@@ -6331,11 +6371,34 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
          * draws' viewports, scissors and WPOS follow it (eng_scales). */
         const float pf = attach ? eng_obj_fx(rt[0]) : eng_obj_fx(depth);
         s_ft_passes++;
+        const u32 pass_from = i;
+        const int split = eng_pass_split() && msn == 1;
         while (i < s_eng_rec_count && s_eng_rec[i].kind == ENG_REC_DRAW &&
                eng_record_targets_are(&s_eng_rec[i], rt, nrt) &&
                (s_eng_rec[i].depth == depth ||
                 (!s_eng_rec[i].depth && zbuf == zfallback)) &&
                eng_rec_plane(&s_eng_rec[i]) == want_plane) {
+            if (split) {
+                if (i > pass_from) {
+                    [enc endEncoding];
+                    for (u32 k = 0; k < attach; k++) rp.colorAttachments[k].loadAction = MTLLoadActionLoad;
+                    if (plane_pass) rp.colorAttachments[1].loadAction = MTLLoadActionLoad;
+                    if (zbuf) {
+                        rp.depthAttachment.loadAction = MTLLoadActionLoad;
+                        rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+                    }
+                    enc = [cb renderCommandEncoderWithDescriptor:rp];
+                    if (!enc) break;
+                    if (s_vis_buf) cur_vis = 0;
+                }
+                const u32 lpi = s_eng_rec[i].pipeline;
+                const EngPipeline* lp = (lpi && lpi <= s_eng_pipe_count) ? &s_eng_pipe[lpi - 1] : NULL;
+                id<MTLTexture> t0 = attach ? tex[0] : zbuf;
+                eng_label(enc, "P%u.%u %lux%lu f%lu vs %016llx fs %016llx%s", s_ft_passes, i - pass_from,
+                          (unsigned long)[t0 width], (unsigned long)[t0 height], (unsigned long)[t0 pixelFormat],
+                          lp ? (unsigned long long)lp->vs_h : 0ull, lp ? (unsigned long long)lp->ps_h : 0ull,
+                          lp && lp->zwrite ? " zw" : "");
+            }
             if (s_vis_buf && s_eng_rec[i].vis != cur_vis) {
                 cur_vis = s_eng_rec[i].vis;
                 if (cur_vis) {
@@ -6353,6 +6416,17 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
             s_eng_pass_samples = 1;
             s_eng_pass_plane = 0;
             i++;
+        }
+        if (!enc) continue;
+        if (eng_pass_labels() && !split) {
+            id<MTLTexture> t0 = attach ? tex[0] : zbuf;
+            eng_label(enc, "pass %u: %lux%lu f%lu x%u z%lu %c%c%c ms%u d%u%s", s_ft_passes,
+                      (unsigned long)[t0 width], (unsigned long)[t0 height], (unsigned long)[t0 pixelFormat], attach,
+                      zbuf ? (unsigned long)[zbuf pixelFormat] : 0ul,
+                      attach ? eng_load_char(rp.colorAttachments[0].loadAction) : '-',
+                      zbuf ? eng_load_char(rp.depthAttachment.loadAction) : '-',
+                      zbuf ? eng_load_char(rp.stencilAttachment.loadAction) : '-', msn, i - pass_from,
+                      zbuf == zfallback ? " zfb" : "");
         }
         [enc endEncoding];
         /* A single-sampled pass that wrote depth or stencil leaves the depth
