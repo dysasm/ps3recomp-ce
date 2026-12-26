@@ -183,64 +183,75 @@ def build_programs(args, registry_writer):
             (outdir / 'image.elf').write_bytes(blob)
             try:
                 ranges = code_ranges(info)
-                functions, (offset, base, size) = detect_functions(blob, verbose=False)
-                bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
-                                 if max(s, a) < min(e, b)})
-                for address in extra.get(name, []):
-                    if not any(a <= address < b and address % 4 == 0 for a, b in ranges):
-                        raise ValueError('extra function address is outside executable ranges')
-                program['executable_ranges'] = ranges
-                (outdir / 'code.bin').write_bytes(blob[offset:offset + size])
-                (outdir / 'functions.json').write_text(json.dumps([dict(start=s, end=e) for s, e in bounds]))
                 use_code_end_fallback = getattr(args, 'code_end_at_word', False)
-                extra_funcs = list(extra.get(name, []))
-                code_end = 0
-                passes = 5 if use_code_end_fallback else 1
-                for _ in range(passes):
-                    command = [sys.executable, args.lifter, str(outdir / 'code.bin'), '--base', str(base),
-                               '--functions', str(outdir / 'functions.json'), '--symbol-prefix', prefix,
-                               '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
-                    if extra_funcs:
-                        command += ['--extra-funcs', ','.join(hex(a) for a in sorted(set(extra_funcs)))]
-                    if code_end:
-                        command += ['--code-end', hex(code_end)]
-                    ret_entries = set(getattr(args, 'return_entries', []) or [])
-                    want_ret = ('ALL' in ret_entries) or (name in ret_entries)
-                    if want_ret:
-                        command += ['--return-entries', '--merge-chunks']
-                    elif getattr(args, 'merge_chunks', False):
-                        command += ['--merge-chunks']
-                    result = subprocess.run(command, capture_output=True, text=True)
-                    (outdir / 'lift.log').write_text(result.stdout + result.stderr)
-                    if result.returncode:
-                        raise ValueError('lifter failed; see ' + name + '/lift.log')
-                    diagnostics = json.loads((outdir / 'lift.json').read_text())
-                    starts = {s for s, _ in diagnostics['functions']}
-                    if not use_code_end_fallback:
-                        break
-                    retry = False
-                    if not code_end and (outdir / 'spu_recomp.c').is_file():
-                        word_addrs = [
-                            int(m, 16) for m in re.findall(
-                                r'spu_unsupported\(0x([0-9A-Fa-f]+),\s*"\.word"\)',
-                                (outdir / 'spu_recomp.c').read_text()
-                            )
+                # A word of read-only data inside the executable segment that
+                # decodes as a branch seeds a "function" of data, which lifts to
+                # unsupported words. When code_end_at_word is off, detect again
+                # from what is reachable before failing.
+                reach_modes = (False,) if use_code_end_fallback else (False, True)
+                for reachable in reach_modes:
+                    functions, (offset, base, size) = detect_functions(blob, verbose=False,
+                                                                       reachable=reachable)
+                    bounds = sorted({(max(s, a), min(e, b)) for s, e in functions for a, b in ranges
+                                     if max(s, a) < min(e, b)})
+                    for address in extra.get(name, []):
+                        if not any(a <= address < b and address % 4 == 0 for a, b in ranges):
+                            raise ValueError('extra function address is outside executable ranges')
+                    program['executable_ranges'] = ranges
+                    (outdir / 'code.bin').write_bytes(blob[offset:offset + size])
+                    (outdir / 'functions.json').write_text(json.dumps([dict(start=s, end=e) for s, e in bounds]))
+                    extra_funcs = list(extra.get(name, []))
+                    code_end = 0
+                    passes = 5 if use_code_end_fallback else 1
+                    for _ in range(passes):
+                        command = [sys.executable, args.lifter, str(outdir / 'code.bin'), '--base', str(base),
+                                   '--functions', str(outdir / 'functions.json'), '--symbol-prefix', prefix,
+                                   '--report', str(outdir / 'lift.json'), '--output', str(outdir)]
+                        if extra_funcs:
+                            command += ['--extra-funcs', ','.join(hex(a) for a in sorted(set(extra_funcs)))]
+                        if code_end:
+                            command += ['--code-end', hex(code_end)]
+                        ret_entries = set(getattr(args, 'return_entries', []) or [])
+                        want_ret = ('ALL' in ret_entries) or (name in ret_entries)
+                        if want_ret:
+                            command += ['--return-entries', '--merge-chunks']
+                        elif getattr(args, 'merge_chunks', False):
+                            command += ['--merge-chunks']
+                        result = subprocess.run(command, capture_output=True, text=True)
+                        (outdir / 'lift.log').write_text(result.stdout + result.stderr)
+                        if result.returncode:
+                            raise ValueError('lifter failed; see ' + name + '/lift.log')
+                        diagnostics = json.loads((outdir / 'lift.json').read_text())
+                        starts = {s for s, _ in diagnostics['functions']}
+                        if not use_code_end_fallback:
+                            break
+                        retry = False
+                        if not code_end and (outdir / 'spu_recomp.c').is_file():
+                            word_addrs = [
+                                int(m, 16) for m in re.findall(
+                                    r'spu_unsupported\(0x([0-9A-Fa-f]+),\s*"\.word"\)',
+                                    (outdir / 'spu_recomp.c').read_text()
+                                )
+                            ]
+                            past_entry = [a for a in word_addrs if a > info['entry']]
+                            if past_entry:
+                                code_end = min(past_entry)
+                                extra_funcs = [a for a in extra_funcs if a < code_end]
+                                retry = True
+                        missing_targets = [
+                            t for t in (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts
+                            if t % 4 == 0 and any(a <= t < b for a, b in ranges)
+                            and (not code_end or t < code_end)
                         ]
-                        past_entry = [a for a in word_addrs if a > info['entry']]
-                        if past_entry:
-                            code_end = min(past_entry)
-                            extra_funcs = [a for a in extra_funcs if a < code_end]
+                        if missing_targets:
+                            extra_funcs.extend(missing_targets)
                             retry = True
-                    missing_targets = [
-                        t for t in (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts
-                        if t % 4 == 0 and any(a <= t < b for a, b in ranges)
-                        and (not code_end or t < code_end)
-                    ]
-                    if missing_targets:
-                        extra_funcs.extend(missing_targets)
-                        retry = True
-                    if not retry:
+                        if not retry:
+                            break
+                    if not diagnostics['unsupported']:
                         break
+                if reachable:
+                    program['function_detection'] = 'reachable'
                 program['diagnostics'] = diagnostics
                 unsupported_real = (
                     {k: v for k, v in diagnostics['unsupported'].items() if k != '.word'}
