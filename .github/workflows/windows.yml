@@ -242,5 +242,5 @@ jobs:
       - name: Run condition semantics regressions
         run: |
           cmake -S tests/sync_stress -B build-sync -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          cmake --build build-sync --target test_cond_semantics
+          cmake --build build-sync --target test_cond_semantics test_cond_signal_to
           ctest --test-dir build-sync -R "^cond_" --output-on-failure
