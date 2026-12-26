@@ -19,6 +19,7 @@
 #include "../../include/ps3emu/log_first.h"
 #include "../../include/ps3emu/ps3_trace.h"   /* PS3RECOMP_TRACE: tag-status waits */
 #include "spu_coherency.h"
+#include "../memory/vm_guard_hooks.h"
 #include "spu_coh_bitmap.h"
 #include <stdint.h>
 #include <string.h>
@@ -74,6 +75,10 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
     if (size == 0 || mfc_ea_is_thread_ls(e)) return 0;
     if ((uint64_t)e + (uint64_t)size > 0x100000000ull) return 0;   /* past 4 GB */
     if (!vm_base) return 0;
+    /* A 4 KiB PROT_NONE / PAGE_NOACCESS guard page can sit inside a 64 KiB
+     * chunk whose base is readable, invisible to a query at the 64 KiB
+     * boundary. Reject any range crossing one before touching guest RAM. */
+    if (vm_guard_range_has(e, e + size - 1u)) return 0;
     /* Committed-page bitmap as a self-healing CACHE of VirtualQuery. The
      * demand-commit fault handler seeds it, but regions the host commits
      * directly (the D3D12 backend's VRAM window never faults) start unseeded
@@ -372,6 +377,7 @@ static inline int mfc_move_fast(spu_context* spu, uint32_t lsa, uint32_t ea, uin
     if (size - 1u >= 0x4000u || (size >= 16u && (size & 15u)) || ((lsa ^ ea) & 15u)) return 0;
     lsa &= SPU_LS_MASK;
     if (lsa + size > SPU_LS_SIZE || ea >= SPU_THREAD_EA_BASE || !vm_base) return 0;
+    if (vm_guard_range_has(ea, ea + size - 1u)) return 0;
     const uint32_t p0 = ea >> 16, p1 = (ea + size - 1u) >> 16;
     if (!((g_vm_page_bitmap[p0 >> 3] >> (p0 & 7)) & (g_vm_page_bitmap[p1 >> 3] >> (p1 & 7)) & 1)) return 0;
     uint8_t* const ls_ptr = &spu->ls[lsa];

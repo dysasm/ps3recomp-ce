@@ -93,6 +93,11 @@ static int vm_commit_reserved(void* p, uint64_t n)
     add(off, off + n, MEM_COMMIT, PAGE_READWRITE);
     return 1;
 }
+static inline int vm_guard_range_has(uint32_t first, uint32_t last)
+{
+    (void)first; (void)last;
+    return 0;
+}
 
 %s
 %s
