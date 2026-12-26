@@ -101,7 +101,8 @@ enum {
 
 extern SPURS_JOB_TLS uint32_t g_spurs_job_spu_num;   /* spurs_job.c */
 
-static long s_running, s_max_running, s_total;
+static long s_running, s_max_running, s_total, s_started;
+static int s_hold_jobs;
 static double s_start[MAXJ], s_end[MAXJ];
 static unsigned s_dur_ms[MAXJ];   /* how long each job runs */
 static int s_spu[MAXJ];           /* the SPU number each job ran as */
@@ -134,6 +135,8 @@ static void fake_job(spu_context* ctx)
     if (k >= 0 && k < MAXJ) {
         s_spu[k] = (int)g_spurs_job_spu_num;
         s_start[k] = now_s();
+        __atomic_add_fetch(&s_started, 1, __ATOMIC_ACQ_REL);
+        while (__atomic_load_n(&s_hold_jobs, __ATOMIC_ACQUIRE)) nap_ms(1);
         nap_ms(s_dur_ms[k]);
         s_end[k] = now_s();
     }
@@ -165,7 +168,7 @@ static void build_chain(u32 at)
 
 static void start_chain(u32 jc, u32 at, u32 max_cont)
 {
-    s_running = s_max_running = s_total = 0;
+    s_running = s_max_running = s_total = s_started = 0;
     memset(s_start, 0, sizeof s_start);
     memset(s_end, 0, sizeof s_end);
     for (int k = 0; k < MAXJ; k++) s_spu[k] = -1;
@@ -208,15 +211,17 @@ static void check_done_order(u32 jc, int njobs)
 }
 
 /* Every SPU number is held when the chain starts, so all of its jobs queue for
- * one; the numbers are then released one at a time, lowest first, slower than
- * a job claims one and faster than it finishes. Taking the chain's jobs in
- * order, job k must get SPU k. */
+ * one; the numbers are then released one at a time, lowest first, waiting for
+ * each job to start while holding all of them until every SPU has been claimed
+ * so an early finisher cannot recycle its SPU before the loop finishes. Taking
+ * the chain's jobs in order, job k must get SPU k. */
 static void check_claim_order(void)
 {
     u32 pc = CHAIN2;
     for (int k = 0; k < NSPUS; k++, pc += 8) put64(pc, JOBS + (u64)k * 0x100u);
     put64(pc, 7u | (15u << 3));                                               /* END */
-    for (int k = 0; k < NSPUS; k++) s_dur_ms[k] = 500;
+    for (int k = 0; k < NSPUS; k++) s_dur_ms[k] = 0;
+    __atomic_store_n(&s_hold_jobs, 1, __ATOMIC_RELEASE);
 
     AcquireSRWLockExclusive(&s_jc_spu_lock);
     s_jc_spu_busy = (1u << NSPUS) - 1u;           /* hold every SPU number */
@@ -225,8 +230,10 @@ static void check_claim_order(void)
     nap_ms(100);                                  /* every job waits for an SPU */
     for (int n = 0; n < NSPUS; n++) {
         jc_release_spu((u32)n);
-        nap_ms(20);
+        for (int i = 0; i < 2000 && __atomic_load_n(&s_started, __ATOMIC_ACQUIRE) <= n; i++)
+            nap_ms(1);
     }
+    __atomic_store_n(&s_hold_jobs, 0, __ATOMIC_RELEASE);
     finish_chain(JC2, NSPUS);
     if (s_total != NSPUS) FAIL("claim order: %ld of %d jobs ran", s_total, NSPUS);
     for (int k = 0; k < NSPUS; k++)
