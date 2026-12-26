@@ -5947,6 +5947,52 @@ static void eng_encode_clear_color_rect(id<MTLCommandBuffer> cb, const EngRecord
 
 /* ---- replay -------------------------------------------------------------- */
 
+/* Track what the active render encoder was last given so each draw sets only
+ * state that changed. A new encoder starts with nothing known (eng_enc_reset).
+ * Pointers are compared directly: the command buffer retains everything bound
+ * until completion, so addresses cannot be reused within an encoder.
+ * RSX_METAL_STATE_FILTER=0 sets every state on every draw. */
+int g_rsx_metal_state_filter = -1;
+typedef struct {
+    int         valid;
+    const void* pso;
+    const void* ds;
+    MTLCullMode cull;
+    MTLWinding  wind;
+    MTLDepthClipMode clip;
+    u32         sref;
+    float       bias, slope;
+    MTLViewport vp;
+    int         have_sc;
+    MTLScissorRect sc;
+    const void* buf[3];        /* MTL_VB_INDEX, vertex buffer(0), fragment buffer(1) */
+    NSUInteger  off[3];
+    const void* ftex[RSX_BE_MAX_TEXTURES];
+    const void* fsamp[RSX_BE_MAX_TEXTURES];
+    const void* vtex[RSX_BE_MAX_VERTEX_TEXTURES];
+    const void* vsamp[RSX_BE_MAX_VERTEX_TEXTURES];
+} EngEncState;
+static EngEncState s_ees;
+static void eng_enc_reset(void) { s_ees.valid = 0; }
+static int eng_state_filter(void)
+{
+    if (g_rsx_metal_state_filter < 0) {
+        const char* e = getenv("RSX_METAL_STATE_FILTER");
+        g_rsx_metal_state_filter = e ? atoi(e) != 0 : 1;
+    }
+    return g_rsx_metal_state_filter;
+}
+#define EES_PTR(o) ((__bridge const void*)(o))
+static void eng_enc_vbuf(id<MTLRenderCommandEncoder> enc, int k, id<MTLBuffer> b, NSUInteger off, NSUInteger index)
+{
+    if (s_ees.valid && s_ees.buf[k] == EES_PTR(b)) {
+        if (s_ees.off[k] != off) [enc setVertexBufferOffset:off atIndex:index];
+    } else
+        [enc setVertexBuffer:b offset:off atIndex:index];
+    s_ees.buf[k] = EES_PTR(b);
+    s_ees.off[k] = off;
+}
+
 static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
                             id<MTLBuffer> stage, float pf)
 {
@@ -5961,42 +6007,79 @@ static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
     if (s_eng_pass_samples > 1) ps = eng_pipe_ms(r->pipeline - 1, use_scaled);
     else if (s_eng_pass_plane) ps = eng_pipe_plane(r->pipeline - 1, use_scaled);
     if (!ps) return;
-    [enc setRenderPipelineState:ps];
-    [enc setDepthStencilState:p->ds];
-    [enc setCullMode:p->cull];
-    [enc setFrontFacingWinding:p->winding];
-    [enc setDepthClipMode:p->clip];
-    [enc setStencilReferenceValue:r->stencil_ref];
+    if (!eng_state_filter()) s_ees.valid = 0;
+    const int known = s_ees.valid;
+    if (!known) {
+        s_ees.have_sc = 0;
+        for (int k = 0; k < 3; k++) s_ees.buf[k] = NULL;
+    }
+    if (!known || s_ees.pso != EES_PTR(ps)) [enc setRenderPipelineState:ps];
+    if (!known || s_ees.ds != EES_PTR(p->ds)) [enc setDepthStencilState:p->ds];
+    if (!known || s_ees.cull != p->cull) [enc setCullMode:p->cull];
+    if (!known || s_ees.wind != p->winding) [enc setFrontFacingWinding:p->winding];
+    if (!known || s_ees.clip != p->clip) [enc setDepthClipMode:p->clip];
+    if (!known || s_ees.sref != r->stencil_ref) [enc setStencilReferenceValue:r->stencil_ref];
+    s_ees.pso = EES_PTR(ps); s_ees.ds = EES_PTR(p->ds);
+    s_ees.cull = p->cull; s_ees.wind = p->winding; s_ees.clip = p->clip; s_ees.sref = r->stencil_ref;
     /* The polygon offset. A target scaled by pf has 1/pf the depth slope per
      * pixel, so the slope factor grows by pf to offset by what it did at
      * the guest's resolution; the constant units are depth steps either way. */
-    [enc setDepthBias:r->depth_bias slopeScale:r->depth_slope * pf clamp:0.0f];
+    const float slope = r->depth_slope * pf;
+    if (!known || s_ees.bias != r->depth_bias || s_ees.slope != slope)
+        [enc setDepthBias:r->depth_bias slopeScale:slope clamp:0.0f];
+    s_ees.bias = r->depth_bias; s_ees.slope = slope;
     MTLViewport vp = { r->vp[0] * pf, r->vp[1] * pf, r->vp[2] * pf, r->vp[3] * pf, 0.0, 1.0 };
-    [enc setViewport:vp];
+    if (!known || memcmp(&s_ees.vp, &vp, sizeof vp) != 0) [enc setViewport:vp];
+    s_ees.vp = vp;
     if (r->sc[2] && r->sc[3]) {
         u32 x = r->sc[0], y = r->sc[1], w = r->sc[2], h = r->sc[3];
         if (pf != 1.0f) sc_rect_f(pf, &x, &y, &w, &h);
-        [enc setScissorRect:(MTLScissorRect){ x, y, w, h }];
+        const MTLScissorRect sc = { x, y, w, h };
+        if (!known || !s_ees.have_sc || memcmp(&s_ees.sc, &sc, sizeof sc) != 0) [enc setScissorRect:sc];
+        s_ees.sc = sc;
+        s_ees.have_sc = 1;
     }
     id<MTLBuffer> vbuf = r->vbuf ? eng_buf(r->vbuf) : stage;
-    if (!vbuf) return;
-    [enc setVertexBuffer:vbuf offset:r->vb_off atIndex:MTL_VB_INDEX];
-    if (r->vs_cb_bytes) [enc setVertexBuffer:stage offset:r->vs_cb_off atIndex:0];
-    if (r->ps_cb_bytes) [enc setFragmentBuffer:stage offset:r->ps_cb_off atIndex:1];
+    if (!vbuf) { s_ees.valid = 0; return; }
+    eng_enc_vbuf(enc, 0, vbuf, r->vb_off, MTL_VB_INDEX);
+    if (r->vs_cb_bytes) eng_enc_vbuf(enc, 1, stage, r->vs_cb_off, 0);
+    if (r->ps_cb_bytes) {
+        if (known && s_ees.buf[2] == EES_PTR(stage)) {
+            if (s_ees.off[2] != r->ps_cb_off) [enc setFragmentBufferOffset:r->ps_cb_off atIndex:1];
+        } else
+            [enc setFragmentBuffer:stage offset:r->ps_cb_off atIndex:1];
+        s_ees.buf[2] = EES_PTR(stage);
+        s_ees.off[2] = r->ps_cb_off;
+    }
+    /* Read texture/sampler slots as bridged pointers to avoid per-slot ARC
+     * retain/release traffic; the object tables keep them alive. */
+    const void* const null_tex = EES_PTR(s_null_tex);
+    const void* const dflt_samp = EES_PTR(s_default_sampler);
     for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
-        id<MTLTexture> t = eng_obj(r->tex[u]);
-        [enc setFragmentTexture:(t ? t : s_null_tex) atIndex:(NSUInteger)u];
-        [enc setFragmentSamplerState:(r->samp[u] >= 0 ? s_eng_samp[r->samp[u]].samp
-                                                      : s_default_sampler)
-                             atIndex:(NSUInteger)u];
+        const u32 h = r->tex[u];
+        const void* t = (h && h <= s_eng_obj_count) ? EES_PTR(s_eng_obj[h - 1]) : NULL;
+        if (!t) t = null_tex;
+        const void* sm = r->samp[u] >= 0 ? EES_PTR(s_eng_samp[r->samp[u]].samp) : dflt_samp;
+        if (!known || s_ees.ftex[u] != t)
+            [enc setFragmentTexture:(__bridge id<MTLTexture>)t atIndex:(NSUInteger)u];
+        if (!known || s_ees.fsamp[u] != sm)
+            [enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)sm atIndex:(NSUInteger)u];
+        s_ees.ftex[u] = t;
+        s_ees.fsamp[u] = sm;
     }
     for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
-        id<MTLTexture> t = eng_obj(r->vtex[u]);
-        [enc setVertexTexture:(t ? t : s_null_tex) atIndex:MTL_VTEX_INDEX(u)];
-        [enc setVertexSamplerState:(r->vsamp[u] >= 0 ? s_eng_samp[r->vsamp[u]].samp
-                                                     : s_default_sampler)
-                           atIndex:MTL_VSAMP_INDEX(u)];
+        const u32 h = r->vtex[u];
+        const void* t = (h && h <= s_eng_obj_count) ? EES_PTR(s_eng_obj[h - 1]) : NULL;
+        if (!t) t = null_tex;
+        const void* sm = r->vsamp[u] >= 0 ? EES_PTR(s_eng_samp[r->vsamp[u]].samp) : dflt_samp;
+        if (!known || s_ees.vtex[u] != t)
+            [enc setVertexTexture:(__bridge id<MTLTexture>)t atIndex:MTL_VTEX_INDEX(u)];
+        if (!known || s_ees.vsamp[u] != sm)
+            [enc setVertexSamplerState:(__bridge id<MTLSamplerState>)sm atIndex:MTL_VSAMP_INDEX(u)];
+        s_ees.vtex[u] = t;
+        s_ees.vsamp[u] = sm;
     }
+    s_ees.valid = 1;
     /* An indexed draw is really indexed here: the index buffer is what keeps a
      * strip's shared vertices from being fetched and uploaded per triangle.
      * Only a rebuilt triangle list is ever indexed; points and lines arrive as
@@ -6354,6 +6437,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
             }
         }
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        eng_enc_reset();
         u32 cur_vis = 0;
         if (enc && msn > 1) eng_ms_reload(enc, tex, attach, depth, msn, ms_cmask, ms_zw, ms_sw);
         int pass_zwrite = have_clear_ds && depth == cd;
@@ -6388,6 +6472,7 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                         rp.stencilAttachment.loadAction = MTLLoadActionLoad;
                     }
                     enc = [cb renderCommandEncoderWithDescriptor:rp];
+                    eng_enc_reset();
                     if (!enc) break;
                     if (s_vis_buf) cur_vis = 0;
                 }
