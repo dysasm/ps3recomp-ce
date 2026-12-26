@@ -236,17 +236,49 @@ typedef struct {
 static spu_workload_entry s_registry[SPU_WORKLOAD_MAX];
 static unsigned           s_registry_count = 0;
 
+/* Exact fingerprints are unique by registration contract. Keep s_registry[] in
+ * registration order for masked matching; this open-addressed table stores
+ * 1-based indices (0 is empty, including for fp == 0) with 2x capacity so a
+ * vacant slot always exists. */
+#define SPU_WORKLOAD_INDEX_SLOTS (2u * SPU_WORKLOAD_MAX)
+static unsigned s_registry_index[SPU_WORKLOAD_INDEX_SLOTS];
+
+static unsigned spu_workload_bucket(uint64_t fp)
+{
+    uint32_t h = (uint32_t)fp ^ (uint32_t)(fp >> 32);
+    h ^= h >> 16;
+    h *= UINT32_C(0x7feb352d);
+    h ^= h >> 15;
+    return h % SPU_WORKLOAD_INDEX_SLOTS;
+}
+
+static unsigned spu_workload_index_slot(uint64_t fp)
+{
+    unsigned slot = spu_workload_bucket(fp);
+    while (s_registry_index[slot] &&
+           s_registry[s_registry_index[slot] - 1u].fp != fp) {
+        if (++slot == SPU_WORKLOAD_INDEX_SLOTS) slot = 0;
+    }
+    return slot;
+}
+
+static spu_workload_entry* spu_workload_find_exact(uint64_t fp)
+{
+    const unsigned entry = s_registry_index[spu_workload_index_slot(fp)];
+    return entry ? &s_registry[entry - 1u] : NULL;
+}
+
 void spu_workload_register_img(uint64_t fingerprint, spu_lifted_entry_fn fn,
                                int image_id, const char* name)
 {
     if (!fn) return;
-    for (unsigned i = 0; i < s_registry_count; i++) {
-        if (s_registry[i].fp == fingerprint) {     /* idempotent on fingerprint */
-            s_registry[i].fn       = fn;
-            s_registry[i].image_id = image_id;
-            s_registry[i].name     = name;
-            return;
-        }
+    const unsigned slot = spu_workload_index_slot(fingerprint);
+    if (s_registry_index[slot]) {     /* idempotent on fingerprint */
+        spu_workload_entry* e = &s_registry[s_registry_index[slot] - 1u];
+        e->fn       = fn;
+        e->image_id = image_id;
+        e->name     = name;
+        return;
     }
     if (s_registry_count >= SPU_WORKLOAD_MAX) {
         fprintf(stderr, "[spu_workload] registry full (%u); dropping '%s'\n",
@@ -257,7 +289,7 @@ void spu_workload_register_img(uint64_t fingerprint, spu_lifted_entry_fn fn,
     s_registry[s_registry_count].fn       = fn;
     s_registry[s_registry_count].image_id = image_id;
     s_registry[s_registry_count].name     = name;
-    s_registry_count++;
+    s_registry_index[slot] = ++s_registry_count;
 }
 
 void spu_workload_register(uint64_t fingerprint, spu_lifted_entry_fn fn,
@@ -268,19 +300,17 @@ void spu_workload_register(uint64_t fingerprint, spu_lifted_entry_fn fn,
 
 spu_lifted_entry_fn spu_workload_find(uint64_t fingerprint)
 {
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fingerprint)
-            return s_registry[i].fn;
-    return NULL;
+    const spu_workload_entry* e = spu_workload_find_exact(fingerprint);
+    return e ? e->fn : NULL;
 }
 
 spu_lifted_entry_fn spu_workload_find_img(uint64_t fingerprint, int* image_id_out)
 {
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fingerprint) {
-            if (image_id_out) *image_id_out = s_registry[i].image_id;
-            return s_registry[i].fn;
-        }
+    const spu_workload_entry* e = spu_workload_find_exact(fingerprint);
+    if (e) {
+        if (image_id_out) *image_id_out = e->image_id;
+        return e->fn;
+    }
     if (image_id_out) *image_id_out = 0;
     return NULL;
 }
@@ -297,13 +327,12 @@ void spu_workload_register_img_masked(uint64_t fingerprint, spu_lifted_entry_fn 
         return;
     }
     spu_workload_register_img(fingerprint, fn, image_id, name);
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fingerprint) {
-            s_registry[i].size    = size;
-            s_registry[i].var_off = var_off;
-            s_registry[i].var_len = var_len;
-            return;
-        }
+    spu_workload_entry* e = spu_workload_find_exact(fingerprint);
+    if (e) {
+        e->size    = size;
+        e->var_off = var_off;
+        e->var_len = var_len;
+    }
 }
 
 spu_lifted_entry_fn spu_workload_find_img_masked(const void* data, size_t n,
@@ -432,8 +461,8 @@ int spu_workload_dispatch(const uint8_t* image, uint32_t image_size,
     uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
     spu_lifted_entry_fn fn = NULL;
     int image_id = 0;
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fp) { fn = s_registry[i].fn; image_id = s_registry[i].image_id; break; }
+    const spu_workload_entry* e = spu_workload_find_exact(fp);
+    if (e) { fn = e->fn; image_id = e->image_id; }
     if (!fn) {
         fprintf(stderr,
             "[spu_workload] dispatch MISS fp=0x%016llX size=%u "
@@ -1893,8 +1922,8 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
     uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
     spu_lifted_entry_fn fn = NULL;
     int image_id = 0;
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fp) { fn = s_registry[i].fn; image_id = s_registry[i].image_id; break; }
+    const spu_workload_entry* e = spu_workload_find_exact(fp);
+    if (e) { fn = e->fn; image_id = e->image_id; }
     if (!fn) {
         /* Capped: an unlifted job a title dispatches every frame (Tornado
          * Outbreak's Wwise audio jobs) wrote 2 GB of these in three minutes,
@@ -2578,8 +2607,8 @@ int spu_workload_dispatch_task(const uint8_t* image, uint32_t image_size,
     uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
     spu_lifted_entry_fn fn = NULL;
     int image_id = 0;
-    for (unsigned i = 0; i < s_registry_count; i++)
-        if (s_registry[i].fp == fp) { fn = s_registry[i].fn; image_id = s_registry[i].image_id; break; }
+    const spu_workload_entry* e = spu_workload_find_exact(fp);
+    if (e) { fn = e->fn; image_id = e->image_id; }
     if (!fn) {
         /* SPU_DUMP_MISS also applies here. The sync path has written the
          * unrecognised image out for a while and the async path did not, so a
