@@ -2083,6 +2083,15 @@ SPU__XE_INLINE __m128i spu__xe_lut(const uint32_t* tbl, int n, __m128i idx) {
     }
     return r;
 }
+#if defined(SPU_AVX2_ESTIMATES) && SPU_AVX2_ESTIMATES
+#include "spu_avx2_estimates.h"
+SPU__XE_INLINE u128 spu_frest(u128 a) {
+    return spu__xe_st(spu_avx2_frest(spu__xe_ld(a), spu_frest_fraction_lut));
+}
+SPU__XE_INLINE u128 spu_frsqest(u128 a) {
+    return spu__xe_st(spu_avx2_frsqest(spu__xe_ld(a), spu_frsqest_fraction_lut));
+}
+#else
 SPU__XE_INLINE u128 spu_frest(u128 a) {
     const __m128i x = spu__xe_ld(a);
     const __m128i exp = _mm_and_si128(_mm_srli_epi32(x, 23), _mm_set1_epi32(0xFF));
@@ -2103,11 +2112,18 @@ SPU__XE_INLINE u128 spu_frsqest(u128 a) {
     rexp = _mm_blendv_epi8(rexp, _mm_set1_epi32(255), _mm_cmpeq_epi32(exp, _mm_setzero_si128()));
     return spu__xe_st(_mm_or_si128(_mm_slli_epi32(rexp, 23), frac));
 }
+#endif /* SPU_AVX2_ESTIMATES */
 /* cflts/cfltu: the 24-bit significand shifted by be - 150 + (173 - i8), saturated. An exponent-0
  * lane (zero/denormal) has significand 0 but still saturates on the shift amount (sh >= 8 signed,
  * sh >= 9 unsigned; console probe, see spu__cfl_lane), which m = 0 below models without masking
  * the result afterwards. A lane at sh >= 264 (I8 <= 14) keeps this saturation but is unmodelled
  * unless spu_cfl_unmodelled_lane() says otherwise: the interpreter and the lifter stop on it. */
+#if defined(SPU_AVX2_FLOAT_TO_INT) && SPU_AVX2_FLOAT_TO_INT
+#include "spu_avx2_float_to_int.h"
+SPU__XE_INLINE __m128i spu__xe_cfl(u128 a, int i8, int is_unsigned) {
+    return spu_avx2_cfl(spu__xe_ld(a), i8, is_unsigned);
+}
+#else
 SPU__XE_INLINE __m128i spu__xe_cfl(u128 a, int i8, int is_unsigned) {
     const __m128i x = spu__xe_ld(a);
     const __m128i be = _mm_and_si128(_mm_srli_epi32(x, 23), _mm_set1_epi32(0xFF));
@@ -2127,8 +2143,18 @@ SPU__XE_INLINE __m128i spu__xe_cfl(u128 a, int i8, int is_unsigned) {
     const __m128i sat = _mm_xor_si128(_mm_set1_epi32(0x7FFFFFFF), neg);           /* 0x7FFFFFFF / 0x80000000 */
     return _mm_blendv_epi8(v, sat, _mm_cmpgt_epi32(sh, _mm_set1_epi32(7)));
 }
+#endif /* SPU_AVX2_FLOAT_TO_INT */
 SPU__XE_INLINE u128 spu_cflts(u128 a, int i8) { return spu__xe_st(spu__xe_cfl(a, i8, 0)); }
 SPU__XE_INLINE u128 spu_cfltu(u128 a, int i8) { return spu__xe_st(spu__xe_cfl(a, i8, 1)); }
+#if defined(SPU_AVX2_INT_TO_FLOAT) && SPU_AVX2_INT_TO_FLOAT
+#include "spu_avx2_int_to_float.h"
+SPU__XE_INLINE u128 spu_csflt(u128 a, int i8) {
+    return spu__xe_st(spu_avx2_csflt(spu__xe_ld(a), i8));
+}
+SPU__XE_INLINE u128 spu_cuflt(u128 a, int i8) {
+    return spu__xe_st(spu_avx2_cuflt(spu__xe_ld(a), i8));
+}
+#else
 /* csflt/cuflt: |v| as an exact double gives top = its exponent and the next 23 bits truncated;
  * the result exponent is top + i8 - 28 (= top + 127 - (155 - i8)), saturated / flushed. */
 SPU__XE_INLINE __m128i spu__xe_cxflt(__m256d d, __m128i sign, __m128i nz, int i8) {
@@ -2157,6 +2183,7 @@ SPU__XE_INLINE u128 spu_cuflt(u128 a, int i8) {
     const __m128i nz = _mm_xor_si128(_mm_cmpeq_epi32(v, _mm_setzero_si128()), _mm_set1_epi32(-1));
     return spu__xe_st(spu__xe_cxflt(d, _mm_setzero_si128(), nz, i8));
 }
+#endif /* SPU_AVX2_INT_TO_FLOAT */
 #elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
 #include <arm_neon.h>
 /* fi and cflts four lanes at a time on ARM64 (the others keep their references).
