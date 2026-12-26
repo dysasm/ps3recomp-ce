@@ -24,6 +24,7 @@
 #include "../../runtime/ppu/ppu_memory.h"
 #include "../../third_party/at3_standalone/at3_bridge.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AT3P_SAMPLES   2048

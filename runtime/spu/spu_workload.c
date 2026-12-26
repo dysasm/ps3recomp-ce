@@ -1024,7 +1024,7 @@ void spu_taskset_start_pending(uint32_t taskset_ea)
 
 /* spu_lifted_job.h: a run whose local store is thrown away afterwards skips
  * the 256 KB copy back out. */
-#ifdef _WIN32
+#ifdef _MSC_VER
 __declspec(thread) int g_spu_job_ls_discard;
 #else
 _Thread_local int g_spu_job_ls_discard;
