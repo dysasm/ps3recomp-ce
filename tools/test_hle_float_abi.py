@@ -78,6 +78,13 @@ int32_t cellRescCreateInterlaceTable(void* buf, float ea, uint32_t len, int32_t 
     g_resc_buf = buf; g_resc_ea = ea; g_resc_len = len; g_resc_depth = depth;
     return 0;
 }
+/* Stand-in symbols referenced by runtime/ppu/ppu_hle.cpp on trunk. */
+uint32_t g_rsx_engine_frame = 0;
+uint32_t g_sc_inflight[64] = {0};
+int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name) {
+    (void)idx; (void)tid; (void)cia; (void)name; return 0;
+}
+void ppu_prof_stamp_ra(void* ctx, void* ra) { (void)ctx; (void)ra; }
 }
 void vm_write64(uint64_t addr, uint64_t val) { (void)addr; (void)val; }
 
