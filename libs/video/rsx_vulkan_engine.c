@@ -2268,20 +2268,38 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count, u32 dep
     s_pending.depth = depth;
 }
 static void eng_bind_pipeline(void* user, u32 pipeline) { (void)user; s_pending.pipeline = pipeline; }
+/* Stage only the constant rows g_rsx_vs_rows names plus the tail when the
+ * vertex program does not index constants and CPU stage mirroring is off. */
+static u64 s_vs_cb_sig;
 static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
 {
     (void)user;
     if (bytes > ENG_UBO_RANGE) bytes = ENG_UBO_RANGE;
-    if (!eng_stage_copy(data, bytes, &s_pending.vs_cb_off)) bytes = 0;
+    const u32 body = RSX_DSP_NUM_CONSTANTS * 16u;
+    const rsx_vs_rows* rows = &g_rsx_vs_rows;
+    u64 sig = 0;
+    if (rows->n && bytes > body && !eng_stage_cpu_copy_enabled()) {
+        if (eng_stage_reserve(bytes, &s_pending.vs_cb_off)) {
+            u8* const dst = eng_stage_ptr(s_pending.vs_cb_off);
+            const u8* const src = (const u8*)data;
+            for (u32 k = 0; k < rows->n; k++)
+                memcpy(dst + (size_t)rows->lo[k] * 16u, src + (size_t)rows->lo[k] * 16u, (size_t)rows->cnt[k] * 16u);
+            memcpy(dst + body, src + body, bytes - body);
+            sig = rows->sig;
+        } else
+            bytes = 0;
+    } else if (!eng_stage_copy(data, bytes, &s_pending.vs_cb_off)) bytes = 0;
     s_pending.vs_cb_bytes = bytes;
     s_vs_cb_seq = s_submit_seq;
     s_vs_cb_off = s_pending.vs_cb_off;
     s_vs_cb_bytes = bytes;
+    s_vs_cb_sig = sig;
 }
 static int eng_reuse_vs_constants(void* user)
 {
     (void)user;
     if (s_vs_cb_seq != s_submit_seq || !s_vs_cb_bytes) return 0;
+    if (s_vs_cb_sig && s_vs_cb_sig != g_rsx_vs_rows.sig) return 0;
     s_pending.vs_cb_off = s_vs_cb_off;
     s_pending.vs_cb_bytes = s_vs_cb_bytes;
     return 1;
