@@ -50,6 +50,12 @@ static inline void mfc_mark_committed_run(uintptr_t base, uintptr_t len)
             __atomic_fetch_or(&g_vm_page_bitmap[q >> 3], (uint8_t)(1u << (q & 7)), __ATOMIC_RELAXED);
 }
 
+static inline int mfc_ea_is_thread_ls(uint64_t ea)
+{
+    return ea >= SPU_THREAD_EA_BASE &&
+           ea < SPU_THREAD_EA_BASE + (uint64_t)SPU_THREAD_LS_MAX * SPU_THREAD_EA_STRIDE;
+}
+
 /* Guard against a guest DMA whose effective address lands in reserved-but-
  * uncommitted guest memory (the 4 GB VM is MEM_RESERVE; only main mem / RSX /
  * SPU / lv2-heap / stack pages are committed). A garbage EA must be treated
@@ -65,7 +71,7 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
      * committed state so the steady-state cost is two bit tests; only a miss
      * pays the VirtualQuery syscall. */
     uint32_t e = (uint32_t)ea;
-    if (size == 0) return 0;
+    if (size == 0 || mfc_ea_is_thread_ls(e)) return 0;
     if ((uint64_t)e + (uint64_t)size > 0x100000000ull) return 0;   /* past 4 GB */
     if (!vm_base) return 0;
     /* Committed-page bitmap as a self-healing CACHE of VirtualQuery. The
@@ -734,9 +740,7 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
      * TODO: only SPURS policy contexts are registered (spu_thread_ls_peer);
      * plain SPU thread groups and the problem-state area above 0x40000 are
      * not mapped. */
-    if ((uint32_t)ea >= SPU_THREAD_EA_BASE &&
-        (uint32_t)ea < SPU_THREAD_EA_BASE + SPU_THREAD_LS_MAX * SPU_THREAD_EA_STRIDE &&
-        (mfc_is_get(cmd) || mfc_is_put(cmd))) {
+    if (mfc_ea_is_thread_ls(ea) && (mfc_is_get(cmd) || mfc_is_put(cmd))) {
         uint32_t off = ((uint32_t)ea - SPU_THREAD_EA_BASE) % SPU_THREAD_EA_STRIDE;
         spu_context* peer = spu_thread_ls_peer(spu, ((uint32_t)ea - SPU_THREAD_EA_BASE) / SPU_THREAD_EA_STRIDE);
         if (peer && off + size <= SPU_LS_SIZE) {
@@ -744,6 +748,7 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
             else                 memmove(&peer->ls[off], &spu->ls[lsa], size);
             return 0;
         }
+        return -1;
     }
 
     /* Reject transfers whose main-memory range is not committed guest memory,

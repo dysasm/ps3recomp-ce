@@ -36,7 +36,8 @@ static const uint8_t k_spu0[16] = { 0xA0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
 static const uint8_t k_spu1[16] = { 0xB1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 static spu_context* g_spu0;
 static spu_context* g_other;
-static int g_rc_peer_get, g_rc_self_get, g_rc_put;
+static int g_rc_peer_get, g_rc_self_get, g_rc_put, g_rc_missing_peer, g_rc_oob_off;
+static int g_fast_alias_rejected, g_committed_alias_rejected;
 static uint8_t g_got_peer[16], g_got_self[16];
 
 /* SPU 0: leaves a record in its own local store. */
@@ -53,11 +54,16 @@ static void other_entry(spu_context* ctx) { g_other = ctx; }
 static void spu1_entry(spu_context* ctx)
 {
     memcpy(&ctx->ls[PEER_LSA], k_spu1, sizeof k_spu1);
+    g_fast_alias_rejected = mfc_move_fast(ctx, LOCAL_LSA, 0xF0000000u + PEER_LSA, 16, 1) == 0;
+    g_committed_alias_rejected = mfc_ea_range_committed(0xF0000000u + PEER_LSA, 16) == 0;
     g_rc_peer_get = mfc_do_transfer(ctx, LOCAL_LSA, 0xF0000000u + PEER_LSA, 16, MFC_GET_CMD);
     memcpy(g_got_peer, &ctx->ls[LOCAL_LSA], 16);
     g_rc_self_get = mfc_do_transfer(ctx, LOCAL_LSA, 0xF0100000u + PEER_LSA, 16, MFC_GET_CMD);
     memcpy(g_got_self, &ctx->ls[LOCAL_LSA], 16);
     g_rc_put = mfc_do_transfer(ctx, PEER_LSA, 0xF0000000u + PUT_LSA, 16, MFC_PUT_CMD);
+    /* Missing peer slot and out-of-LS offset must fail rather than fall through to guest RAM. */
+    g_rc_missing_peer = mfc_do_transfer(ctx, LOCAL_LSA, 0xF0500000u + PEER_LSA, 16, MFC_GET_CMD);
+    g_rc_oob_off = mfc_do_transfer(ctx, LOCAL_LSA, 0xF0000000u + SPU_LS_SIZE, 16, MFC_GET_CMD);
 }
 
 /* ---------------------------------------------------------------------------
@@ -92,15 +98,32 @@ int main(void)
 {
     printf("SPU thread local-store DMA window\n");
 
+    /* A committed-page bitmap hint must never turn a peer LS alias into guest RAM. */
+    {
+        extern uint8_t g_vm_page_bitmap[65536 / 8];
+        const uint32_t pages[] = {
+            (SPU_THREAD_EA_BASE + PEER_LSA) >> 16,
+            (SPU_THREAD_EA_BASE + SPU_THREAD_EA_STRIDE + PEER_LSA) >> 16,
+            (SPU_THREAD_EA_BASE + 5u * SPU_THREAD_EA_STRIDE + PEER_LSA) >> 16,
+            (SPU_THREAD_EA_BASE + SPU_LS_SIZE) >> 16,
+        };
+        for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++)
+            g_vm_page_bitmap[pages[i] >> 3] |= (uint8_t)(1u << (pages[i] & 7));
+    }
+
     spu_run_policy_module(spu0_entry, 1, k_pm, sizeof k_pm, 0, 0, SPURS_EA, 0);
     spu_run_policy_module(spu1_entry, 1, k_pm, sizeof k_pm, 0, 0, SPURS_EA, 1);
 
     CHECK(g_spu0 != NULL);
+    CHECK(g_fast_alias_rejected);
+    CHECK(g_committed_alias_rejected);
     CHECK(g_rc_peer_get == 0);
     CHECK(memcmp(g_got_peer, k_spu0, 16) == 0);        /* SPU 0's local store, not guest memory */
     CHECK(g_rc_self_get == 0);
     CHECK(memcmp(g_got_self, k_spu1, 16) == 0);        /* its own SPU number reaches itself */
     CHECK(g_rc_put == 0);
+    CHECK(g_rc_missing_peer == -1);
+    CHECK(g_rc_oob_off == -1);
     CHECK(g_spu0 && memcmp(&g_spu0->ls[PUT_LSA], k_spu1, 16) == 0);
     {   /* guest memory under the window is untouched */
         static const uint8_t zero[16];
