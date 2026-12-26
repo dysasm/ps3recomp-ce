@@ -176,6 +176,10 @@ s32 cellSailMemAllocatorInitialize(CellSailMemAllocator* allocator,
                                      CellSailMemAllocatorFuncs* pFuncs,
                                      void* pArg);
 
+/* 1 while a movie plays: a player started and its stream has not ended,
+ * stopped or closed. Any thread; for host overlays that step aside for video. */
+int cellSail_host_playing(void);
+
 #ifdef __cplusplus
 }
 #endif
