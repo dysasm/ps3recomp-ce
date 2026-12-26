@@ -625,7 +625,7 @@ static rsx_present_guard s_pg;
 static int s_pg_ready;
 static uint64_t vk_pg_now(void)
 {
-    return rsx_present_thread_now_ns();
+    return rsx_present_thread_now();
 }
 static void vk_pg_init(void)
 {

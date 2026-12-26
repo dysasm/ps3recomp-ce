@@ -16,6 +16,8 @@ with tempfile.TemporaryDirectory(prefix='ps3-host-clock-') as tmp:
     linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
                     '-ffunction-sections', '-fdata-sections', linker, '-pthread',
-                    '-I' + str(root / 'include'), str(root / 'tests/test_host_monotonic_clock.c'),
+                    '-I' + str(root / 'include'),
+                    str(root / 'tests/test_host_monotonic_clock.c'),
+                    str(root / 'runtime/env_cache.c'),
                     '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=60)
