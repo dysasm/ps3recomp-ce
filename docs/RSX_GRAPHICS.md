@@ -298,6 +298,7 @@ Things a port can turn on that the console never had. All three backends
   RGBA16F: rgb what went to the frame, a how many times brighter the pixel's
   HDR version is, and its present multiplies by it. Without HDR the second
   output is simply dropped.
+- **BC textures on a GPU without them** (Vulkan): a device without `textureCompressionBC` (e.g. Arm Mali GPUs) gets a BC1-3 texture as RGBA8, each upload decoded on the CPU (`rsx_bc_decode.h`, following the Vulkan specification's block-compressed decoding): four to eight times the memory for those textures, matching GPU decode up to rounding. `RSX_VK_NO_BC=1` forces CPU decoding on any GPU for testing.
 - **A host overlay** (`rsx_overlay_set(fn, user)`, `rsx_draw_engine.h`): the
   port's callback records into the frame's command list after the frame is
   in the window and before the present, with the window's target bound (a

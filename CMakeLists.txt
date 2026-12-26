@@ -1036,6 +1036,11 @@ if(PS3RECOMP_BUILD_TESTS)
     add_executable(test_present_thread_now libs/video/tests/test_present_thread_now.c)
     target_include_directories(test_present_thread_now PRIVATE include libs/video)
     add_test(NAME present_thread_now COMMAND test_present_thread_now)
+    # BC1-3 decoded on the CPU, for a GPU without BC textures (the Vulkan
+    # engine's fallback, libs/video/rsx_bc_decode.h).
+    add_executable(test_bc_decode libs/video/tests/test_bc_decode.c)
+    target_include_directories(test_bc_decode PRIVATE libs/video)
+    add_test(NAME bc_decode COMMAND test_bc_decode)
     if(NOT WIN32)
         # The host audio SPSC ring: one producer and one consumer thread, so
         # this is the memory-model net for what a real-time audio callback
