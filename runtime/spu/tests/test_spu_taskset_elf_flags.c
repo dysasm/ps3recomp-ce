@@ -37,6 +37,8 @@ static void spu_taskset2_set_exit(uint32_t taskset_ea, uint32_t task, int exited
 /* A task that exits leaves the set of tasks that work in signal rounds. */
 void spu_taskset_round_drop(uint32_t taskset_ea, uint32_t task)
 { (void)taskset_ea; (void)task; }
+/* Shutdown state: these synthetic tasksets stay live. */
+static int spu_taskset_is_shut(uint32_t ea) { (void)ea; return 0; }
 /* PRODUCTION_FUNCTIONS */
 static unsigned passed, failed;
 #define CHECK(test, message) do { if (test) passed++; else { failed++; fprintf(stderr, "FAIL: %s\n", message); } } while (0)

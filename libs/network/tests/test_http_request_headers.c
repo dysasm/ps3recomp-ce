@@ -213,10 +213,11 @@ int main(void)
     open_port("GET", "/", 80); GET(0, "Host", POOL, 300, POOL, POOL + 5, 0x0F); cellHttpDestroyTransaction(t);
 
     /* On the wire */
-    if (!listener_bind()) { puts("SKIP: no loopback listener"); return fails != 0; }
+    const u16 closed_port = listener_closed_port();
+    if (!closed_port || !listener_bind()) { puts("SKIP: no loopback listener"); return fails != 0; }
     const u16 port = listener_port;
-    open_port("GET", "/", port);
-    SEND(0x8071053D, NULL, 0, 0);             /* bound, not listening: refused */
+    open_port("GET", "/", closed_port);
+    SEND(0x8071053D, NULL, 0, 0);             /* closed port: refused */
     RC(0, set("Z", "1"));
     cellHttpDestroyTransaction(t);
     if (!listener_start(pages)) { puts("FAIL: listen"); return 1; }

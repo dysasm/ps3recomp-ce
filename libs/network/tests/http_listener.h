@@ -76,7 +76,23 @@ static void* listener_run(void* unused)
     return 0;
 }
 
-/* Take a port. Connections to it are refused until listener_start. Needs cellHttpInit. */
+/* Pick an unused loopback port and close it so connections to it immediately
+ * receive RST / ECONNREFUSED on every OS (macOS drops SYNs to a bound-but-not-
+ * listening TCP socket until connect() times out). Needs cellHttpInit. */
+static u16 listener_closed_port(void)
+{
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    http_socket_t s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == HTTP_INVALID_SOCKET) return 0;
+    const int ok = !bind(s, (struct sockaddr*)&a, sizeof a) &&
+                   !getsockname(s, (struct sockaddr*)&a, &al);
+    http_closesocket(s);
+    return ok ? ntohs(a.sin_port) : 0;
+}
+
+/* Take a port for listener_start. Needs cellHttpInit. */
 static int listener_bind(void)
 {
     struct sockaddr_in a; memset(&a, 0, sizeof a);
