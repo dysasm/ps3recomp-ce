@@ -32,7 +32,7 @@ Examples from this trunk:
 ## Working rules
 
 - Public repository: no title names, title IDs, port-specific switch names or personal paths in code, comments, docs or commit messages; write "a PhyreEngine title" or describe the behaviour.
-- Commits are authored, committed and SSH-signed as `Dysasm <164845020+dysasm@users.noreply.github.com>`. Use Conventional Commits (`type(scope): summary`, e.g. `fix(video): ...`, `feat(spu): ...`, `docs(upstream): ...`, `test(ci): ...`) for all non-merge commits; merges of others' pull requests keep their commits under `Merge sp00nznet/ps3recomp#N from <author>: <title>`.
+- Commits are authored, committed and SSH-signed as `Dysasm <164845020+dysasm@users.noreply.github.com>`. Use Conventional Commits (`type(scope): summary`, e.g. `fix(video): ...`, `feat(spu): ...`, `docs(upstream): ...`, `test(ci): ...`) for all non-merge commits, and wrap identifiers (files, functions, flags, env vars, error codes, structs, commit hashes) in backticks in commit subjects and PR titles so GitHub renders them as inline code; merges of others' pull requests keep their commits under `Merge sp00nznet/ps3recomp#N from <author>: <title>`.
 - Record every upstream verdict (pull request, commit series, release) as one line in `docs/upstream/triage.jsonl` and regenerate `docs/upstream/QUEUE.md` with `python tools/upstream_queue.py` (format and rules: `docs/upstream/README.md`). Read `QUEUE.md` for open work; search `triage.jsonl` by id, do not read it whole.
 - Run the unit tests (`PS3RECOMP_BUILD_TESTS=ON`, `ctest`) and every `tools/test_*.py` before a push; CI runs Linux, Linux Vulkan, macOS and Windows.
 - Ask before pushing to `main`.
