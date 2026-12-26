@@ -34,7 +34,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
 | `ppu_lifter` `mfspr 268/269` timebase, PRX stack-arg HLE bridge (`#845`), opt-in lifted `longjmp` (`#735`) &amp; `gen_hle_nids` PPC64 float/double `ctx` wrappers (`#940`) | ✅ | ➖ | ❌ |
 | Open-net v0.18.1 `psnr` client, `np_psnr` peer table/relay (`#965`) &amp; `cellHttp` header/room/response fixes | ✅ | ➖ | ❌ |
-| 92 community PRs &amp; 52 fork commits/series reviewed &amp; merged (248 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
+| 92 community PRs &amp; 55 fork commits/series reviewed &amp; merged (268 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
 | Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
 | Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
 
@@ -75,7 +75,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | `spu_shufb` in 9 SSE4.1 ops (`#716`), SSE4.1 SPU quadword bit shifts (`#632`) &amp; `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ➖ | ➖ |
 | SSE2 packed VMX saturating add/sub, multiply-accumulate &amp; integer compares (exact sticky `VSCR`) | ✅ | ❌ | ❌ |
 | `spu_drain_call` fast return (`#888`) &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ❌ |
-| Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
+| Opt-in non-Ver13 SPURS job kernel overlay (`#846`), `--code-end-at-word` (`#859`), `--const-indirect` &amp; `--byte-idioms` | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
 | Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
 | Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), `SPURS_LANES` (`#901`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |

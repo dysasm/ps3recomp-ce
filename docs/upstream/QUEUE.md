@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (32)
+## To evaluate (48)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -22,15 +22,27 @@ None.
 | [sp00nznet #951](https://github.com/sp00nznet/ps3recomp/pull/951) SPURS: Add opt-in ordered job execution with DMA hazard checks and a PPU store observer | 4 | stacked on #786 and #883 (both to evaluate); needs Task2/owner-routing stack first and a Tier 4 A/B play session |
 | [sp00nznet #970](https://github.com/sp00nznet/ps3recomp/pull/970) ppu: always take the lock-line lock around stwcx/stdcx | 4 | conflicts in ppu_loader.cpp (the trunk has resv_still_held); an unconditional lock-line lock on every conditional store needs a frame-rate A/B |
 | [sp00nznet #971](https://github.com/sp00nznet/ps3recomp/pull/971) spu: reject DMA ranges crossing guard pages | 4 | conflicts in spu_dma.h; needs an A/B and a play session |
+| [tekulvw 02b38e0d](https://github.com/tekulvw/ps3recomp/commit/02b38e0dfa3a4dccd8868fd7ed02599174ef813a) perf(spu): opt-in quiet coherence lines (PS3RECOMP_COH_QUIET_LINES) | 4 | 14 files touching ppu_loader.cpp and spu_coherency.c; needs title A/B |
+| [tekulvw 410ece81](https://github.com/tekulvw/ps3recomp/commit/410ece81e5f95d120e48b3347322680ebd5101ca) perf(runtime): PRX export lookup cache, audio chronology off-cost, and SPU marked-line errno | 4 | PRX export lookup is already lock-free O(1) via s_export_index on trunk; remaining spu_coherency.c changes need A/B |
+| [tekulvw 69ff0381](https://github.com/tekulvw/ps3recomp/commit/69ff0381d7fc67c94a82b7fc1e5dc7031421b750) perf(spu-lifter): experimental opt-in --lean-calls stores only the callee registers | 4 | depends on --promote-regs and touches spu_context.h, spu_channels.c, and spu_drain.c; needs A/B |
+| [tekulvw 7ac18cca](https://github.com/tekulvw/ps3recomp/commit/7ac18ccaffd717a606ac3944e32c423a5051020d) perf(spurs): opt-in cheaper native job path: ready read, wake only a sleeper, keep modules | 4 | targets native wwsjm policy module runner absent on trunk |
+| [tekulvw 8d077aaa](https://github.com/tekulvw/ps3recomp/commit/8d077aaad84c44948757f9f54ee54755459712e6) perf(spurs): opt-in job latency statistics, worker spin and poll wake | 4 | 13 files touching cellSpurs.c, sys_timer.c, and wwsjm; needs title A/B |
+| [tekulvw 9ddf270b](https://github.com/tekulvw/ps3recomp/commit/9ddf270b14e2896ed21c678bdc9e5a196f8e2cd3) perf(ppu): opt-in user-space fast path for sys_lwmutex (LWMUTEX_FAST=1) | 4 | conflicts with trunk RPCS3-measured sysPrxForUser lwmutex layout; needs port and A/B |
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
+| [tekulvw e0902e3f](https://github.com/tekulvw/ps3recomp/commit/e0902e3ff93efc92d26165d724bd622ce7cd9019) perf(spu): opt-in lock-free snapshot for PPU loads of marked lines | 4 | 9 files across spu_coherency.c and PPU read path; needs title A/B |
 | [JonathanDC64 1903d8c0](https://github.com/JonathanDC64/ps3recomp/commit/1903d8c08c368698723c35a5344331eb00903104) sceNpMatching2: a LeaveRoom the lost connection left unanswered is done | 3 | `on_done` answers the leave with the connection's error here too; the fix builds on earlier commits of the fork (`room.conn`, `kicked_from`) and changes what the title is told |
 | [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
+| [tekulvw 38213430](https://github.com/tekulvw/ps3recomp/commit/38213430b5d55644d0af64ebefe3b3b2b465f5a0) feat(vfs): add optional HDD file overlay routing | 3 | builds on earlier fork VFS_OVERLAY infrastructure absent on trunk; touches cellFs.c, sys_fs.c, and ppu_fs.cpp |
+| [tekulvw 5e8579b8](https://github.com/tekulvw/ps3recomp/commit/5e8579b8df771e586d5898729e024bb0f0760f16) fix(np): answer sceNpDrmIsAvailable for the file, so a missing licence is not owned | 3 | changes sceNpDrmIsAvailable return behaviour; needs RPCS3 probe measurement |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
 | [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
+| [tekulvw 220ea076](https://github.com/tekulvw/ps3recomp/commit/220ea0761a16c33411a3c07762bf8673eaeceb60) feat(gcm): scope semaphore acquire holds to listed labels and wake on the label write | 2 | touches cellGcmSys.c FIFO semaphore acquire; needs title A/B |
+| [tekulvw 39f1af04](https://github.com/tekulvw/ps3recomp/commit/39f1af043420d495ed1b1d9e63192dc9cdf7b289) feat(rsx): opt-in Vulkan queue-order deadline and arrival reservations | 2 | 15 files across GCM and Vulkan/Metal/D3D12 hooks; needs a Linux Vulkan title A/B |
+| [tekulvw 9e77d4eb](https://github.com/tekulvw/ps3recomp/commit/9e77d4ebb6b039367742801462b698970286ecb3) perf(ppu): fast path for indirect calls with no dispatch diagnostic armed | 2 | changes ppu_loader.cpp indirect call hot path; needs call-trace and frame-rate A/B |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto ec854716; needs a Linux Vulkan title to check |
 | [sp00nznet #584](https://github.com/sp00nznet/ps3recomp/pull/584) rsx_d3d12: build guest shaders and pipelines on worker threads | 1 | needs a port: D3D12 legacy backend worker threads; 7 hunks |
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
@@ -42,6 +54,10 @@ None.
 | [sp00nznet #955](https://github.com/sp00nznet/ps3recomp/pull/955) D3D12: handle restart indices in pulled strips and fans and check flat guest spans | 1 | stacked on #929 and upstream rsx_fp_decompiler.c |
 | [sp00nznet #957](https://github.com/sp00nznet/ps3recomp/pull/957) D3D12: preserve fragment variants and reuse byte-verified short program digests | 1 | stacked on #887 (needs upstream rsx_fp_texture_units) and #928/#929 |
 | [sp00nznet #961](https://github.com/sp00nznet/ps3recomp/pull/961) D3D12: validate sampler hints and track unnormalized units during binding | 1 | stacked on #957 and #887 (needs upstream rsx_fp_texture_units) |
+| [tekulvw 4d0a5d50](https://github.com/tekulvw/ps3recomp/commit/4d0a5d503d382cffe966cb2e92e9ebc5da6aec9e) fix(vulkan): keep the window alive across swapchain loss and bound surface recovery | 1 | depends on vk_show_service_locked / Vulkan backend refactor; needs a port to trunk rsx_vulkan_backend.c |
+| [tekulvw a0376cd2](https://github.com/tekulvw/ps3recomp/commit/a0376cd2ddb8edc9a283177652cb868d8dc977f7) test(spurs): raise the run-loop fixture S atomically and race PPU/SPU writers | 1 | depends on test_wwsjm_run.c from native wwsjm runner |
+| [tekulvw be37fbb0](https://github.com/tekulvw/ps3recomp/commit/be37fbb07614570ad58d4df221b5edd9994b72ca) feat(audio): opt-in larger POSIX device cushion and raised mixing thread | 1 | builds on fork POSIX audio pacing refactor and test_posix_audio_pacing.c |
+| [tekulvw e1f1ae0c](https://github.com/tekulvw/ps3recomp/commit/e1f1ae0c7f0360a203dc7573fa61e77158820b29) feat(spurs): finish named job modules without running them for A/B pricing | 1 | targets native wwsjm policy module runner absent on trunk |
 
 ## Watching (4)
 
@@ -52,4 +68,4 @@ None.
 
 ## Decided
 
-144 merged, 46 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+147 merged, 47 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
