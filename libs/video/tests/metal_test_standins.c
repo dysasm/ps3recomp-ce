@@ -36,3 +36,5 @@ STANDIN uint64_t vm_watch_arm_open(uint32_t ea, uint32_t len, uint32_t* unwatche
 STANDIN uint32_t vm_watch_page_size(void) { return 4096u; }
 STANDIN void     vm_watch_unarm(uint32_t ea, uint32_t len) { (void)ea; (void)len; }
 STANDIN void     vm_watch_stats(uint64_t* faults, uint64_t* pages_protected) { if (faults) *faults = 0; if (pages_protected) *pages_protected = 0; }
+STANDIN double   rsx_present_pace_defer(void) { return 0.0; }
+STANDIN double   rsx_present_pace_spacing(void) { return 0.0; }
