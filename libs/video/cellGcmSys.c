@@ -3201,7 +3201,7 @@ static void gcm_walk_next_init(void)
  * looks at a word or a header (pkt_diag in the walker). */
 static int gcm_fifo_packets(u32 put, int max, u32 last_subch)
 {
-    u32 off = s_fifo_getoff, page = 0xFFFFFFFFu;
+    u32 off = s_fifo_getoff, page = 0xFFFFFFFFu, prev_line = 0xFFFFFFFFu;
     const u8* base = NULL;
     u32* regs = NULL;
     const u8* klass = NULL;
@@ -3215,7 +3215,13 @@ static int gcm_fifo_packets(u32 put, int max, u32 last_subch)
             base = vm_ptr8(ea - (off & 0xFFFFFu));
         }
         const u8* p = base + (off & 0xFFFFFu);
-        u32 w; memcpy(&w, p, 4);
+        u32 w;
+        if ((off >> 7) != prev_line) {
+            w = __atomic_load_n((const uint32_t*)p, __ATOMIC_ACQUIRE);
+            prev_line = off >> 7;
+        } else {
+            memcpy(&w, p, 4);
+        }
         w = __builtin_bswap32(w);
         if (w & 0xA0000003u) break;                     /* not a method header */
         const u32 count = (w >> 18) & 0x7FFu, idx = (w >> 2) & 0x7FFu, ni = (w >> 30) & 1u;
@@ -3419,6 +3425,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     const int packets = fifo_fast && !pkt_diag && gcm_fifo_packets_on();
     if (packets && !s_walk_next[0]) gcm_walk_next_init();
     if (s_fifo_getoff == s_pos_flip_io) gcm_fire_pos_flip(&s_state);
+    u32 prev_word_ea = 0xFFFFFFFFu;
     while (s_fifo_getoff != put && budget-- > 0) {
         if (s_fifo_getoff == s_pos_flip_io) {
             gcm_fire_pos_flip(&s_state);
@@ -3460,7 +3467,17 @@ static void gcm_rsx_process_fifo_unlocked(void)
             static u32 last = 0; static int n = 0;
             if ((s_fifo_getoff & ~0xFFFFu) != last && n < 24 && ++n) { last = s_fifo_getoff & ~0xFFFFu;
                 fprintf(stderr, "[ring] walker outside the ring at io 0x%08X (put=0x%08X), no CALL pending\n", s_fifo_getoff, put); } }
-        u32 w = vm_read32(ea);
+        /* An SPU write stores each 128-byte line's first word last, with
+         * release ordering (runtime/spu/spu_line_store.h). Acquiring the first
+         * word read in each line guarantees that an updated word comes with
+         * the rest of that write's bytes in the line; a branch back into a
+         * line acquires again. */
+        u32 w;
+        if ((ea >> 7) != (prev_word_ea >> 7) || ea <= prev_word_ea)
+            w = ps3_bswap32(__atomic_load_n((const uint32_t*)vm_ptr8(ea), __ATOMIC_ACQUIRE));
+        else
+            w = vm_read32(ea);
+        prev_word_ea = ea;
         /* Only remember offsets BELOW put -- those are positions in the
          * ring the title is writing. A park in another region is where the
          * walker gave up, not how far it got through the ring. */

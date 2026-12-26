@@ -20,6 +20,7 @@
 #include "../../include/ps3emu/ps3_trace.h"   /* PS3RECOMP_TRACE: tag-status waits */
 #include "spu_coherency.h"
 #include "../memory/vm_guard_hooks.h"
+#include "spu_line_store.h"
 #include "spu_coh_bitmap.h"
 #include <stdint.h>
 #include <string.h>
@@ -397,7 +398,7 @@ static inline int mfc_move_fast(spu_context* spu, uint32_t lsa, uint32_t ea, uin
     if (ea < 0x10000u || g_barrier_sync_watch || spu_coh_span_reserved(ea, size)) return 0;
     if (ea < 0x40005000u && ea + size > 0x40003000u) return 0;   /* [POISON-DMA] */
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    mfc_copy(ea_ptr, ls_ptr, size);
+    spu_line_store(ea_ptr, ea, ls_ptr, size);
     if (__builtin_expect(spu_coh_span_reserved(ea, size), 0)) mfc_put_notify_late(spu, ea, size);
     if (g_spu_put_hook) g_spu_put_hook(ea, size);
     return 1;
@@ -513,7 +514,7 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
          * follows the existing plain-MFC-write model; issuer reservation
          * behavior for storage controls is not separately modeled here. */
         spu_lockline_lock();
-        memset(vm_base + (uint32_t)ea, 0, size);
+        spu_line_store(vm_base + (uint32_t)ea, (uint32_t)ea, NULL, size);
         for (uint32_t offset = 0; offset < size; offset += 128u)
             spu_coh_notify_write_except((uint32_t)ea + offset, spu);
         spu_lockline_unlock();
@@ -1041,7 +1042,7 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
                     const uint32_t lo = a > ea32 ? a - ea32 : 0u;
                     const uint32_t hi = a + 128u - ea32 < size ? a + 128u - ea32 : size;
                     if (spu_coh_is_reserved(a)) locked_lines[i >> 6] |= 1ull << (i & 63u);
-                    else memcpy(ea_ptr + lo, ls_ptr + lo, hi - lo);
+                    else spu_line_store_piece(ea_ptr + lo, ls_ptr + lo, hi - lo);
                     if (a == a1) break;
                 }
                 spu_lockline_lock();
@@ -1050,7 +1051,7 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
                     const uint32_t lo = a > ea32 ? a - ea32 : 0u;
                     const uint32_t hi = a + 128u - ea32 < size ? a + 128u - ea32 : size;
                     if ((locked_lines[i >> 6] >> (i & 63u)) & 1u) {
-                        memcpy(ea_ptr + lo, ls_ptr + lo, hi - lo);
+                        spu_line_store_piece(ea_ptr + lo, ls_ptr + lo, hi - lo);
                         spu_coh_notify_write_except(a, spu);
                     } else if (spu_coh_is_reserved(a)) {
                         spu_coh_notify_write_except(a, spu);   /* reserved after its copy */
@@ -1060,14 +1061,14 @@ static int mfc_do_transfer_full(spu_context* spu, uint32_t lsa, uint64_t ea,
                 spu_lockline_unlock();
             } else if (span_reserved) {
                 spu_lockline_lock();
-                memcpy(ea_ptr, ls_ptr, size);
+                spu_line_store(ea_ptr, (uint32_t)ea, ls_ptr, size);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
                     if (a == a1) break;
                 }
                 spu_lockline_unlock();
             } else {
-                memcpy(ea_ptr, ls_ptr, size);
+                spu_line_store(ea_ptr, (uint32_t)ea, ls_ptr, size);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) {
                         spu_lockline_lock();

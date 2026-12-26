@@ -1033,7 +1033,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
             memcmp(mem, ctx->resv_line, MFC_ATOMIC_LINE) == 0) {
             { extern void spu_lockguard_check(spu_context*, uint32_t, const uint8_t*, uint32_t, const char*);
               spu_lockguard_check(ctx, ea, ls, MFC_ATOMIC_LINE, "PUTLLC"); }
-            memcpy(mem, ls, MFC_ATOMIC_LINE);          /* commit local store */
+            spu_line_store_piece(mem, ls, MFC_ATOMIC_LINE); /* commit local store, first word last */
             /* The run-time range watch (spu_dma.h) sees plain DMA only; an
              * atomic commit into the watched line is reported here too. */
             { extern uint32_t g_spu_watchea_dyn, g_spu_watchea_dyn_len;
@@ -1154,7 +1154,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
         spu_lockline_lock();
         { extern void spu_lockguard_check(spu_context*, uint32_t, const uint8_t*, uint32_t, const char*);
           spu_lockguard_check(ctx, ea, ls, MFC_ATOMIC_LINE, "PUTLLUC"); }
-        memcpy(mem, ls, MFC_ATOMIC_LINE);              /* unconditional store */
+        spu_line_store_piece(mem, ls, MFC_ATOMIC_LINE); /* unconditional store, first word last */
         /* Unconditional, so it invalidates EVERY reservation on the line --
          * this SPU's included, which is why the notify runs before the
          * bookkeeping below rather than after it. A peer left holding a
