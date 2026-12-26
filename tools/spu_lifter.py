@@ -583,13 +583,64 @@ def compute_const_indirect(insns, bounds, max_scan=32) -> dict:
     return out
 
 
+# --byte-idioms: the insertion-mask generators and the kind of shufb insertion
+# each one's mask selects (spu_helpers.h, spu_shufb_ins*).
+_INSERT_GEN = {"cbd": "b", "cbx": "b", "chd": "h", "chx": "h",
+               "cwd": "w", "cwx": "w", "cdd": "d", "cdx": "d"}
+# Instructions that end the straight-line run the analysis follows: control
+# can leave or enter, or something outside the instruction stream (a call, a
+# channel, a stop) runs before the next one.
+_INSERT_BARRIER = {"br", "bra", "brsl", "brasl", "bi", "bisl", "bisled", "biz", "binz", "bihz",
+                   "bihnz", "brz", "brnz", "brhz", "brhnz", "iret", "stop", "stopd",
+                   "rdch", "wrch", "rchcnt", "heq", "heqi", "hgt", "hgti", "hlgt", "hlgti"}
+
+
+def compute_insert_shufb(body, labels) -> dict:
+    """{shufb address: "b"|"h"|"w"|"d"} for each shufb in `body` (one lifted
+    function's instructions, in address order) whose control register holds,
+    on every path to it, the mask an insertion generator (cbd/cbx, chd/chx,
+    cwd/cwx, cdd/cdx) wrote: the generator comes earlier in the same
+    straight-line run -- no label between them, no branch, call, channel
+    operation or stop -- and nothing in between writes that register."""
+    fused, gen = {}, {}
+    for insn in body:
+        if insn.addr in labels:
+            gen = {}
+        mn = insn.mnemonic
+        if mn == "shufb":
+            ops = _ops(insn.operands)
+            rc = int(_reg(ops[3]))
+            if rc in gen:
+                fused[insn.addr] = gen[rc]
+        if mn in _INSERT_BARRIER:
+            gen = {}
+            continue
+        if mn in _NO_RT_WRITE:
+            continue
+        # The destination: operand 0 (an RRR form keeps rc, not rt, in the low
+        # bits); both candidates are dropped, which only forgets more.
+        ops = _ops(insn.operands)
+        dest = {insn.raw & 0x7F}
+        if ops and ops[0].startswith("$r"):
+            dest.add(int(_reg(ops[0])))
+        for r in dest:
+            gen.pop(r, None)
+        if mn in _INSERT_GEN and ops and ops[0].startswith("$r"):
+            gen[int(_reg(ops[0]))] = _INSERT_GEN[mn]
+    return fused
+
+
 # lv2 stop-and-signal syscalls that resume at the next instruction (the same
 # set as find_spu_functions.LV2_RESUMING_STOPS, which decides function extents).
 LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
 
 class SPULifter:
-    def __init__(self, trace: bool = False, prefix: str = ""):
+    def __init__(self, trace: bool = False, prefix: str = "", byte_idioms: bool = False):
         self.functions: list[LiftedFunction] = []
+        self.byte_idioms = byte_idioms
+        # --byte-idioms: {shufb address: insertion kind} for the function being lifted.
+        self._fused: dict = {}
+        self.fused_count = 0
         self.call_targets: set[int] = set()
         self.branch_targets: set[int] = set()
         self.unsupported: dict[str, int] = {}
@@ -652,6 +703,10 @@ class SPULifter:
         # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
         # each merged chunk entry hands back to the drain when one is pending.
         merged_starts = {a for a in getattr(self, "func_starts", ()) if start < a < end}
+        if self.byte_idioms:
+            self._fused = compute_insert_shufb([i for i in insns if start <= i.addr < end],
+                                               internal | merged_starts)
+            self.fused_count += len(self._fused)
         last_insn = None
         for insn in insns:
             if insn.addr < start or insn.addr >= end:
@@ -959,6 +1014,8 @@ class SPULifter:
             "cwx": "spu_cwx", "cdx": "spu_cdx",
         }
         if mn in rr_bin:
+            if self.byte_idioms and mn in ("rotqby", "shlqby"):
+                return f"{g(rt())} = spu_{mn}_tab({g(ra())}, {g(rb())});"
             return f"{g(rt())} = {rr_bin[mn]}({g(ra())}, {g(rb())});"
 
         # ---- unary (register) ----
@@ -1033,6 +1090,9 @@ class SPULifter:
             return f"{g(rt())} = spu_selb({g(ra())}, {g(rb())}, {g(rc)});"
         if mn == "shufb":
             rc = _reg(ops[3])
+            kind = self._fused.get(addr) if self.byte_idioms else None
+            if kind:
+                return f"{g(rt())} = spu_shufb_ins{kind}({g(ra())}, {g(rb())}, {g(rc)});"
             return f"{g(rt())} = spu_shufb({g(ra())}, {g(rb())}, {g(rc)});"
         if mn in ("fma", "fms", "fnms", "mpya"):
             rc = _reg(ops[3])
@@ -1477,6 +1537,12 @@ def main() -> None:
                         "goes through the dispatcher whenever it would take a pending "
                         "interrupt there. With --merge-chunks, an extra entry that is only "
                         "such a branch's next instruction no longer starts a merged group.")
+    p.add_argument("--byte-idioms", action="store_true",
+                   help="Lift a shufb whose control register holds an insertion mask from "
+                        "cbd/cbx, chd/chx, cwd/cwx or cdd/cdx (written earlier in the same "
+                        "straight-line run, not overwritten since) as the insertion it is, and "
+                        "rotqby/shlqby with a register amount as one table-driven byte permute "
+                        "(runtime/spu/spu_helpers.h, spu_shufb_ins*, spu_*_tab).")
     p.add_argument("--max-group-insns", type=int, default=4000,
                    help="Cap on instructions per merged group (keeps clang fast).")
     p.add_argument("--force-indirect", default="",
@@ -1601,7 +1667,7 @@ def main() -> None:
 
     insns = disassemble_spu(data, base)
 
-    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
+    lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix, byte_idioms=args.byte_idioms)
     lifter.regcache = args.regcache
     lifter.reloc = args.reloc
     if not args.symbol_prefix and args.input:   # name the image in the fall-off warnings
@@ -1652,6 +1718,8 @@ def main() -> None:
               f"(--merge-chunks, max {args.max_group_insns} insns)")
     for s, e in bounds:
         lifter.lift_function(insns, s, groups.get(s, e))
+    if args.byte_idioms:
+        print(f"  {lifter.fused_count} shufb insertion(s) lifted as inserts (--byte-idioms)")
 
     os.makedirs(args.output, exist_ok=True)
     hp = os.path.join(args.output, args.header_name)
