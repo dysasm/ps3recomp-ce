@@ -26,8 +26,7 @@ import spu_lifter  # noqa: E402
 from spu_disasm import disassemble_spu  # noqa: E402
 
 COMMON = ['spu_drain.c', 'spu_lockstep.c', 'spu_coherency.c', 'spu_workload.c', 'spurs_policy.c',
-          'spurs_job.c', 'spu_tsp_weak.c', 'spu_vm_pagemap.c', 'spurs_policy_blob_weak.c', 'spu_interp.c',
-          'tests/fork_runtime_standins.c']
+          'spurs_job.c', 'spu_tsp_weak.c', 'spu_vm_pagemap.c', 'spurs_policy_blob_weak.c', 'spu_interp.c']
 BASE = 0x10000
 BENCH_ITERS = 400
 
