@@ -34,7 +34,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
 | `ppu_lifter` `mfspr 268/269` timebase, PRX stack-arg HLE bridge (`#845`), opt-in lifted `longjmp` (`#735`) &amp; `gen_hle_nids` PPC64 float/double `ctx` wrappers (`#940`) | ✅ | ➖ | ❌ |
 | Open-net v0.18.1 `psnr` client, `np_psnr` peer table/relay (`#965`) &amp; `cellHttp` header/room/response fixes | ✅ | ➖ | ❌ |
-| 96 community PRs &amp; 62 fork commits/series reviewed &amp; merged (268 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
+| 96 community PRs &amp; 69 fork commits/series reviewed &amp; merged (277 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
 | Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
 | Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
 
@@ -81,7 +81,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), `SPURS_LANES` (`#901`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
 | PPU reservation publish/fence (`lwarx`/`ldarx`) &amp; stable reusable guest callback contexts | ✅ | ❌ | ✅ |
 | Single SPURS task queue (`SPU_TASK_POOL`) &amp; `GETLLAR` wake-on-write (`SPU_GETLLAR_WAKE`) | ✅ | ❌ | ✅ |
-| SPU whole-function region lifting (`tools/spu_regions.py`) | ✅ | ❌ | ✅ |
+| SPU whole-function region lifting (`tools/spu_regions.py`, x86-64 AVX2+FMA &amp; AArch64 NEON) | ✅ | ❌ | ✅ |
 
 </details>
 
