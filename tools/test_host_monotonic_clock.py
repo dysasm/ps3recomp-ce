@@ -18,6 +18,6 @@ with tempfile.TemporaryDirectory(prefix='ps3-host-clock-') as tmp:
                     '-ffunction-sections', '-fdata-sections', linker, '-pthread',
                     '-I' + str(root / 'include'),
                     str(root / 'tests/test_host_monotonic_clock.c'),
-                    str(root / 'runtime/env_cache.c'),
+                    str(root / 'runtime/platform/env_cache.c'),
                     '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=60)
