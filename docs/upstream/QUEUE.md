@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (38)
+## To evaluate (36)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -30,7 +30,6 @@ None.
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [tekulvw 38213430](https://github.com/tekulvw/ps3recomp/commit/38213430b5d55644d0af64ebefe3b3b2b465f5a0) feat(vfs): add optional HDD file overlay routing | 3 | builds on earlier fork VFS_OVERLAY infrastructure absent on trunk; touches cellFs.c, sys_fs.c, and ppu_fs.cpp |
-| [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
 | [tekulvw 39f1af04](https://github.com/tekulvw/ps3recomp/commit/39f1af043420d495ed1b1d9e63192dc9cdf7b289) feat(rsx): opt-in Vulkan queue-order deadline and arrival reservations | 2 | 15 files across GCM and Vulkan/Metal/D3D12 hooks; needs a Linux Vulkan title A/B |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto bcdb0660; needs a Linux Vulkan title to check |
@@ -39,7 +38,6 @@ None.
 | [sp00nznet #887](https://github.com/sp00nznet/ps3recomp/pull/887) D3D12: refresh sampled current-depth snapshots before drawing | 1 | needs a port: needs `rsx_fp_texture_units` from upstream's fragment decompiler, which the trunk's rewritten decompiler does not have |
 | [sp00nznet #928](https://github.com/sp00nznet/ps3recomp/pull/928) d3d12: apply the per-draw alpha test in legacy fragment shaders | 1 | targets upstream rsx_fp_decompiler.c for legacy D3D12 b1 alpha test; trunk rewrote rsx_fp_decompiler.c and already applies alpha test in draw engine (#968) |
 | [sp00nznet #929](https://github.com/sp00nznet/ps3recomp/pull/929) D3D12: reuse validated per-draw pipelines for indexed vertex pulling | 1 | builds on upstream rsx_fp_decompiler.c b1 layout (#928) for legacy D3D12 |
-| [sp00nznet #937](https://github.com/sp00nznet/ps3recomp/pull/937) cellPad/Vulkan: serialise SDL pad calls with the window's event pump | 1 | conflicts with the trunk's own SDL pad thread and its s_sdl_lock; whether the event pump still races needs SDL on a Linux handheld |
 | [sp00nznet #941](https://github.com/sp00nznet/ps3recomp/pull/941) video/metal: pump AppKit events on main thread instead of dispatch_sync | 1 | merges clean; worker threads stop pumping, so a port with an older main.cpp would get no window events; needs a macOS 27 run |
 | [sp00nznet #955](https://github.com/sp00nznet/ps3recomp/pull/955) D3D12: handle restart indices in pulled strips and fans and check flat guest spans | 1 | stacked on #929 and upstream rsx_fp_decompiler.c |
 | [sp00nznet #957](https://github.com/sp00nznet/ps3recomp/pull/957) D3D12: preserve fragment variants and reuse byte-verified short program digests | 1 | stacked on #887 (needs upstream rsx_fp_texture_units) and #928/#929 |
@@ -58,4 +56,4 @@ None.
 
 ## Decided
 
-155 merged, 49 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+157 merged, 49 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
