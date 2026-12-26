@@ -160,7 +160,6 @@ def build(tmp, src_dir, exe, opt='-O2'):
     r = subprocess.run([os.environ.get('CC', 'cc'), *flags, str(SPU / 'tests/test_spu_const_indirect.c'),
                         *[str(SPU / c) for c in COMMON],
                         str(ROOT / 'runtime/platform/win32_compat.c'),
-                        str(ROOT / 'runtime/platform/env_cache.c'),
                         str(src_dir / 'spu_recomp.c'), '-pthread', '-lm', '-o', str(exe)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
