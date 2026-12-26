@@ -48,6 +48,9 @@ typedef struct { void* BaseAddress; void* AllocationBase; uint32_t AllocationPro
 #define PAGE_READONLY 0x02u
 #define PAGE_READWRITE 0x04u
 #define PAGE_GUARD    0x100u
+#define SPU_THREAD_EA_BASE   0xF0000000u
+#define SPU_THREAD_EA_STRIDE 0x00100000u
+#define SPU_THREAD_LS_MAX    6u
 
 uint8_t* vm_base;
 uint8_t g_vm_page_bitmap[65536 / 8];
@@ -93,6 +96,7 @@ static int vm_commit_reserved(void* p, uint64_t n)
 
 %s
 %s
+%s
 
 static int fails;
 static void check(int ok, const char* what, uint64_t ea, uint32_t size)
@@ -122,6 +126,7 @@ int main(void)
         { 0x1FFFFFF0, 0x20, 0 },                       /* reserved, then into NOACCESS */
         { 0xC0000000, 0x4000, 1 }, { 0xCFFFFFF0, 0x10, 1 },
         { 0x00010000, 0, 0 },                          /* size 0 */
+        { 0xF0007400, 0x10, 0 },                       /* SPU thread LS alias window */
         { 0xFFFFFFF0, 0x20, 0 },                       /* past 4 GB */
         { 0x00020000, 0x80, 1 }, { 0x20000000, 0x10, 0 },   /* asked again */
     };
@@ -155,13 +160,14 @@ def main():
         print('SKIP: no C compiler')
         return
     src = (ROOT / 'runtime/spu/spu_dma.h').read_text(encoding='utf-8')
+    alias = extract(src, 'static inline int mfc_ea_is_thread_ls(') or ''
     run = extract(src, 'static inline void mfc_mark_committed_run(') or ''
     guard = extract(src, 'static inline int mfc_ea_range_committed(')
     assert guard, 'mfc_ea_range_committed not found in spu_dma.h'
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / 't.c'
         exe = Path(tmp) / ('t.exe' if os.name == 'nt' else 't')
-        c.write_text(HARNESS % (run, guard))
+        c.write_text(HARNESS % (alias, run, guard))
         r = subprocess.run([cc, '-std=gnu11', '-O1', '-w', str(c), '-o', str(exe)], capture_output=True, text=True)
         if r.returncode:
             print(r.stderr[-2000:])
