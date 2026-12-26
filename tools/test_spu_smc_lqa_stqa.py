@@ -46,7 +46,9 @@ HARNESS = r'''
 #include "spu_helpers.h"
 #include "spu_interp.h"
 
+#ifndef g_spu_trampoline_fn
 SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+#endif
 int g_spu_ls_watch_n = 0;   /* LS watch off */
 void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr)
 { (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; }

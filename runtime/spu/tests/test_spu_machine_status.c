@@ -56,7 +56,7 @@ int main(void) {
         word(0x4000,0x35000000|(7<<7)|(ie?0x40000:0x80000)); /* bi E/D $7 */
         spu_indirect_branch(&ctx);
         assert(ctx.int_enable==ie);check("branch feature bit",ie);
-        g_spu_trampoline_fn=0;
+        SPU_TRAMPOLINE_FN(&ctx)=0;
     }
     printf("PASS: %u machine-status channel cases\n",checks);return 0;
 }

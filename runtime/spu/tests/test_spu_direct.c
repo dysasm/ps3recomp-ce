@@ -79,7 +79,7 @@ static void mid(spu_context* c)
     c->gpr[0] = spu_link(0x208);
     c->host_depth++;
     c->pc = 0x200;
-    g_spu_trampoline_fn = leaf;
+    SPU_TRAMPOLINE_FN(c) = leaf;
     spu_drain_call(c, 0x208);
     c->host_depth--;
     c->gpr[22]._u32[0] = c->drain_ret_pc;   /* back in the 0x204 drain */
@@ -91,7 +91,7 @@ static void outer(spu_context* c)
     c->gpr[0] = spu_link(0x204);
     c->host_depth++;
     c->pc = 0x2C0;
-    g_spu_trampoline_fn = mid;
+    SPU_TRAMPOLINE_FN(c) = mid;
     spu_drain_call(c, 0x204);
     c->host_depth--;
     finish(c);

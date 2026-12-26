@@ -29,7 +29,7 @@ static void run(uint32_t opcode,uint32_t cond,int initial,uint32_t target,int wa
  ctx.gpr[8]=spu_splat_u32(0x4004);
  if(target==0x4004 && (opcode>>21)>=0x1a8)ctx.gpr[ra]=spu_splat_u32(mode==2?0x4004:0x4007);
  u128 before[128];memcpy(before,ctx.gpr,sizeof(before));word(0x4000,opcode);word(0x4004,0x35000400); /* bi r8 terminates a microstep fallthrough without changing state */
- seen_target=seen_enable=-1;g_spu_trampoline_fn=0;
+ seen_target=seen_enable=-1;SPU_TRAMPOLINE_FN(&ctx)=0;
  if(mode==0)spu_interp_run_until(&ctx,0x4000,alias && (opcode>>21)==0x1a9 ? 0x4004 : target);
  else if(mode==1)spu_indirect_branch(&ctx); /* known opcode: real SMC microstep */
 #ifdef BRANCH_LIFTED

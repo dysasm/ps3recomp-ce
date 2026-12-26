@@ -594,7 +594,7 @@ static void test_resident_interpreter_rejoin(void)
     c->resident_ovl = 0;
     check(spu_lifted_lookup(c, a) == rejoin_primary, "cleared resident identities expose primary");
     check(spu_lifted_lookup(c, 0x19000) == NULL, "all registry misses stay unlifted");
-    g_spu_trampoline_fn = 0;
+    SPU_TRAMPOLINE_FN(c) = 0;
     free(c);
 }
 
