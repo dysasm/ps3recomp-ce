@@ -61,8 +61,14 @@ static void unlock(void) { atomic_flag_clear_explicit(&s_lock, memory_order_rele
  * only command is "confirm <token>\n"; it presses the host's own OK for the
  * open generation, at most once. Commands present before the dialog opened are
  * discarded. Writers publish atomically (tools/native_osk_confirm.py).
+ *
+ * OSK_NATIVE_CONTROL_IDLE_SKIP=1 (opt-in, with OSK_NATIVE_CONTROL_FILE): look
+ * at the mailbox only while a dialog is loading or open, avoiding a file open
+ * on every cellSysutilCheckCallback while idle. A command written while idle
+ * is consumed and rejected as stale on the next dialog's first tick.
  * -----------------------------------------------------------------------*/
 static int  s_control_initialized;
+static int  s_control_idle_skip;
 #ifdef _WIN32
 static WCHAR s_control_path[4096];   /* the variable's own UTF-16 value */
 #else
@@ -73,6 +79,10 @@ static void control_init(void)   /* caller holds the lock */
 {
     if (s_control_initialized) return;
     s_control_initialized = 1;
+    {
+        const char* skip = getenv("OSK_NATIVE_CONTROL_IDLE_SKIP");
+        s_control_idle_skip = skip && !strcmp(skip, "1");
+    }
 #ifdef _WIN32
     DWORD n = GetEnvironmentVariableW(L"OSK_NATIVE_CONTROL_FILE", s_control_path, 4096);
     if (!n || n >= 4096) s_control_path[0] = 0;
@@ -399,7 +409,9 @@ int32_t osk_native_abort(void)
 void cellOskDialog_tick(void)
 {
     lock();
-    uint64_t confirming = control_poll();
+    control_init();
+    const int idle = s.state != ST_LOADING && s.state != ST_OPEN;
+    uint64_t confirming = (s_control_idle_skip && idle) ? 0 : control_poll();
     uint32_t events = s.events;
     s.events = 0;
     if (events & EV_UNLOADED) s.state = ST_FREE;

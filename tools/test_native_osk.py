@@ -56,6 +56,12 @@ def main():
                 control_env['OSK_NATIVE_CONTROL_FILE'] = control_env['TEST_CONTROL_FILE']
             subprocess.run([str(out), 'control' if enabled else 'control-off'],
                            check=True, timeout=10, env=control_env)
+
+        idle_env = env.copy()
+        idle_env['TEST_CONTROL_FILE'] = str(work / 'control-idle')
+        idle_env['OSK_NATIVE_CONTROL_FILE'] = idle_env['TEST_CONTROL_FILE']
+        idle_env['OSK_NATIVE_CONTROL_IDLE_SKIP'] = '1'
+        subprocess.run([str(out), 'control-idle'], check=True, timeout=10, env=idle_env)
     return 0
 
 
