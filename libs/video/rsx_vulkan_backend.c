@@ -5034,6 +5034,12 @@ int rsx_vulkan_backend_pump_messages(void)
     int quit = 0;
     SDL_Event e;
     rsx_fifo_busy_enter(RSX_FIFO_BUSY_PUMP);
+    /* cellPad's SDL lock: the pad thread polls SDL while the host pumps the
+     * window's events here, and SDL's joystick/event state is not thread-safe
+     * (see cellPad.c). Weak, so a build without cellPad still links. */
+    extern void ps3recomp_sdl_lock(void) __attribute__((weak));
+    extern void ps3recomp_sdl_unlock(void) __attribute__((weak));
+    if (ps3recomp_sdl_lock) ps3recomp_sdl_lock();
     while (SDL_PollEvent(&e)) {
 #ifdef OSK_NATIVE_HAS_SDL_HOST
         /* An open dialog owns the keyboard and its own window's events. */
@@ -5070,6 +5076,7 @@ int rsx_vulkan_backend_pump_messages(void)
 #ifdef OSK_NATIVE_HAS_SDL_HOST
     osk_native_sdl_pump();   /* queued open/close/confirm, then redraw */
 #endif
+    if (ps3recomp_sdl_unlock) ps3recomp_sdl_unlock();
     rsx_fifo_busy_leave(RSX_FIFO_BUSY_PUMP);
     return quit ? -1 : 0;
 #endif

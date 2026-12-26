@@ -617,6 +617,20 @@ static void pad_xinput_shutdown(void)
 static SDL_mutex*          s_sdl_lock;
 static SDL_Thread*         s_sdl_thread;
 static volatile int        s_sdl_quit;
+
+/* SDL's joystick and event code is not safe against two threads at once.
+ * The pad thread (or guest fallback) polls SDL while the Vulkan backend pumps
+ * the window's events (rsx_vulkan_backend_pump_messages) on its own thread.
+ * Every SDL call here and the Vulkan event pump run under this mutex.
+ * Lock order: s_sdl_lock (snapshot/rumble) before s_sdl_api_lock. */
+#ifndef _WIN32
+static pthread_mutex_t s_sdl_api_lock = PTHREAD_MUTEX_INITIALIZER;
+void ps3recomp_sdl_lock(void)   { pthread_mutex_lock(&s_sdl_api_lock); }
+void ps3recomp_sdl_unlock(void) { pthread_mutex_unlock(&s_sdl_api_lock); }
+#else
+void ps3recomp_sdl_lock(void)   {}
+void ps3recomp_sdl_unlock(void) {}
+#endif
 static PadHostState        s_sdl_state[PAD_MAX_HOST_PORTS];      /* under s_sdl_lock */
 /* s_rumble (above) is under s_sdl_lock too while the thread runs */
 static int                 s_sdl_rumble_new[PAD_MAX_HOST_PORTS]; /* under s_sdl_lock */
@@ -1085,7 +1099,9 @@ static void pad_sdl_close_all(void)
 static int SDLCALL pad_sdl_thread_main(void* arg)
 {
     (void)arg;
+    ps3recomp_sdl_lock();
     const int ok = pad_sdl_start();
+    ps3recomp_sdl_unlock();
     while (!s_sdl_quit) {
         if (ok) {
 #ifdef _WIN32
@@ -1099,15 +1115,21 @@ static int SDLCALL pad_sdl_thread_main(void* arg)
             }
 #endif
             PadHostState st[PAD_MAX_HOST_PORTS];
+            ps3recomp_sdl_lock();
             pad_sdl_read(st);
+            ps3recomp_sdl_unlock();
             SDL_LockMutex(s_sdl_lock);
             memcpy(s_sdl_state, st, sizeof st);
+            ps3recomp_sdl_lock();
             pad_sdl_rumble_apply();
+            ps3recomp_sdl_unlock();
             SDL_UnlockMutex(s_sdl_lock);
         }
         SDL_Delay(PAD_POLL_INTERVAL_MS);
     }
+    ps3recomp_sdl_lock();
     pad_sdl_close_all();
+    ps3recomp_sdl_unlock();
     return 0;
 }
 
@@ -1117,10 +1139,12 @@ static void pad_poll_sdl2(void)
 {
     if (!s_sdl_thread) {
         PadHostState st[PAD_MAX_HOST_PORTS];
+        ps3recomp_sdl_lock();
         pad_sdl_read(st);
         memcpy(s_host_state, st, sizeof st);
         s_sdl_guest_ms = pad_now_ms();
         pad_sdl_rumble_apply();
+        ps3recomp_sdl_unlock();
         return;
     }
     SDL_LockMutex(s_sdl_lock);
@@ -1142,7 +1166,9 @@ static void pad_sdl_init(void)
         printf("[cellPad] SDL_CreateThread failed: %s -- the pad is polled from the title's threads\n",
                SDL_GetError());
         fflush(stdout);
+        ps3recomp_sdl_lock();
         pad_sdl_start();
+        ps3recomp_sdl_unlock();
     }
 }
 
@@ -1153,7 +1179,9 @@ static void pad_sdl_shutdown(void)
         SDL_WaitThread(s_sdl_thread, NULL);   /* it stops the motors and closes the pads */
         s_sdl_thread = NULL;
     } else {
+        ps3recomp_sdl_lock();
         pad_sdl_close_all();
+        ps3recomp_sdl_unlock();
     }
     memset(s_rumble, 0, sizeof s_rumble);
 }
@@ -1505,7 +1533,15 @@ static void pad_poll_sweep(void)
         pad_poll_host_input();
         return;
     }
-    if (!s_host_state[0].connected) pad_poll_keyboard();
+    if (!s_host_state[0].connected) {
+#if PAD_BACKEND_SDL2 && defined(PS3RECOMP_PAD_KEYBOARD_SDL)
+        ps3recomp_sdl_lock();
+        pad_poll_keyboard();
+        ps3recomp_sdl_unlock();
+#else
+        pad_poll_keyboard();
+#endif
+    }
 }
 
 /* ---------------------------------------------------------------------------
