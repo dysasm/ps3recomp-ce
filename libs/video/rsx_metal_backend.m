@@ -1407,10 +1407,19 @@ static MTLCompileOptions* guest_compile_options(void)
     if (@available(macOS 11.0, *)) o.preserveInvariance = YES;
     /* IEEE comparisons. The decompilers flush a NaN result to zero with
      * `x == x`, and the alpha test compares with isunordered; Metal's default
-     * fast math is free to fold both away. */
-#if defined(MAC_OS_VERSION_15_0) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_15_0
+     * fast math is free to fold both away. macOS 15's safe mode keeps them
+     * and leaves the library functions (powr, exp2, log2, rsqrt, sqrt, sin,
+     * cos) at their fast, hardware precision, as the D3D12 and Vulkan
+     * engines have them.
+     *
+     * The SDK test is __MAC_OS_X_VERSION_MAX_ALLOWED, the SDK's own
+     * version: AvailabilityMacros.h holds MAC_OS_X_VERSION_MAX_ALLOWED at
+     * 14.0 below a 14.0 deployment target, so a test of that one compiled
+     * this out of every build. */
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
     if (@available(macOS 15.0, *)) {
         o.mathMode = MTLMathModeSafe;
+        o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
         return o;
     }
 #endif
