@@ -6,11 +6,10 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (48)
+## To evaluate (45)
 
 | Item | Tier | Note |
 |---|---|---|
-| [mario910 7008721d](https://github.com/mario910/ps3recomp/commit/7008721d101fab6864e51e1bc8b9ea6ac45d1a9f) Route SPU thread DMA aliases outside the guest RAM fast paths | 4 | the trunk's fast path already leaves the window alone, but a transfer with no peer falls through to guest memory instead of failing |
 | [soyjxck 71b86d3f0e59..38c](https://github.com/soyjxck/ps3recomp/compare/71b86d3f0e59fd89a856f43ef4da04cc8b7841b5~1...38c63429364050b3bde827e685ef4f2fa0893ea4) SPU regions: whole SPU functions compiled with registers in locals (tools/spu_regions.py), calling rules, exact float forms (11 commits) | 4 | a new lifting mode, not a runtime change: a title gets it only by re-lifting its SPU images through spu_regions.py and checking the output against the interpreter; 1 hunk in tools/build_spu_workloads.py; depends on the SPU runtime series for its in-line channel macros |
 | [sp00nznet #630](https://github.com/sp00nznet/ps3recomp/pull/630) SPURS: a worker picks its next workload itself; profiling for policy modules | 4 | needs a port: SPURS scheduling series (rigaz29); 15 hunks |
 | [sp00nznet #631](https://github.com/sp00nznet/ps3recomp/pull/631) SPU: position-independent code pieces, job-module lifting, functions by reachability | 4 | reachability function scan (28c23d37 -> 60ffabfb) and lift_jobmods per-module extra-funcs/zero-base headers/skips (ace779d2, 0efd2d20 -> d10962e7) ported; remaining runtime PIC lifting (50e421bf) and DMA/interp probes still Tier 4 to evaluate |
@@ -31,11 +30,9 @@ None.
 | [tekulvw d4f794d6](https://github.com/tekulvw/ps3recomp/commit/d4f794d61025b80d4a5755c7c721bd7aa6b14177) fix(spu): store each line's first word last so the FIFO walker never reads a half-written line | 4 | changes SPU store order; needs an A/B and a play session |
 | [tekulvw e0902e3f](https://github.com/tekulvw/ps3recomp/commit/e0902e3ff93efc92d26165d724bd622ce7cd9019) perf(spu): opt-in lock-free snapshot for PPU loads of marked lines | 4 | 9 files across spu_coherency.c and PPU read path; needs title A/B |
 | [JonathanDC64 1903d8c0](https://github.com/JonathanDC64/ps3recomp/commit/1903d8c08c368698723c35a5344331eb00903104) sceNpMatching2: a LeaveRoom the lost connection left unanswered is done | 3 | `on_done` answers the leave with the connection's error here too; the fix builds on earlier commits of the fork (`room.conn`, `kicked_from`) and changes what the title is told |
-| [JonathanDC64 7bddc5d7](https://github.com/JonathanDC64/ps3recomp/commit/7bddc5d7c8f13c43fdc917676d51303cd86a9f60) cellHttp: a close from another thread no longer frees a connection in use | 3 | the trunk has no TLS, but `http_close_slot_socket` closes a socket another thread may be reading; needs its own port and what the console returns to the waiting call |
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [tekulvw 38213430](https://github.com/tekulvw/ps3recomp/commit/38213430b5d55644d0af64ebefe3b3b2b465f5a0) feat(vfs): add optional HDD file overlay routing | 3 | builds on earlier fork VFS_OVERLAY infrastructure absent on trunk; touches cellFs.c, sys_fs.c, and ppu_fs.cpp |
-| [tekulvw 5e8579b8](https://github.com/tekulvw/ps3recomp/commit/5e8579b8df771e586d5898729e024bb0f0760f16) fix(np): answer sceNpDrmIsAvailable for the file, so a missing licence is not owned | 3 | changes sceNpDrmIsAvailable return behaviour; needs RPCS3 probe measurement |
 | [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [sp00nznet #885](https://github.com/sp00nznet/ps3recomp/pull/885) Vulkan: honor guest point size and selected sprite coordinates | 2 | needs a port: Vulkan point sprites; the SPIR-V path was reworked |
@@ -68,4 +65,4 @@ None.
 
 ## Decided
 
-147 merged, 47 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+150 merged, 47 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
