@@ -92,26 +92,30 @@ static void doze(double seconds)
  * back late, which is the unevenness this is here to remove. Windows' timer
  * is up to a millisecond late, so the spin there is the last millisecond and
  * a half. Linux's nanosleep, with this thread's timer slack at 1 us, wakes
- * within tens of microseconds, so sleeping to 0.3 ms before avoids spinning a
- * fifth of a core at 60 fps. */
+ * within tens of microseconds, so it sleeps to 70 us before and spins at most
+ * 120 us. RSX_PACE_SPIN_US sets the Linux spin window in microseconds. */
 #ifdef __linux__
-#define PACE_SPIN_BELOW 0.00035
-#define PACE_WAKE_EARLY 0.0003
+#define PACE_SPIN_BELOW 0.00012
+#define PACE_WAKE_EARLY 0.00007
 #else
 #define PACE_SPIN_BELOW 0.0015
 #define PACE_WAKE_EARLY 0.0008
 #endif
 static int wait_until(double t)
 {
+    double spin_below = PACE_SPIN_BELOW, wake_early = PACE_WAKE_EARLY;
 #ifdef __linux__
     static __thread int slack;
     if (!slack) { slack = 1; prctl(PR_SET_TIMERSLACK, 1000UL, 0, 0, 0); }   /* 1 us, from 50 */
+    static int spin_us = -2;
+    if (spin_us == -2) { const char* e = getenv("RSX_PACE_SPIN_US"); spin_us = e && *e ? atoi(e) : -1; }
+    if (spin_us >= 0) { spin_below = spin_us * 1e-6; wake_early = spin_us > 50 ? (spin_us - 50) * 1e-6 : 0.0; }
 #endif
     for (;;) {
         if (s_hurry) return 1;
         const double left = t - now_s();
         if (left <= 0.0) return 0;
-        if (left > PACE_SPIN_BELOW) doze(left - PACE_WAKE_EARLY < 0.001 ? left - PACE_WAKE_EARLY : 0.001);
+        if (left > spin_below) doze(left - wake_early < 0.001 ? left - wake_early : 0.001);
 #ifdef _WIN32
         else YieldProcessor();
 #elif defined(__x86_64__) || defined(__i386__)
