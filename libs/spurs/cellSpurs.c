@@ -3124,6 +3124,11 @@ static struct {
     u32 entry_ea;     /* first command word EA */
     u16 size_desc;
     u16 max_grab;
+    u32 max_cont;     /* maxContention: SPUs that may work on the chain at once */
+    u32 nspus;        /* SPUs of the SPURS instance the chain was created on    */
+    long inflight;    /* jobs handed to the job threads, not finished (s_jcq_lock) */
+    int claim_next;   /* next job of this walk that may claim an SPU  (s_jc_spu_lock) */
+    int done_next;    /* next job whose completion may be announced   (s_jc_spu_lock) */
     int run_count;
     volatile long running;   /* 1 while a host thread walks this chain */
     /* Where the chain stands between walks (see jc_walk_begin). */
@@ -3194,16 +3199,21 @@ s32 cellSpursJobChainAttributeSetName(u64 attr_ea, u64 name_ea)
     return CELL_OK;
 }
 
-/* Register (or re-register) a job chain handle. Shared by both Create forms. */
-static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
-                       const char* who)
+/* Register (or re-register) a job chain handle. Shared by both Create forms.
+ * max_cont and the instance's SPU count bound how many of the chain's jobs may
+ * run at once when SPURS_JC_PARALLEL is set (see jc_parallel). */
+static s32 jc_register(u32 spurs_ea, u32 jc_ea, u32 entry_ea, u16 size_desc,
+                       u16 max_grab, u32 max_cont, const char* who)
 {
+    const struct SpursInst* si = spurs_ea ? spurs_inst_find(spurs_ea) : NULL;
     for (int i = 0; i < MAX_JOBCHAINS; i++) {
         if (!s_jobchains[i].jc_ea || s_jobchains[i].jc_ea == jc_ea) {
             s_jobchains[i].jc_ea     = jc_ea;
             s_jobchains[i].entry_ea  = entry_ea;
             s_jobchains[i].size_desc = size_desc;
             s_jobchains[i].max_grab  = max_grab;
+            s_jobchains[i].max_cont  = max_cont;
+            s_jobchains[i].nspus     = (si && si->nspus) ? si->nspus : CELL_SPURS_MAX_SPU;
             s_jobchains[i].run_count = 0;
             /* A new chain starts at its entry. The Simpsons Arcade Game creates
              * its chain again every frame, and each one must run from the top. */
@@ -3275,7 +3285,8 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
            (u32)jc_ea, entry, sd_mg >> 16, sd_mg & 0xFFFFu,
            name_ea ? (const char*)(vm_base + name_ea) : "-");
 
-    s32 rc = jc_register((u32)jc_ea, entry, (u16)(sd_mg >> 16), (u16)(sd_mg & 0xFFFFu),
+    s32 rc = jc_register((u32)spurs_ea, (u32)jc_ea, entry, (u16)(sd_mg >> 16),
+                         (u16)(sd_mg & 0xFFFFu), vm_read32((u32)attr_ea + JCATTR_MAX_CONT),
                          "CreateJobChainWithAttribute");
     jc_set_priority((u32)jc_ea, (u32)attr_ea + JCATTR_PRIORITY);
     return rc;
@@ -3300,7 +3311,6 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
                             u64 prio_ea, u32 maxContention,
                             u32 autoRequestSpuCount)
 {
-    (void)spurs_ea;
     if (!jc_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
 
     static int _n = 0;
@@ -3312,8 +3322,8 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
         if (entry_ea && (u32)entry_ea < 0x10000000u)
             jc_dump_commands("CreateJobChain", (u32)entry_ea, 16);
     }
-    s32 rc = jc_register((u32)jc_ea, (u32)entry_ea, (u16)sizeJobDescriptor,
-                         (u16)maxGrabbedJob, "CreateJobChain");
+    s32 rc = jc_register((u32)spurs_ea, (u32)jc_ea, (u32)entry_ea, (u16)sizeJobDescriptor,
+                         (u16)maxGrabbedJob, maxContention, "CreateJobChain");
     jc_set_priority((u32)jc_ea, (u32)prio_ea);
     return rc;
 }
@@ -3469,11 +3479,16 @@ s32 cellSpursJobGuardNotify(u64 guard_ea)
      * zero. The guard used to reload its count at the moment the walker
      * OBSERVED zero, which threw away any notify that arrived while the job
      * was still running -- the title notified 6 times and the chain completed
-     * 2 laps, so the thread waiting on the other 4 completions never woke. */
-    s_jobguards[i].pending++;
-    s_jobguards[i].ever_notified = 1;
-    { u32 remaining = (s_jobguards[i].pending >= s_jobguards[i].reset)
-                    ? 0u : s_jobguards[i].reset - s_jobguards[i].pending;
+     * 2 laps, so the thread waiting on the other 4 completions never woke.
+     *
+     * Atomic: notifies arrive from any PPU thread, and from jobs running on
+     * other host threads, while the walker consumes credits in jg_wait. A plain
+     * increment racing either of them loses a credit, and the chain then waits
+     * forever for a notify the title already sent. */
+    const u32 pend = __atomic_add_fetch(&s_jobguards[i].pending, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s_jobguards[i].ever_notified, 1, __ATOMIC_RELEASE);
+    { u32 remaining = (pend >= s_jobguards[i].reset)
+                    ? 0u : s_jobguards[i].reset - pend;
       s_jobguards[i].count = remaining;
       vm_write32(ea, remaining); }
     { static int _n = 0;
@@ -3511,12 +3526,19 @@ static int jg_wait(u32 ea)
      * has been notified before keeps the full 20 s. */
     static long first_ms = -1;
     if (first_ms < 0) { const char* e = getenv("SPURS_GUARD_FIRST_MS"); first_ms = e ? atol(e) : 200; }
-    const int spins = s_jobguards[i].ever_notified ? 20000 : (int)first_ms;
+    const int spins = __atomic_load_n(&s_jobguards[i].ever_notified, __ATOMIC_ACQUIRE) ? 20000 : (int)first_ms;
     for (int spin = 0; spin < spins; spin++) {     /* 1 ms each */
-        if (s_jobguards[i].pending >= s_jobguards[i].reset) {
+        u32 pend = __atomic_load_n(&s_jobguards[i].pending, __ATOMIC_ACQUIRE);
+        const u32 need = s_jobguards[i].reset;
+        if (pend >= need) {
             /* Consume exactly one release worth of credits, so notifies that
-             * arrived during the previous lap still count. */
-            s_jobguards[i].pending -= s_jobguards[i].reset;
+             * arrived during the previous lap still count. A notify can land
+             * between the load and the store, so the subtraction is a CAS. */
+            if (!__atomic_compare_exchange_n(&s_jobguards[i].pending, &pend, pend - need,
+                                             0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                spin--;
+                continue;
+            }
             if (!s_jobguards[i].auto_reset) s_jobguards[i].reset = 0;
             s_jobguards[i].count = s_jobguards[i].reset;
             vm_write32(ea, s_jobguards[i].count);
@@ -3694,9 +3716,188 @@ static void jc_walk_begin(int slot, int pass)
  * frame -- and then the Run for the next list was coalesced into a walk that
  * had already read its END (see jc_thread), the list never ran, and the
  * render thread waited for those jobs' results forever. */
+/* ---------------------------------------------------------------------------
+ * Jobs of one chain in parallel (opt-in: SPURS_JC_PARALLEL=1)
+ *
+ * maxContention is the most SPUs that may work on a chain at once
+ * (cell/spurs/job_chain.h): on hardware each SPU the chain is admitted to takes
+ * the next JOB command, so jobs that no synchronising command separates
+ * overlap, and SYNC/LWSYNC (cell/spurs/job_commands.h) are where the stream
+ * waits for the jobs before it. jc_execute below runs every job on the walker
+ * thread, one after another: a correct schedule, but a serial one.
+ *
+ * With SPURS_JC_PARALLEL=1 the walker hands JOB commands to a pool of host
+ * threads instead, at most min(maxContention, nSpus, the SPUs its priority
+ * table allows -- jc_parallel) of one chain's jobs at a time, and drains them
+ * -- waits until all have finished -- at SYNC/LWSYNC, FLUSH, JOBLIST, GUARD
+ * and wherever the walk stops. Draining at FLUSH and JOBLIST is more than SYNC
+ * requires; it keeps those commands ordered exactly as the serial walk orders
+ * them.
+ *
+ * Each job claims a free SPU number for cellSpursGetCurrentSpuId (titles key
+ * per-SPU resources on it, see g_spurs_job_spu_num in spurs_job.c), from the
+ * numbers the chain's priority table allows, as the serial walk does
+ * (jc_spu_for). Host threads claim SPU numbers in chain order (claim_next) and
+ * announce completions in chain order (done_next), releasing their SPU before
+ * waiting to announce. Unset, nothing here runs.
+ * -----------------------------------------------------------------------*/
+#define JC_POOL  CELL_SPURS_MAX_SPU
+#define JC_QUEUE 256u   /* power of two, >= MAX_JOBCHAINS * JC_POOL jobs in flight */
+
+typedef struct { u32 jc_ea, job_ea, size_desc; int idx, slot; } jc_work;
+static SRWLOCK            s_jcq_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_jcq_work = CONDITION_VARIABLE_INIT;
+static CONDITION_VARIABLE s_jcq_done = CONDITION_VARIABLE_INIT;
+static jc_work  s_jcq[JC_QUEUE];
+static unsigned s_jcq_head, s_jcq_tail;
+static int      s_jcq_started, s_jcq_threads;
+static SRWLOCK            s_jc_spu_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_jc_spu_cv   = CONDITION_VARIABLE_INIT;
+static u32      s_jc_spu_busy;   /* bit n: SPU number n is held by a running job (s_jc_spu_lock) */
+
+extern void spurs_job_set_spu_num(uint32_t n);
+extern void spurs_job_set_ls_handle(uint32_t handle);
+
+static u32 jc_spu_pool(int slot)
+{
+    u32 nspus = s_jobchains[slot].nspus;
+    if (!nspus || nspus > JC_POOL) nspus = JC_POOL;
+    const u32 below = (1u << nspus) - 1u;
+    const u32 allowed = (u32)s_jobchains[slot].spu_mask & below;
+    return allowed ? allowed : below;
+}
+
+static u32 jc_parallel(int slot)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        const char* e = getenv("SPURS_JC_PARALLEL");
+        s_on = (e && *e && *e != '0') ? 1 : 0;
+    }
+    if (!s_on) return 1;
+    u32 n = s_jobchains[slot].max_cont;
+    if (n > s_jobchains[slot].nspus) n = s_jobchains[slot].nspus;
+    if (n > JC_POOL) n = JC_POOL;
+    u32 pool = 0;
+    for (u32 m = jc_spu_pool(slot); m; m &= m - 1u) pool++;
+    if (n > pool) n = pool;
+    return n ? n : 1;
+}
+
+static u32 jc_claim_spu(int slot, int idx)
+{
+    const u32 pool = jc_spu_pool(slot);
+    AcquireSRWLockExclusive(&s_jc_spu_lock);
+    u32 n;
+    for (;;) {
+        if (s_jobchains[slot].claim_next >= idx) {         /* this job's turn */
+            for (n = 0; n < JC_POOL && (!(pool & (1u << n)) || (s_jc_spu_busy & (1u << n))); n++) {}
+            if (n < JC_POOL) break;
+        }
+        SleepConditionVariableSRW(&s_jc_spu_cv, &s_jc_spu_lock, INFINITE, 0);
+    }
+    s_jc_spu_busy |= 1u << n;
+    if (s_jobchains[slot].claim_next <= idx)
+        s_jobchains[slot].claim_next = idx + 1;            /* the next job's turn */
+    ReleaseSRWLockExclusive(&s_jc_spu_lock);
+    WakeAllConditionVariable(&s_jc_spu_cv);
+    return n;
+}
+
+static void jc_release_spu(u32 n)
+{
+    AcquireSRWLockExclusive(&s_jc_spu_lock);
+    s_jc_spu_busy &= ~(1u << n);
+    ReleaseSRWLockExclusive(&s_jc_spu_lock);
+    WakeAllConditionVariable(&s_jc_spu_cv);
+}
+
+static void jc_signal_done_in_order(int slot, u32 jc_ea, int idx)
+{
+    AcquireSRWLockExclusive(&s_jc_spu_lock);
+    while (s_jobchains[slot].done_next < idx)
+        SleepConditionVariableSRW(&s_jc_spu_cv, &s_jc_spu_lock, INFINITE, 0);
+    ReleaseSRWLockExclusive(&s_jc_spu_lock);
+    jc_signal_done(jc_ea, idx);
+    AcquireSRWLockExclusive(&s_jc_spu_lock);
+    if (s_jobchains[slot].done_next <= idx) s_jobchains[slot].done_next = idx + 1;
+    ReleaseSRWLockExclusive(&s_jc_spu_lock);
+    WakeAllConditionVariable(&s_jc_spu_cv);
+}
+
+static void jc_order_reset(int slot)
+{
+    AcquireSRWLockExclusive(&s_jc_spu_lock);
+    s_jobchains[slot].claim_next = 0;
+    s_jobchains[slot].done_next  = 0;
+    ReleaseSRWLockExclusive(&s_jc_spu_lock);
+}
+
+static DWORD WINAPI jc_worker(LPVOID p)
+{
+    ps3_thread_name("spurs jcw %d", (int)(intptr_t)p);
+    for (;;) {
+        AcquireSRWLockExclusive(&s_jcq_lock);
+        while (s_jcq_head == s_jcq_tail)
+            SleepConditionVariableSRW(&s_jcq_work, &s_jcq_lock, INFINITE, 0);
+        const jc_work w = s_jcq[s_jcq_head++ & (JC_QUEUE - 1u)];
+        ReleaseSRWLockExclusive(&s_jcq_lock);
+
+        const u32 spu = jc_claim_spu(w.slot, w.idx);
+        spurs_job_set_spu_num(spu);
+        spurs_job_set_ls_handle(w.jc_ea);
+        jc_run_one_job(w.job_ea, w.idx, w.size_desc);
+        jc_release_spu(spu);
+        jc_signal_done_in_order(w.slot, w.jc_ea, w.idx);
+
+        AcquireSRWLockExclusive(&s_jcq_lock);
+        s_jobchains[w.slot].inflight--;
+        ReleaseSRWLockExclusive(&s_jcq_lock);
+        WakeAllConditionVariable(&s_jcq_done);
+    }
+    return 0;
+}
+
+static int jc_submit(int slot, u32 job_ea, int idx, u32 par)
+{
+    if (!__atomic_exchange_n(&s_jcq_started, 1, __ATOMIC_ACQ_REL)) {
+        int n = 0;
+        for (int i = 0; i < JC_POOL; i++) {
+            HANDLE th = CreateThread(NULL, 1u << 20, jc_worker, (LPVOID)(intptr_t)i, 0, NULL);
+            if (th) { CloseHandle(th); n++; }
+        }
+        __atomic_store_n(&s_jcq_threads, n, __ATOMIC_RELEASE);
+        printf("[cellSpurs] SPURS_JC_PARALLEL: %d job threads\n", n);
+    }
+    if (!__atomic_load_n(&s_jcq_threads, __ATOMIC_ACQUIRE)) return 0;
+
+    AcquireSRWLockExclusive(&s_jcq_lock);
+    while (s_jobchains[slot].inflight >= (long)par)
+        SleepConditionVariableSRW(&s_jcq_done, &s_jcq_lock, INFINITE, 0);
+    s_jobchains[slot].inflight++;
+    jc_work w;
+    w.jc_ea = s_jobchains[slot].jc_ea; w.job_ea = job_ea;
+    w.size_desc = s_jobchains[slot].size_desc;
+    w.idx = idx; w.slot = slot;
+    s_jcq[s_jcq_tail++ & (JC_QUEUE - 1u)] = w;
+    ReleaseSRWLockExclusive(&s_jcq_lock);
+    WakeConditionVariable(&s_jcq_work);
+    return 1;
+}
+
+static void jc_drain(int slot)
+{
+    AcquireSRWLockExclusive(&s_jcq_lock);
+    while (s_jobchains[slot].inflight)
+        SleepConditionVariableSRW(&s_jcq_done, &s_jcq_lock, INFINITE, 0);
+    ReleaseSRWLockExclusive(&s_jcq_lock);
+}
+
 static void jc_execute(int slot)
 {
     const u32 jc_ea = s_jobchains[slot].jc_ea, size_desc = s_jobchains[slot].size_desc;
+    const u32 par = jc_parallel(slot);
+    if (par > 1) jc_order_reset(slot);   /* nothing of this chain is in flight */
     u32 pc = s_jobchains[slot].pc, ret_pc = s_jobchains[slot].ret_pc;
     u32 idle_pc = pc;    /* the first command since the last job */
     int jobs = 0;
@@ -3714,6 +3915,7 @@ static void jc_execute(int slot)
          * service-loop chain never reaches an END, so without this Join waits
          * forever. */
         if (s_jobchains[slot].shutdown_req) {
+            if (par > 1) jc_drain(slot);
             jc_stop(slot, pc, ret_pc, 0, 0);
             return;
         }
@@ -3724,10 +3926,14 @@ static void jc_execute(int slot)
         if (cmd != 0 && op == 0) {                    /* JOB */
             { static int jl = -1; if (jl < 0) { const char* e = getenv("SPURS_JC_LOG"); jl = e ? atoi(e) : 0; }
               if (jl >= 2) fprintf(stderr, "[jc]   job[%d] pc=0x%08X ea=0x%08X\n", jobs, pc, (u32)(cmd & ~7ull)); }
-            { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = jc_ea; }
             int idx = jobs++;
-            jc_run_one_job((u32)(cmd & ~7ull), idx, size_desc);
             idle = 0;                    /* real work: the chain is healthy */
+            /* Under SPURS_JC_PARALLEL a job thread runs it and signals it. */
+            if (par > 1 && jc_submit(slot, (u32)(cmd & ~7ull), idx, par)) {
+                pc += 8; idle_pc = pc; continue;
+            }
+            spurs_job_set_ls_handle(jc_ea);
+            jc_run_one_job((u32)(cmd & ~7ull), idx, size_desc);
             /* Signal per JOB, not per lap. The application waits once for each
              * unit of work it queued -- this title notified the guard 7 times
              * and sat in event_queue_receive 30 times -- so batching the
@@ -3741,6 +3947,7 @@ static void jc_execute(int slot)
         if (op == 4) { ret_pc = pc + 8; pc = (u32)(cmd & ~7ull); continue; }  /* CALL */
         if (op == 7) {
             if (ext == (7 | (15 << 3))) {                     /* END */
+                if (par > 1) jc_drain(slot);
                 /* One a walk, so hundreds a frame for an appending title: the
                  * first few only. */
                 { static int _n = 0; if (_n < 8 && ++_n)
@@ -3750,27 +3957,36 @@ static void jc_execute(int slot)
                 return;
             }
             if (ext == (7 | (14 << 3))) {                     /* RET */
-                if (!ret_pc) { jc_stop(slot, pc, 0, 1, cmd); return; }
+                if (!ret_pc) {
+                    if (par > 1) jc_drain(slot);
+                    jc_stop(slot, pc, 0, 1, cmd);
+                    return;
+                }
                 pc = ret_pc; ret_pc = 0; continue;
             }
             if (ext == (7 | (0 << 3))) {                      /* ABORT */
                 printf("[cellSpurs] chain 0x%08X: ABORT\n", jc_ea);
+                if (par > 1) jc_drain(slot);
                 jc_stop(slot, pc, ret_pc, 1, cmd);
                 return;
             }
         }
         if (op == 7 && ext == (7 | (1 << 3))) {           /* GUARD */
             u32 g_ea = (u32)(cmd & ~127ull);
+            if (par > 1) jc_drain(slot);
             if (!jg_wait(g_ea)) {                        /* still closed */
                 jc_stop(slot, pc, ret_pc, 0, 0);         /* wait here again */
                 return;
             }
             pc += 8; continue;
         }
-        /* NOP(0) / SYNC+LWSYNC(2, one virtual SPU: nothing to wait for) /
-         * FLUSH(5) / JOBLIST(6, nested arrays TODO) / SET_LABEL */
+        /* NOP(0) / SYNC+LWSYNC(2) / FLUSH(5) / JOBLIST(6, nested arrays TODO) /
+         * SET_LABEL. The serial walk has nothing in flight at any of them;
+         * the parallel one waits for its jobs at the ordering commands. */
+        if (par > 1 && (op == 2 || op == 5 || op == 6)) jc_drain(slot);
         pc += 8;
     }
+    if (par > 1) jc_drain(slot);
     jc_stop(slot, idle_pc, ret_pc, 0, 0);
     {
         static int _n_4096 = 0;
@@ -3827,10 +4043,10 @@ static void* jc_pool_worker(void* arg)
         jc_job_item it = s_jcpool.q[s_jcpool.head++ % JC_POOL_QDEPTH];
         JC_UNLOCK(&s_jcpool.m);
 
-        { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = it.jc_ea; }
+        spurs_job_set_ls_handle(it.jc_ea);
         /* The job sees its chain's SPU number, as on the walker's own thread
          * (jc_thread). */
-        { extern void spurs_job_set_spu_num(uint32_t n); spurs_job_set_spu_num(it.spu); }
+        spurs_job_set_spu_num(it.spu);
         jc_run_one_job(it.job_ea, it.idx, it.size_desc);
         jc_signal_done(it.jc_ea, it.idx);       /* per job, as the inline walk does */
 

@@ -46,6 +46,11 @@
 #include "ps3emu/log_first.h"
 #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
 #include "ps3emu/ps3_trace.h"   /* PS3RECOMP_TRACE: one span per job */
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include "../platform/win32_compat.h"   /* SRWLOCK */
+#endif
 
 /* Environment switches are read where they are used, some of them per call:
  * answer from the pointer-keyed cache (ps3emu/env_cache.h). */
@@ -129,7 +134,8 @@ enum {
  * resolve a chain handle to it. */
 static uint8_t  s_job_ls[SPU_LS_SIZE];
 static int      s_job_ls_valid;
-uint32_t        g_spurs_job_ls_handle;   /* set by the chain walker */
+uint32_t        g_spurs_job_ls_handle;   /* the chain s_job_ls belongs to */
+static SRWLOCK  s_job_ls_lock = SRWLOCK_INIT;   /* s_job_ls, its handle and valid */
 
 const uint8_t* spurs_job_ls_for_handle(uint32_t handle)
 {
@@ -162,6 +168,24 @@ SPURS_JOB_TLS int g_spurs_job_mbox_valid;
  * two jobs that both think they are SPU 0 corrupt each other's ring. */
 SPURS_JOB_TLS uint32_t g_spurs_job_spu_num;
 void spurs_job_set_spu_num(uint32_t n) { g_spurs_job_spu_num = n; }
+
+/* The chain the job on this thread belongs to, set by whoever runs it (the
+ * chain walker, or a job thread under SPURS_JC_PARALLEL / SPURS_JC_ASYNC).
+ * Per thread, because jobs of different chains -- and of the same chain --
+ * can finish at once; the snapshot below takes it under the same lock as the
+ * copy, so a poll never pairs one chain's handle with another job's local
+ * store. */
+static SPURS_JOB_TLS uint32_t t_job_ls_handle;
+void spurs_job_set_ls_handle(uint32_t handle) { t_job_ls_handle = handle; }
+
+static void spurs_job_keep_ls(const uint8_t* ls)
+{
+    AcquireSRWLockExclusive(&s_job_ls_lock);
+    memcpy(s_job_ls, ls, SPU_LS_SIZE);
+    g_spurs_job_ls_handle = t_job_ls_handle;
+    s_job_ls_valid = 1;
+    ReleaseSRWLockExclusive(&s_job_ls_lock);
+}
 
 /* One context per host thread, reused across jobs. Each job used to pay a
  * 256 KB calloc, the 256 KB+ memset of a stack-local context, a 256 KB copy
@@ -544,11 +568,9 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
                           ? ctx->ch_out_intr_mbox.value : 0;
     g_spurs_job_mbox_valid = g_spurs_job_mbox || g_spurs_job_mbox_intr;
     /* Only a job that posted something has strings worth reading back. */
-    s_job_ls_valid = 0;
     g_spurs_job_cmd = 0;
     if (g_spurs_job_mbox_valid) {
-        memcpy(s_job_ls, ctx->ls, SPU_LS_SIZE);   /* keep the store readable */
-        s_job_ls_valid = 1;
+        spurs_job_keep_ls(ctx->ls);   /* keep the store readable */
         /* Only classify a command when there is a reply to forward. Other jobs
          * may use this descriptor field for data that is not a command pointer.
          * Clear TLS so the preceding job cannot leave a stale classification.
