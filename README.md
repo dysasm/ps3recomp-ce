@@ -6,20 +6,20 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 
 ## Comparison
 
-✅ included · ➖ partial or different · ⏳ queued ([QUEUE.md](docs/upstream/QUEUE.md)) · ❌ not present
+✅ included · ➖ partial or different · ❌ not present (open items: [QUEUE.md](docs/upstream/QUEUE.md))
 
 | Area | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
 | **RPCS3-verified HLE fixes & audit tooling** (`PS3_CALLTRACE`, `hle_diff.py`, save/audio/SPU fixes) | ✅ | ➖ | ➖ |
 | **Reviewed community PRs** (merged individually past upstream releases) | ✅ | ❌ | ❌ |
-| **Register-file RSX draw engine** (D3D12 & Vulkan) + FIFO walker packets | ✅ | ❌ | ✅ |
+| **Register-file RSX draw engine** (D3D12, Vulkan &amp; Metal) + FIFO walker packets | ✅ | ❌ | ✅ |
 | **Windows Vulkan 1.3 renderer** (`RSX_BACKEND=vulkan`, startup pipeline list, lock-free builds) | ✅ | ❌ | ➖ |
 | **D3D12 upscalers & frame generation** (DLSS/DLAA, FSR, per-object motion) | ✅ | ❌ | ✅ |
-| **Port hooks & input** (close prompt, dialog listener, audio silence/recovery, movie redirect, DS3 pressure, opt-in SDL3) | ✅ | ❌ | ➖ |
-| **Profiling, diagnostics & SIMD** (`PS3RECOMP_TRACE`, `PS3RECOMP_RSX_FIFO_BUSY`, `PS3RECOMP_HUD`, DRED, SSE/NEON SIMD) | ✅ | ➖ | ➖ |
+| **Port hooks & input** (close prompt, dialog listener, audio silence/recovery, movie redirect, DS3 pressure, `cellPad` preview/remap, opt-in SDL3) | ✅ | ❌ | ➖ |
+| **Profiling, diagnostics & SIMD** (`PS3RECOMP_TRACE`, offloaded `PS3_FTRACE`, `PS3RECOMP_RSX_FIFO_BUSY`, `PS3RECOMP_HUD`, DRED, SSE/AVX2/NEON SIMD) | ✅ | ➖ | ➖ |
 | **Built-in ATRAC3plus decoder** (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF) | ✅ | ✅ | ❌ |
-| **SPU whole-function region lifting** (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
-| **Console / mobile hosts** (PS5, Android) | ❌ | ❌ | ✅ |
+| **SPU whole-function region lifting** (`tools/spu_regions.py`, x86-64 AVX2+FMA &amp; AArch64 NEON) | ✅ | ❌ | ✅ |
+| **Console / mobile hosts** (PS4, PS5, Switch, Android) | ❌ | ❌ | ✅ |
 | **Prebuilt SDK release zips** | ❌ | ✅ | ❌ |
 
 <details>
@@ -63,7 +63,8 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | Vulkan &amp; Metal window present guard (`rsx_present_guard.h`, `#807`, `#808`) &amp; Vulkan `SignedZeroInfNanPreserve` | ✅ | ➖ | ➖ |
 | Forward-branch-only vertex programs flattened without a state-machine loop | ✅ | ❌ | ✅ |
 | Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`, `RSX_VK_NO_BC=1`) | ✅ | ❌ | ✅ |
-| macOS Metal backend &amp; MetalFX spatial upscaling | ✅ | ✅ | ✅ |
+| Vertex constant row-run staging (`RSX_VS_CB_TRIM`, Metal &amp; Vulkan), `RSX_SCALE` down to `0.25`, `RSX_ASYNC_THREADS=1`, and Linux Vulkan `rsx_replay` | ✅ | ❌ | ✅ |
+| macOS Metal backend, MetalFX spatial upscaling, encoder state filter, ARC-free bindings, `afterMinimumDuration` pacing, macOS 15+ `MTLMathModeSafe`, &amp; `RSX_PASS_LABELS`/`RSX_PASS_SPLIT` | ✅ | ➖ | ✅ |
 
 </details>
 
@@ -72,13 +73,13 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 
 | Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
-| `spu_shufb` in 9 SSE4.1 ops (`#716`), SSE4.1 SPU quadword bit shifts &amp; opt-in x86-64 `SPU_FLOAT_RZ` (`#632`), `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ➖ | ➖ |
+| `spu_shufb` in 9 SSE4.1 ops (`#716`), SSE4.1 SPU quadword bit shifts &amp; opt-in x86-64 `SPU_FLOAT_RZ` (`#632`), opt-in `SPU_X86_INTEGER_LANES` &amp; AVX2 conversion/estimate helpers, `ps3_fma.h` MinGW fallback (`#687`) | ✅ | ➖ | ➖ |
 | SSE2 packed VMX saturating add/sub, multiply-accumulate &amp; integer compares (exact sticky `VSCR`) | ✅ | ❌ | ❌ |
-| `spu_drain_call` fast return (`#888`) &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ❌ |
+| `spu_drain_call` fast return (`#888`), context-stored `g_spu_trampoline_fn` on Windows &amp; macOS &amp; `WAIT_SIGNAL` 2 ms poll (`#894`) | ✅ | ❌ | ➖ |
 | Opt-in non-Ver13 SPURS job kernel overlay (`#846`), `--code-end-at-word` (`#859`), `--const-indirect` &amp; `--byte-idioms` | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
 | Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
-| Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), `SPURS_LANES` (`#901`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
+| Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), offloaded `PS3_FTRACE` writer thread, `SPURS_LANES` (`#901`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
 | PPU reservation publish/fence (`lwarx`/`ldarx`) &amp; stable reusable guest callback contexts | ✅ | ❌ | ✅ |
 | Single SPURS task queue (`SPU_TASK_POOL`) &amp; `GETLLAR` wake-on-write (`SPU_GETLLAR_WAKE`) | ✅ | ❌ | ✅ |
 | SPU whole-function region lifting (`tools/spu_regions.py`, x86-64 AVX2+FMA &amp; AArch64 NEON) | ✅ | ❌ | ✅ |
@@ -91,14 +92,14 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | Feature | `ps3recomp-ce` | `sp00nznet` | `soyjxck` |
 |---|---|---|---|
 | Window close-confirmation hook (`rsx_host_window_on_close`), `cellMsgDialog` host UI listener (`msgdialog_host.h`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ➖ |
-| Shared `PadHostState`, framework-free GameController map (`#825`) &amp; `PAD_NO_HOST=pads` | ✅ | ➖ | ➖ |
+| Shared `PadHostState`, framework-free GameController map (`#825`), `PAD_NO_HOST=pads` &amp; opt-in `cellPad_preview`/`cellPad_set_remap` hooks | ✅ | ➖ | ➖ |
 | Host movie redirect hook (`sail_movie_redirect_hook`) &amp; Media Foundation `sail_movie` decoder | ✅ | ❌ | ❌ |
 | Lock-free SPSC stereo audio ring (`libs/audio/audio_ring.h`, `#824`) &amp; opt-in native OSK hosts (macOS `#749`, SDL2/Vulkan `#740`, Windows `#750`) | ✅ | ➖ | ❌ |
 | DualShock 3 pressure-sensitive buttons | ✅ | ❌ | ❌ |
 | SDL3 pad backend | ✅ (opt-in, delay-loaded on Windows; SDL2 kept on Linux/macOS) | ❌ | ✅ (SDL3 required on Linux/macOS/Android) |
 | Built-in ATRAC3plus decoder (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF to `at3_stub`) | ✅ | ✅ | ❌ |
 | Desktop PC CI green (Windows, Linux, Linux Vulkan, macOS arm64) | ✅ | ✅ | ✅ |
-| PlayStation 5 &amp; Android host ports | ❌ | ❌ | ✅ |
+| PlayStation 4/5, Nintendo Switch &amp; Android host ports | ❌ | ❌ | ✅ |
 | Prebuilt SDK release zips | ❌ | ✅ | ❌ |
 
 </details>
