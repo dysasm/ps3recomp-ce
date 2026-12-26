@@ -6,7 +6,7 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (42)
+## To evaluate (38)
 
 | Item | Tier | Note |
 |---|---|---|
@@ -14,7 +14,6 @@ None.
 | [sp00nznet #630](https://github.com/sp00nznet/ps3recomp/pull/630) SPURS: a worker picks its next workload itself; profiling for policy modules | 4 | needs a port: SPURS scheduling series (rigaz29); 15 hunks |
 | [sp00nznet #631](https://github.com/sp00nznet/ps3recomp/pull/631) SPU: position-independent code pieces, job-module lifting, functions by reachability | 4 | reachability function scan (28c23d37 -> ba722e51) and lift_jobmods per-module extra-funcs/zero-base headers/skips (ace779d2, 0efd2d20 -> 0ea346ca) ported; remaining runtime PIC lifting (50e421bf) and DMA/interp probes still Tier 4 to evaluate |
 | [sp00nznet #632](https://github.com/sp00nznet/ps3recomp/pull/632) SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | 4 | SSE4.1 quadword bit shifts (828b40e7) ported in 3b19bbe7 and verified on 2M random vectors at SSE4.1/AVX2; remaining RTZ float, parked poller, and PUT head-last commits still Tier 4 to evaluate |
-| [sp00nznet #712](https://github.com/sp00nznet/ps3recomp/pull/712) cellSpurs: run a job chain's jobs in parallel up to maxContention (opt-in, SPURS_JC_PARALLEL=1) | 4 | needs a port: parallel job chains (opt-in); 7 hunks |
 | [sp00nznet #786](https://github.com/sp00nznet/ps3recomp/pull/786) spurs: implement Task2 creation, join, and taskset teardown | 4 | updated 2026-11-29: expanded to 21 files; needs a port (conflicts in `cellSpurs.c` and `spu_workload.c`; stack order `#848 -> #786 -> #883 -> #884`) |
 | [sp00nznet #883](https://github.com/sp00nznet/ps3recomp/pull/883) SPURS: route user events by their captured instance owner | 4 | needs a port: SPURS event routing; 15 conflict hunks in `cellSpurs.c`, `spu_workload.c` and `spurs_job.c` |
 | [sp00nznet #884](https://github.com/sp00nznet/ps3recomp/pull/884) SPURS: keep event bindings tied to the attached queue incarnation | 4 | needs a port: stacked on #883 |
@@ -31,12 +30,9 @@ None.
 | [soyjxck 3991301e](https://github.com/soyjxck/ps3recomp/commit/3991301e4d8b164cc9d6bfa5c2c8d0eccb589cfd) Initialize console save roots before recovery and diagnose save I/O failures | 3 | follows the staged save slots of a1f6f5c7; both change which errors the title gets, so they need RPCS3's save trace |
 | [soyjxck 8c7f9822](https://github.com/soyjxck/ps3recomp/commit/8c7f98226a2127a8d2f84633eefd8dce6cad3e4c) SDL3: the pad, audio and Linux window backends move from SDL2 to SDL3 | 3 | migrates Linux/macOS/Windows off SDL2 to SDL3 (43 files); the trunk keeps SDL2 default on Linux/macOS and delay-loaded opt-in PS3RECOMP_PAD_SDL3 with DS3 pressure buttons on Windows until distro SDL3 packages are standard |
 | [tekulvw 38213430](https://github.com/tekulvw/ps3recomp/commit/38213430b5d55644d0af64ebefe3b3b2b465f5a0) feat(vfs): add optional HDD file overlay routing | 3 | builds on earlier fork VFS_OVERLAY infrastructure absent on trunk; touches cellFs.c, sys_fs.c, and ppu_fs.cpp |
-| [Ariq139 f6dc8ca6](https://github.com/Ariq139/ps3recomp/commit/f6dc8ca646c8a3231b803cfffb1aca9611d204a5) D3D12: preserve far-plane border depth for shadow samplers | 2 | the draw engine has this rule (`eng_border_class`); needs a frame to compare |
 | [soyjxck 8e18974e](https://github.com/soyjxck/ps3recomp/commit/8e18974eb8aafaa29f9c3ec906cf6cd937391567) Draw engine: an opaque draw waits for its pipeline instead of being skipped | 2 | the trunk skips such a draw; waiting trades it for a hitch |
 | [sp00nznet #938](https://github.com/sp00nznet/ps3recomp/pull/938) Vulkan: render scale 1-4x, GPU depth-as-colour, GPU surface copies, FXAA, and draw-engine… | 2 | 2001 lines touching rsx_draw_engine.c, rsx_fp_decompiler.c, cellGcmSys.c and rsx_vulkan_backend.c; needs a Linux Vulkan title and frame checks |
-| [tekulvw 220ea076](https://github.com/tekulvw/ps3recomp/commit/220ea0761a16c33411a3c07762bf8673eaeceb60) feat(gcm): scope semaphore acquire holds to listed labels and wake on the label write | 2 | touches cellGcmSys.c FIFO semaphore acquire; needs title A/B |
 | [tekulvw 39f1af04](https://github.com/tekulvw/ps3recomp/commit/39f1af043420d495ed1b1d9e63192dc9cdf7b289) feat(rsx): opt-in Vulkan queue-order deadline and arrival reservations | 2 | 15 files across GCM and Vulkan/Metal/D3D12 hooks; needs a Linux Vulkan title A/B |
-| [tekulvw 9e77d4eb](https://github.com/tekulvw/ps3recomp/commit/9e77d4ebb6b039367742801462b698970286ecb3) perf(ppu): fast path for indirect calls with no dispatch diagnostic armed | 2 | changes ppu_loader.cpp indirect call hot path; needs call-trace and frame-rate A/B |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan backend only (Linux, Android, consoles); no effect on D3D12 or Metal titles; cherry-picks cleanly onto bcdb0660; needs a Linux Vulkan title to check |
 | [sp00nznet #584](https://github.com/sp00nznet/ps3recomp/pull/584) rsx_d3d12: build guest shaders and pipelines on worker threads | 1 | needs a port: D3D12 legacy backend worker threads; 7 hunks |
 | [sp00nznet #751](https://github.com/sp00nznet/ps3recomp/pull/751) docs: track every opt-in flag and check the list against the sources | 1 | trial: merged cleanly; its checker (`tools/test_opt_in_flags.py`) fails on this tree: it wants every environment switch documented, and the trunk has many more than upstream |
@@ -62,4 +58,4 @@ None.
 
 ## Decided
 
-153 merged, 47 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+155 merged, 49 already covered, 22 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
