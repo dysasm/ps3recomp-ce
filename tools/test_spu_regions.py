@@ -362,6 +362,9 @@ class Prog:
 
 HARNESS = r'''
 #include "spu_region.h"
+#ifndef g_spu_trampoline_fn
+SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
+#endif
 int g_spu_ls_watch_n = 0; volatile int g_spu_direct = 1; uint8_t g_spu_stack_reset_hint[1024];
 uint8_t spr_cov[0x10000]; uint64_t spr_slow_n;
 void spu_direct_init(void) {}
