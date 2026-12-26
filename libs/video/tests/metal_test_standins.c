@@ -38,3 +38,4 @@ STANDIN void     vm_watch_unarm(uint32_t ea, uint32_t len) { (void)ea; (void)len
 STANDIN void     vm_watch_stats(uint64_t* faults, uint64_t* pages_protected) { if (faults) *faults = 0; if (pages_protected) *pages_protected = 0; }
 STANDIN double   rsx_present_pace_defer(void) { return 0.0; }
 STANDIN double   rsx_present_pace_spacing(void) { return 0.0; }
+STANDIN void     rsx_warmup_register(void* progress, void* skip) { (void)progress; (void)skip; }

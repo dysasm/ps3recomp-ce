@@ -2831,6 +2831,7 @@ static void release_surfaces(void)
 #include "rsx_draw_engine.h"
 #include "rsx_present_thread.h"
 #include "rsx_present_pace.h"
+#include "rsx_warmup.h"
 #include "rsx_fifo_busy.h"
 #include <math.h>
 #import <QuartzCore/CABase.h>
@@ -3026,7 +3027,8 @@ static int s_eng_arch_saving;            /* a tick's save is on its way (eng_arc
 static char s_eng_arch_mark[1100];
 static FILE* s_eng_list;                 /* pipelines.list, append */
 static u64* s_eng_list_known; static u32 s_eng_list_known_n, s_eng_list_known_cap;
-static void eng_archive_save(void);
+static void eng_archive_save(int from_warmup);
+static int s_wu_running;   /* warm-up progress running state (defined below) */
 static EngFunc s_eng_func[ENG_MAX_FUNCS];
 static u32 s_eng_func_count;
 
@@ -3904,7 +3906,8 @@ static void eng_shutdown(void* user)
     s_snapshot_count = 0;
     (void)user;
     eng_pt_stop();   /* joins the present thread before anything it uses goes */
-    eng_archive_save();
+    rsx_warmup_register(NULL, NULL);
+    eng_archive_save(0);
     pthread_mutex_lock(&s_eng_arch_mu);
     if (s_eng_list) { fclose(s_eng_list); s_eng_list = NULL; }
     pthread_mutex_unlock(&s_eng_arch_mu);
@@ -4716,7 +4719,7 @@ static void eng_archive_open_locked(void)
  * in place under the lock and the full one serialised outside it: a first
  * launch's warm-up saves ~1,900 pipelines at once, and every build (which
  * takes the lock to add, and to read the set) waited that long. */
-static void eng_archive_save(void)
+static void eng_archive_save(int from_warmup)
 {
     if (@available(macOS 11.0, *)) {} else return;
     pthread_mutex_lock(&s_eng_arch_mu);
@@ -4732,6 +4735,9 @@ static void eng_archive_save(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     if ([full serializeToURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp]] error:&err]) {
         rename(tmp, path);
+        /* Archive is written to disk; clear warm-up running flag before the
+         * slower reload into this session's archive set. */
+        if (from_warmup) __atomic_store_n(&s_wu_running, 0, __ATOMIC_RELEASE);
         MTLBinaryArchiveDescriptor* d = [MTLBinaryArchiveDescriptor new];
         d.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
         id<MTLBinaryArchive> back = [s_dev newBinaryArchiveWithDescriptor:d error:&err];
@@ -4766,7 +4772,7 @@ static void eng_archive_tick(void)
     if (__atomic_exchange_n(&s_eng_arch_saving, 1, __ATOMIC_ACQ_REL)) return;
     first_unsaved = 0;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        eng_archive_save();
+        eng_archive_save(0);
         __atomic_store_n(&s_eng_arch_saving, 0, __ATOMIC_RELEASE);
     });
 }
@@ -4985,6 +4991,17 @@ static int eng_list_parse(const char* line, EngListEntry* e)
  * pipelines themselves are not kept -- the engine's own create finds the
  * functions in the table and the pipeline state in the archive, both
  * instant -- so the table is untouched by the warm-up. */
+static u32 s_wu_total, s_wu_done, s_wu_failed;
+static int s_wu_skip;
+static int eng_wu_progress(rsx_warmup_state* out)
+{
+    out->total = __atomic_load_n(&s_wu_total, __ATOMIC_ACQUIRE);
+    out->built = __atomic_load_n(&s_wu_done, __ATOMIC_ACQUIRE);
+    out->failed = __atomic_load_n(&s_wu_failed, __ATOMIC_ACQUIRE);
+    out->running = __atomic_load_n(&s_wu_running, __ATOMIC_ACQUIRE);
+    return 1;
+}
+static void eng_wu_skip(void) { __atomic_store_n(&s_wu_skip, 1, __ATOMIC_RELEASE); }
 static void eng_warmup_run(void)
 {
     char path[1200];
@@ -5010,22 +5027,31 @@ static void eng_warmup_run(void)
     timespec_get(&t0, TIME_UTC);
     const u32 funcs0 = s_eng_func_count, hits0 = s_eng_arch_hits, added0 = s_eng_arch_added;
     __block u32 built = 0, no_msl = 0, failed = 0;
+    __atomic_store_n(&s_wu_total, n, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_wu_running, 1, __ATOMIC_RELEASE);
+    rsx_warmup_register(eng_wu_progress, eng_wu_skip);
     dispatch_apply(n, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t k) {
+        if (__atomic_load_n(&s_wu_skip, __ATOMIC_ACQUIRE)) return;
         @autoreleasepool {
             const EngListEntry* e = &list[k];
             id<MTLFunction> vs = eng_function_from_cache(e->vs, RSX_SHADER_STAGE_VERTEX, "vp");
             id<MTLFunction> fs = eng_function_from_cache(e->ps, RSX_SHADER_STAGE_FRAGMENT, "fp");
-            if (!vs || !fs) { __atomic_add_fetch(&no_msl, 1, __ATOMIC_RELAXED); return; }
+            if (!vs || !fs) {
+                __atomic_add_fetch(&no_msl, 1, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&s_wu_failed, 1, __ATOMIC_RELEASE);
+                return;
+            }
             MTLRenderPipelineDescriptor* pd = eng_pipeline_descriptor(vs, fs, e->lcount, e->stride, (rsx_be_format)e->rt_fmt,
                                                                       e->rt_count ? e->rt_count : 1, &e->rs);
             NSError* err = nil;
             id<MTLRenderPipelineState> pso = eng_pipeline_state(pd, &err);
-            if (pso) __atomic_add_fetch(&built, 1, __ATOMIC_RELAXED);
-            else __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED);
+            if (pso) { __atomic_add_fetch(&built, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_wu_done, 1, __ATOMIC_RELEASE); }
+            else { __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&s_wu_failed, 1, __ATOMIC_RELEASE); }
         }
     });
     timespec_get(&t1, TIME_UTC);
-    eng_archive_save();
+    eng_archive_save(1);
+    __atomic_store_n(&s_wu_running, 0, __ATOMIC_RELEASE);
     if (s_eng_arch_fold) {
         pthread_mutex_lock(&s_eng_arch_mu);
         NSArray<NSString*>* names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:[NSString stringWithUTF8String:s_eng_arch_dir] error:nil];

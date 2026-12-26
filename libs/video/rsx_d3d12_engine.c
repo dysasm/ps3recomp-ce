@@ -57,6 +57,7 @@
 #include "rsx_host_mouse.h"
 #include "rsx_present_pace.h"
 #include "rsx_hdr_display.h"
+#include "rsx_warmup.h"
 #include "rsx_dlss.h"
 #include "rsx_d3d12_fence_wait.h"
 
@@ -1855,6 +1856,9 @@ static FILE* s_pso_file;
 static EngPsoRec** s_pso_list;     /* the records as the file had them, in order */
 static u32 s_pso_list_n;
 static volatile LONG s_pso_next, s_pso_done, s_pso_built, s_pso_had, s_pso_missing, s_pso_quit;
+static volatile LONG s_pso_failed;    /* entries whose build failed */
+static volatile LONG s_pso_live;      /* builders not yet returned */
+static volatile LONG s_pso_skipped;   /* the warm-up was skipped (rsx_warmup_skip) */
 static HANDLE s_pso_threads[8];
 static u32 s_pso_nthreads;
 static LARGE_INTEGER s_pso_t0;
@@ -2088,6 +2092,9 @@ static ID3DBlob* pso_program(const u32* id)
     return b;
 }
 
+/* Cache files by name; pso_programs_read fills DXBC IDs on worker threads. */
+static u32 s_pso_files;
+
 static void pso_programs_scan(const char* dir)
 {
     char pat[1024];
@@ -2096,25 +2103,19 @@ static void pso_programs_scan(const char* dir)
     HANDLE h = FindFirstFileA(pat, &fd);
     u32 cap = 0;
     for (BOOL more = h != INVALID_HANDLE_VALUE; more; more = FindNextFileA(h, &fd)) {
-        char path[1024];
-        snprintf(path, sizeof path, "%s/%s", dir, fd.cFileName);
-        u8 head[20];
-        FILE* f = fopen(path, "rb");
-        if (!f) continue;
-        const size_t got = fread(head, 1, sizeof head, f);
-        fclose(f);
-        u32 id[4];
-        if (got != sizeof head || !pso_dxbc_id(head, sizeof head, id)) continue;
         if (s_pso_prog_n == cap) {
             cap = cap ? cap * 2 : 2048;
             PsoProg* np = (PsoProg*)realloc(s_pso_prog, cap * sizeof *np);
             if (!np) break;
             s_pso_prog = np;
         }
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s", dir, fd.cFileName);
         PsoProg* p = &s_pso_prog[s_pso_prog_n++];
-        memcpy(p->id, id, 16); p->path = _strdup(path); p->blob = NULL;
+        memset(p->id, 0, sizeof p->id); p->path = _strdup(path); p->blob = NULL;
     }
     if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    s_pso_files = s_pso_prog_n;
     /* The engine's own program (eng_copy_pso_build's), compiled at start-up. */
     u32 id[4];
     if (!s_snap_copy_ps ||
@@ -2154,7 +2155,10 @@ static void pso_build(const EngPsoRec* rec)
         ReleaseSRWLockShared(&s_pso_lock);
         if (have) { InterlockedIncrement(&s_pso_had); continue; }
         ID3D12PipelineState* pso = NULL;
-        if (FAILED(CALL(s_dev, CreateGraphicsPipelineState, &pd, &IID_ID3D12PipelineState, (void**)&pso))) continue;
+        if (FAILED(CALL(s_dev, CreateGraphicsPipelineState, &pd, &IID_ID3D12PipelineState, (void**)&pso))) {
+            if (!ms) InterlockedIncrement(&s_pso_failed);
+            continue;
+        }
         AcquireSRWLockExclusive(&s_pso_lock);
         int added;
         s = pso_put(&r, &added);
@@ -2164,10 +2168,56 @@ static void pso_build(const EngPsoRec* rec)
     }
 }
 
+/* Scan and read DXBC headers on prewarm worker threads rather than blocking
+ * the startup thread behind cold antivirus file opens. */
+static char s_pso_dir[1024];
+static INIT_ONCE s_pso_scan_once = INIT_ONCE_STATIC_INIT;
+static volatile LONG s_pso_read_next, s_pso_read_left;
+static HANDLE s_pso_read_done;
+static LARGE_INTEGER s_pso_read_t0;
+
+static BOOL CALLBACK pso_scan(PINIT_ONCE once, PVOID param, PVOID* ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    QueryPerformanceCounter(&s_pso_read_t0);
+    pso_programs_scan(s_pso_dir);
+    s_pso_read_done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    s_pso_read_left = (LONG)s_pso_files;
+    if (!s_pso_files && s_pso_read_done) SetEvent(s_pso_read_done);
+    return TRUE;
+}
+
+static void pso_programs_read(void)
+{
+    for (;;) {
+        const LONG i = InterlockedIncrement(&s_pso_read_next) - 1;
+        if (i >= (LONG)s_pso_files) break;
+        PsoProg* p = &s_pso_prog[i];
+        if (!s_pso_quit) {
+            u8 head[20];
+            size_t got = 0;
+            FILE* f = fopen(p->path, "rb");
+            if (f) { got = fread(head, 1, sizeof head, f); fclose(f); }
+            if (got != sizeof head || !pso_dxbc_id(head, sizeof head, p->id)) { free(p->path); p->path = NULL; }
+        }
+        if (InterlockedDecrement(&s_pso_read_left) == 0) {
+            u32 n = 0;
+            for (u32 k = 0; k < s_pso_files; k++) n += s_pso_prog[k].path != NULL;
+            LARGE_INTEGER t1, f; QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f);
+            fprintf(stderr, "[rsx engine/d3d12] pipeline list: %u programs in the cache, read in %.1f s\n", n,
+                    (double)(t1.QuadPart - s_pso_read_t0.QuadPart) / (double)f.QuadPart);
+            SetEvent(s_pso_read_done);
+        }
+    }
+    if (s_pso_read_done) WaitForSingleObject(s_pso_read_done, INFINITE);
+}
+
 static DWORD WINAPI pso_prewarm_worker(LPVOID arg)
 {
     (void)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    InitOnceExecuteOnce(&s_pso_scan_once, pso_scan, NULL, NULL);
+    pso_programs_read();
     for (;;) {
         if (s_pso_quit) break;
         const LONG i = InterlockedIncrement(&s_pso_next) - 1;
@@ -2181,7 +2231,33 @@ static DWORD WINAPI pso_prewarm_worker(LPVOID arg)
                     (long)s_pso_had, (long)s_pso_missing);
         }
     }
+    if (InterlockedDecrement(&s_pso_live) == 0 && s_pso_skipped) {
+        LARGE_INTEGER t1, f; QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f);
+        fprintf(stderr, "[rsx engine/d3d12] pipeline list: skipped after %ld of %u states (%.1f s); the rest are built "
+                        "when first drawn\n",
+                (long)s_pso_done, s_pso_list_n, (double)(t1.QuadPart - s_pso_t0.QuadPart) / (double)f.QuadPart);
+    }
     return 0;
+}
+
+static int eng_warmup_progress(rsx_warmup_state* out)
+{
+    const u32 n = s_pso_list_n;
+    if (!n) return 0;
+    const LONG done = s_pso_done;
+    const u32 failed = (u32)(s_pso_missing + s_pso_failed);
+    out->total = n;
+    out->failed = failed;
+    out->built = (u32)done > failed ? (u32)done - failed : 0;
+    out->running = s_pso_live > 0 && (u32)done < n;
+    return 1;
+}
+
+static void eng_warmup_skip(void)
+{
+    if (s_pso_live <= 0 || s_pso_quit || InterlockedExchange(&s_pso_skipped, 1)) return;
+    InterlockedExchange(&s_pso_quit, 1);
+    fprintf(stderr, "[rsx engine/d3d12] pipeline list: skip asked at %ld of %u states\n", (long)s_pso_done, s_pso_list_n);
 }
 
 /* The list read and its builds started; from eng_init_device, once the root
@@ -2245,28 +2321,35 @@ static void eng_pso_list_init(void)
     }
     const char* pw = getenv("PS3RECOMP_PSO_PREWARM");
     if (!s_pso_list_n || (pw && pw[0] == '0')) return;
-    pso_programs_scan(dir);
+    snprintf(s_pso_dir, sizeof s_pso_dir, "%s", dir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     u32 n = si.dwNumberOfProcessors * 2u / 3u;
     if (n < 1) n = 1;
     if (n > 8) n = 8;
     QueryPerformanceCounter(&s_pso_t0);
     for (u32 t = 0; t < n; t++) {
+        InterlockedIncrement(&s_pso_live);
         HANDLE th = CreateThread(NULL, 1u << 20, pso_prewarm_worker, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-        if (!th) break;
+        if (!th) { InterlockedDecrement(&s_pso_live); break; }
         SetThreadDescription(th, L"rsx pipeline prewarm");
         s_pso_threads[s_pso_nthreads++] = th;
     }
-    fprintf(stderr, "[rsx engine/d3d12] pipeline list: %u states to build ahead on %u threads (%u programs in the cache)\n",
-            s_pso_list_n, s_pso_nthreads, s_pso_prog_n);
+    if (s_pso_nthreads) rsx_warmup_register(eng_warmup_progress, eng_warmup_skip);
+    fprintf(stderr, "[rsx engine/d3d12] pipeline list: %u states to build ahead on %u threads\n",
+            s_pso_list_n, s_pso_nthreads);
 }
 
 /* The builds stopped and the table's references dropped (eng_shutdown). */
 static void eng_pso_list_shutdown(void)
 {
+    rsx_warmup_register(NULL, NULL);
     InterlockedExchange(&s_pso_quit, 1);
     for (u32 t = 0; t < s_pso_nthreads; t++) { WaitForSingleObject(s_pso_threads[t], INFINITE); CloseHandle(s_pso_threads[t]); }
     s_pso_nthreads = 0;
+    InitOnceInitialize(&s_pso_scan_once);
+    if (s_pso_read_done) { CloseHandle(s_pso_read_done); s_pso_read_done = NULL; }
+    s_pso_read_next = s_pso_read_left = 0;
+    s_pso_files = 0;
     if (s_pso_file) { fclose(s_pso_file); s_pso_file = NULL; }
     for (u32 i = 0; s_pso_tab && i < PSO_TAB_SIZE; i++) { RELEASE(s_pso_tab[i].pso); free(s_pso_tab[i].rec); }
     free(s_pso_tab); s_pso_tab = NULL; s_pso_n = 0;
