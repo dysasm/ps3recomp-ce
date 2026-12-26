@@ -37,6 +37,8 @@
 #include "../misc/osk_native.h"                   /* native OSK dialog owns the keyboard */
 #if defined(__APPLE__) && defined(PS3RECOMP_NATIVE_OSK_MACOS) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)
 #define PAD_OSK_OWNS_KEYBOARD() osk_native_macos_input_active()
+#elif defined(OSK_NATIVE_HAS_WIN32_HOST)
+#define PAD_OSK_OWNS_KEYBOARD() osk_native_win32_input_active()
 #endif
 
 /* PAD_CLOCK=flips: PAD_SCRIPT and PAD_STICK times count guest flips instead of

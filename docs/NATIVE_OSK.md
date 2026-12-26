@@ -10,6 +10,7 @@ at configure time; without one nothing changes.
 | `PS3RECOMP_NATIVE_OSK_HEADLESS` | POSIX other than macOS | No window: the dialog opens with its initial text and is confirmed only through the control mailbox (below). |
 | `PS3RECOMP_NATIVE_OSK_MACOS` | macOS | An AppKit sheet on the Metal backend's game window (below). |
 | `PS3RECOMP_NATIVE_OSK_SDL` | POSIX other than macOS | An SDL2 dialog beside the Vulkan backend's game window (`PS3RECOMP_RSX_VULKAN`, `PS3RECOMP_VK_WINDOW=1`). With the headless host also built, requests made while no window exists go to it; otherwise the OSK reports unavailable once on stderr. |
+| `PS3RECOMP_NATIVE_OSK_WINDOWS` | Windows | A small dialog owned by the game window of the null/live or D3D12 backend (below). |
 
 ## Lifecycle
 
@@ -65,21 +66,15 @@ drive the pad.
 
 ## macOS host
 
-With `PS3RECOMP_NATIVE_OSK_MACOS=ON` the Metal backend registers its game
-window, and a request shows as a sheet on it: the prompt, a text field with the
-initial text (a secure field for password panels), OK and Cancel. All AppKit
-work happens on the main thread; the guest side only sees the copied result
-through the normal lifecycle. Closing the game window cancels an open sheet
-and makes the host unavailable.
+With `PS3RECOMP_NATIVE_OSK_MACOS=ON` the Metal backend registers its game window, and a request shows as a sheet on it: the prompt, a text field with the initial text (a secure field for password panels), OK and Cancel. All AppKit work happens on the main thread; the guest side only sees the copied result through the normal lifecycle. Closing the game window cancels an open sheet and makes the host unavailable.
 
-While a sheet is open it owns the keyboard: the backend's event pump hands key
-events to AppKit (it otherwise drops them), and the keyboard pad fallback in
-`cellPad` reports nothing; a key still held when the sheet closes (the Return
-that pressed OK) is ignored until it is released. After OK or Cancel the game
-window gets keyboard focus back on the next main-queue turn, unless something
-else took it meanwhile: the user picked another window or application, another
-sheet is up, a newer dialog opened, or the dialog was aborted or the window
-replaced. The host never activates the application.
+While a sheet is open it owns the keyboard: the backend's event pump hands key events to AppKit (it otherwise drops them), and the keyboard pad fallback in `cellPad` reports nothing; a key still held when the sheet closes (the Return that pressed OK) is ignored until it is released. After OK or Cancel the game window gets keyboard focus back on the next main-queue turn, unless something else took it meanwhile: the user picked another window or application, another sheet is up, a newer dialog opened, or the dialog was aborted or the window replaced. The host never activates the application.
+
+## Windows host
+
+With `PS3RECOMP_NATIVE_OSK_WINDOWS=ON` the null/live and D3D12 backends register their game window, and a request shows as a small window owned by it: the prompt, an edit control with the initial text (masked for password panels, read-only for a zero limit), OK and Cancel. The dialog is created, fed and destroyed only on the thread that owns the game window, from that backend's message pump, which then reads messages as Unicode and routes the dialog's keyboard messages to it. Other threads only queue copied requests, closes and confirmations, and wake that thread. Closing the game window closes the dialog and makes the host unavailable. The dialog takes focus only when the game window was in the foreground.
+
+While a dialog is queued or open, until the title unloads it, it owns the keyboard: the keyboard pad fallback in `cellPad` reports nothing, and a key still held when it closes is ignored until it is released. `OSK_NATIVE_CONTROL_FILE` and `PS3RECOMP_OSK_INITIAL_TEXT` are read as UTF-16 from the environment.
 
 ## Tests
 
@@ -91,3 +86,4 @@ replaced. The host never activates the application.
 - `python3 tools/test_native_osk_control.py` checks the confirm helper.
 - `python3 tools/test_native_osk_macos.py` (macOS, interactive graphical session; it takes keyboard focus for a few seconds and skips under `CI`) launches a real AppKit fixture as an app bundle: Unicode OK, secure Cancel, typed keys reaching the sheet and not the game view, the control mailbox, the focus hand-back guards (another window, a follow-up sheet, a replaced window, another application, abort) and parent close.
 - `python3 tools/test_native_osk_sdl.py` builds the SDL host with and without the headless fallback and runs real SDL windows under the dummy and offscreen video drivers, plus a private Xvfb server when one is installed.
+- `python tools/test_native_osk_windows.py --runtime-library <ps3recomp_runtime.lib>` (Windows; a `/MT` runtime built with `PS3RECOMP_NATIVE_OSK_WINDOWS=ON`) drives real NID dispatch and the real dialog controls over a real parent window on a private desktop: Unicode prompt, prefill and typed text, limits, secure Cancel, read-only zero limit, abort before and after opening, closes that race the owner thread, stale requests, a worker-thread caller, the control mailbox, both backends' pumps and closing the parent.
