@@ -34,7 +34,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | `sys_spu_thread_group_join` `EFAULT` + thread reaping (`#871`) &amp; lifted `sys_spu_thread_receive_event` | ✅ | ❌ | ❌ |
 | `ppu_lifter` `mfspr 268/269` timebase, PRX stack-arg HLE bridge (`#845`), opt-in lifted `longjmp` (`#735`) &amp; `gen_hle_nids` PPC64 float/double `ctx` wrappers (`#940`) | ✅ | ➖ | ❌ |
 | Open-net v0.18.1 `psnr` client, `np_psnr` peer table/relay (`#965`) &amp; `cellHttp` header/room/response fixes | ✅ | ➖ | ❌ |
-| 87 community PRs &amp; 48 fork commits/series reviewed &amp; merged (248 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
+| 92 community PRs &amp; 52 fork commits/series reviewed &amp; merged (248 items triaged in `triage.jsonl`) | ✅ | ❌ | ❌ |
 | Risk-tiered PR review policy &amp; mutation-checked tests (`AGENTS.md`, `.agents/skills/pr-review`) | ✅ | ❌ | ❌ |
 | Automated upstream archive &amp; recorded verdict log (`ps3recomp-upstream`, `triage.jsonl`) | ✅ | ❌ | ❌ |
 
@@ -60,8 +60,9 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | NV40 fragment pack/unpack opcodes (`PK4UB`/`UP4UB`/`PKG`/`UPG`/`PK4B`/`UP4B`/`PK2US`/`UP2US`/`PK2H`/`UP2H`) | ✅ | ❌ | ✅ |
 | `vm_watch` unarm-on-free/eviction, adaptive hot-page quarantine &amp; color-snapshot retirement | ✅ | ❌ | ✅ |
 | Opt-in FIFO consumer busy accounting (`PS3RECOMP_RSX_FIFO_BUSY=1`, `#745`) &amp; FPS/frametime HUD (`PS3RECOMP_HUD=1`, `#898`) | ✅ | ➖ | ❌ |
+| Vulkan &amp; Metal window present guard (`rsx_present_guard.h`, `#807`, `#808`) &amp; Vulkan `SignedZeroInfNanPreserve` | ✅ | ➖ | ➖ |
 | Forward-branch-only vertex programs flattened without a state-machine loop | ✅ | ❌ | ✅ |
-| Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`) | ⏳ | ❌ | ✅ |
+| Vulkan CPU BC1–BC3 texture decode fallback (`rsx_bc_decode.h`, `RSX_VK_NO_BC=1`) | ✅ | ❌ | ✅ |
 | macOS Metal backend &amp; MetalFX spatial upscaling | ✅ | ✅ | ✅ |
 
 </details>
@@ -77,7 +78,8 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | Opt-in non-Ver13 SPURS job kernel overlay (`#846`) &amp; `--code-end-at-word` (`#859`) | ✅ | ❌ | ❌ |
 | SPU register cache (`tools/spu_regcache.py`, `runtime/spu/spu_regcache.c`) | ✅ | ❌ | ❌ |
 | Apple silicon divide-free clock &amp; NEON reservation-lost poll (`#877`) | ✅ | ❌ | ❌ |
-| Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
+| Opt-in Chrome trace JSON timeline (`PS3RECOMP_TRACE`, `#650`), `SPURS_LANES` (`#901`), Windows x64 `USLEEP_TSC=1` &amp; `PS3RECOMP_X86_LEVEL` | ✅ | ➖ | ➖ |
+| PPU reservation publish/fence (`lwarx`/`ldarx`) &amp; stable reusable guest callback contexts | ✅ | ❌ | ✅ |
 | Single SPURS task queue (`SPU_TASK_POOL`) &amp; `GETLLAR` wake-on-write (`SPU_GETLLAR_WAKE`) | ✅ | ❌ | ✅ |
 | SPU whole-function region lifting (`tools/spu_regions.py`) | ⏳ | ❌ | ✅ |
 
@@ -91,7 +93,7 @@ PlayStation 3 static recompilation toolkit (community edition): unifying origina
 | Window close-confirmation hook (`rsx_host_window_on_close`), `cellMsgDialog` host UI listener (`msgdialog_host.h`) &amp; audio silence hook (`cellAudio_host_silence`) | ✅ | ❌ | ➖ |
 | Shared `PadHostState`, framework-free GameController map (`#825`) &amp; `PAD_NO_HOST=pads` | ✅ | ➖ | ➖ |
 | Host movie redirect hook (`sail_movie_redirect_hook`) &amp; Media Foundation `sail_movie` decoder | ✅ | ❌ | ❌ |
-| Lock-free SPSC stereo audio ring (`libs/audio/audio_ring.h`, `#824`) &amp; opt-in macOS AppKit OSK (`#749`) | ✅ | ❌ | ❌ |
+| Lock-free SPSC stereo audio ring (`libs/audio/audio_ring.h`, `#824`) &amp; opt-in native OSK hosts (macOS `#749`, SDL2/Vulkan `#740`, Windows `#750`) | ✅ | ➖ | ❌ |
 | DualShock 3 pressure-sensitive buttons | ✅ | ❌ | ❌ |
 | SDL3 pad backend | ✅ (opt-in, delay-loaded on Windows; SDL2 kept on Linux/macOS) | ❌ | ✅ (SDL3 required on Linux/macOS/Android) |
 | Built-in ATRAC3plus decoder (`PS3RECOMP_ATRAC_LGPL`, toggleable OFF to `at3_stub`) | ✅ | ✅ | ❌ |
