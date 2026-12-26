@@ -11,12 +11,15 @@
 
 uint8_t* vm_base;
 uint32_t ppu_vm_size;
-#ifdef _WIN32
 int vm_commit_reserved(void* p, uint64_t n)
 {
+#ifdef _WIN32
     return VirtualAlloc(p, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE) != NULL;
-}
+#else
+    (void)p; (void)n;
+    return 0;
 #endif
+}
 
 static int g_fail;
 #define CHECK(cond, what) do {                                        \
