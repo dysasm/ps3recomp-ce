@@ -34,8 +34,8 @@
 #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX */
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
 #include "ps3emu/log_first.h"
+#include "../misc/osk_native.h"                   /* native OSK dialog owns the keyboard */
 #if defined(__APPLE__) && defined(PS3RECOMP_NATIVE_OSK_MACOS) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)
-#include "../misc/osk_native.h"                   /* the OSK sheet owns the keyboard */
 #define PAD_OSK_OWNS_KEYBOARD() osk_native_macos_input_active()
 #endif
 
@@ -346,6 +346,11 @@ static int pad_key_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0;
  * pressed. "Focused" is that some window of this process has the keyboard focus. */
 static int pad_host_window_focused(void)
 {
+#ifdef OSK_NATIVE_HAS_SDL_HOST
+    /* An open native OSK dialog owns the keyboard: typing into it must not
+     * also drive the pad. */
+    if (osk_native_sdl_input_active()) return 0;
+#endif
     return SDL_GetKeyboardFocus() != NULL;
 }
 static int pad_key_down(int key)
