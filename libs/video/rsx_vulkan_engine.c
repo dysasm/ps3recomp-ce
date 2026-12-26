@@ -215,8 +215,8 @@ static void eng_read_scale(void)
     s_scale = 1.0f;
     if (e && *e) {
         const float f = (float)atof(e);
-        if (f >= 0.5f && f <= 8.0f) s_scale = f;
-        else fprintf(stderr, "[RSX vulkan] RSX_SCALE=%s ignored (0.5 to 8)\n", e);
+        if (f >= 0.25f && f <= 8.0f) s_scale = f;
+        else fprintf(stderr, "[RSX vulkan] RSX_SCALE=%s ignored (0.25 to 8)\n", e);
     }
 }
 
