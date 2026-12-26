@@ -23,6 +23,9 @@
 typedef SOCKET http_socket_t;
 #define HTTP_INVALID_SOCKET INVALID_SOCKET
 #define http_closesocket closesocket
+static SRWLOCK s_http_lock = SRWLOCK_INIT;
+#define HTTP_LOCK()   AcquireSRWLockExclusive(&s_http_lock)
+#define HTTP_UNLOCK() ReleaseSRWLockExclusive(&s_http_lock)
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -30,9 +33,13 @@ typedef SOCKET http_socket_t;
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <pthread.h>
 typedef int http_socket_t;
 #define HTTP_INVALID_SOCKET (-1)
 #define http_closesocket close
+static pthread_mutex_t s_http_lock = PTHREAD_MUTEX_INITIALIZER;
+#define HTTP_LOCK()   pthread_mutex_lock(&s_http_lock)
+#define HTTP_UNLOCK() pthread_mutex_unlock(&s_http_lock)
 #endif
 #include "host_socket_send.h"
 
@@ -108,6 +115,9 @@ typedef struct {
     s32                  body_error;
 
     http_socket_t        sock;
+    int                  busy;             /* (s_http_lock) in-flight send/recv calls using this slot */
+    int                  close_pending;    /* (s_http_lock) connection closed while busy */
+    int                  release_pending;  /* (s_http_lock) slot destroyed while busy: free on last exit */
     char                 in[4096];         /* read ahead of the body */
     u32                  in_at, in_len;
 } HttpTransSlot;
@@ -149,8 +159,25 @@ static void http_free_list(HttpHeaderList* l)
     l->count = 0;
 }
 
-/* Close the socket in a transaction slot if open, and forget the response. */
-static void http_close_slot_socket(HttpTransSlot* t)
+/* Wake any thread currently blocked in recv/send on t->sock (s_http_lock held).
+ * POSIX: shutdown() wakes blocked calls while keeping the fd reserved until
+ * the last user exits (http_done). Winsock: shutdown() does NOT wake a blocked
+ * recv(), so detach t->sock and close it immediately under the lock. */
+static void http_wake_locked(HttpTransSlot* t)
+{
+    if (t->sock == HTTP_INVALID_SOCKET)
+        return;
+#ifdef _WIN32
+    http_socket_t s = t->sock;
+    t->sock = HTTP_INVALID_SOCKET;
+    http_closesocket(s);
+#else
+    shutdown(t->sock, SHUT_RDWR);
+#endif
+}
+
+/* Close the socket and drop cached response headers (s_http_lock held, !busy). */
+static void http_close_now_locked(HttpTransSlot* t)
 {
     if (t->sock != HTTP_INVALID_SOCKET) {
         http_closesocket(t->sock);
@@ -163,14 +190,102 @@ static void http_close_slot_socket(HttpTransSlot* t)
     t->in_at = t->in_len = 0;
 }
 
-/* Everything a slot holds; it is free afterwards. */
-static void http_release_slot(HttpTransSlot* t)
+/* Free every allocation in a slot and mark it reusable (s_http_lock held, !busy). */
+static void http_release_now_locked(HttpTransSlot* t)
 {
-    http_close_slot_socket(t);
+    http_close_now_locked(t);
     http_free_list(&t->headers);
     free(t->path);
     memset(t, 0, sizeof *t);
     t->sock = HTTP_INVALID_SOCKET;
+}
+
+/* Close the socket in a transaction slot; defer cleanup if another thread is in I/O. */
+static void http_close_slot_socket(HttpTransSlot* t)
+{
+    HTTP_LOCK();
+    if (t->busy) {
+        t->close_pending = 1;
+        http_wake_locked(t);
+    } else {
+        http_close_now_locked(t);
+    }
+    HTTP_UNLOCK();
+}
+
+/* Destroy a slot; if another thread is currently in I/O on it, wake the wait
+ * and leave freeing and slot reuse until the last active call exits (http_done). */
+static void http_release_slot(HttpTransSlot* t)
+{
+    HTTP_LOCK();
+    t->in_use = 0;
+    t->aborted = 1;
+    if (t->busy) {
+        t->release_pending = 1;
+        t->close_pending = 1;
+        http_wake_locked(t);
+    } else {
+        http_release_now_locked(t);
+    }
+    HTTP_UNLOCK();
+}
+
+/* Acquire a busy reference on an active transaction slot for blocking I/O. */
+static HttpTransSlot* http_begin_io(CellHttpTransId transId, s32* err)
+{
+    HTTP_LOCK();
+    if (!s_http_initialized) {
+        HTTP_UNLOCK();
+        *err = CELL_HTTP_ERROR_NOT_INITIALIZED;
+        return NULL;
+    }
+    if (transId >= CELL_HTTP_MAX_TRANSACTIONS || !s_transactions[transId].in_use) {
+        HTTP_UNLOCK();
+        *err = CELL_HTTP_ERROR_BAD_TRANS;
+        return NULL;
+    }
+    HttpTransSlot* t = &s_transactions[transId];
+    t->busy++;
+    HTTP_UNLOCK();
+    *err = CELL_OK;
+    return t;
+}
+
+/* Release a busy reference acquired by http_begin_io and finish deferred cleanup. */
+static void http_done(HttpTransSlot* t)
+{
+    HTTP_LOCK();
+    if (--t->busy == 0) {
+        if (t->release_pending) {
+            http_release_now_locked(t);
+        } else if (t->close_pending) {
+            t->close_pending = 0;
+            if (t->sock != HTTP_INVALID_SOCKET) {
+                http_closesocket(t->sock);
+                t->sock = HTTP_INVALID_SOCKET;
+            }
+        }
+    }
+    HTTP_UNLOCK();
+}
+
+/* Snapshot the socket for an in-flight I/O call, returning INVALID if aborted/closing. */
+static http_socket_t http_sock_get(HttpTransSlot* t)
+{
+    HTTP_LOCK();
+    http_socket_t s = (t->aborted || t->close_pending || t->release_pending)
+                          ? HTTP_INVALID_SOCKET
+                          : t->sock;
+    HTTP_UNLOCK();
+    return s;
+}
+
+static int http_is_interrupted(HttpTransSlot* t)
+{
+    HTTP_LOCK();
+    int interrupted = (t->aborted || t->close_pending || t->release_pending);
+    HTTP_UNLOCK();
+    return interrupted;
 }
 
 static char* http_copy(const char* s, size_t len)
@@ -248,7 +363,9 @@ static int http_read_some(HttpTransSlot* t, char* to, u32 len)
         t->in_at += n;
         return (int)n;
     }
-    return (int)recv(t->sock, to, (int)(len > 0x40000000u ? 0x40000000u : len), 0);
+    http_socket_t s = http_sock_get(t);
+    if (s == HTTP_INVALID_SOCKET) return -1;
+    return (int)recv(s, to, (int)(len > 0x40000000u ? 0x40000000u : len), 0);
 }
 
 /* The library takes a line of 4998 bytes and its line break, and not one of 5010. */
@@ -262,7 +379,9 @@ static int http_read_line(HttpTransSlot* t, char line[HTTP_LINE_MAX + 2])
     u32 n = 0;
     for (;;) {
         if (t->in_at == t->in_len) {
-            const int got = (int)recv(t->sock, t->in, (int)sizeof t->in, 0);
+            http_socket_t s = http_sock_get(t);
+            if (s == HTTP_INVALID_SOCKET) return HTTP_LINE_ERROR;
+            const int got = (int)recv(s, t->in, (int)sizeof t->in, 0);
             if (got < 0) return HTTP_LINE_ERROR;
             if (got == 0) { if (!n) return HTTP_LINE_END; break; }
             t->in_at = 0;
@@ -279,9 +398,9 @@ static int http_read_line(HttpTransSlot* t, char line[HTTP_LINE_MAX + 2])
     return HTTP_LINE_OK;
 }
 
-static s32 http_line_error(const HttpTransSlot* t, int line)
+static s32 http_line_error(HttpTransSlot* t, int line)
 {
-    if (t->aborted) return CELL_HTTP_ERROR_ABORTED;
+    if (http_is_interrupted(t)) return CELL_HTTP_ERROR_NET_EINTR;
     return line == HTTP_LINE_LONG ? CELL_HTTP_ERROR_LINE_TOO_LONG
          : line == HTTP_LINE_END  ? CELL_HTTP_ERROR_NO_RESPONSE : CELL_HTTP_ERROR_RECV_FAILED;
 }
@@ -404,15 +523,19 @@ s32 cellHttpInit(void* pool, u32 poolSize)
     }
 #endif
 
+    HTTP_LOCK();
     memset(s_clients, 0, sizeof(s_clients));
-    memset(s_transactions, 0, sizeof(s_transactions));
-
-    /* Ensure all sockets are marked invalid */
+    /* Keep any slot an earlier cellHttpEnd left to a worker thread still
+     * unwinding out of recv/send; http_done will release it on exit. */
     for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
-        s_transactions[i].sock = HTTP_INVALID_SOCKET;
+        HttpTransSlot* t = &s_transactions[i];
+        if (t->busy || t->close_pending || t->release_pending)
+            continue;
+        memset(t, 0, sizeof(*t));
+        t->sock = HTTP_INVALID_SOCKET;
     }
-
     s_http_initialized = 1;
+    HTTP_UNLOCK();
     return CELL_OK;
 }
 
@@ -423,27 +546,35 @@ s32 cellHttpEnd(void)
     if (!s_http_initialized)
         return CELL_HTTP_ERROR_NOT_INITIALIZED;
 
-    /* Close any open sockets */
-    for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
-        if (s_transactions[i].in_use)
-            http_release_slot(&s_transactions[i]);
-    }
-
-    memset(s_clients, 0, sizeof(s_clients));
-    memset(s_transactions, 0, sizeof(s_transactions));
-
-    /* Re-invalidate sockets after memset */
-    for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
-        s_transactions[i].sock = HTTP_INVALID_SOCKET;
-    }
-
+    int any_busy = 0;
+    HTTP_LOCK();
     s_http_initialized = 0;
+    for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
+        HttpTransSlot* t = &s_transactions[i];
+        if (t->busy) {
+            t->in_use = 0;
+            t->aborted = 1;
+            t->release_pending = 1;
+            t->close_pending = 1;
+            http_wake_locked(t);
+            any_busy = 1;
+        } else if (t->in_use || t->close_pending || t->release_pending) {
+            http_release_now_locked(t);
+        } else {
+            memset(t, 0, sizeof(*t));
+            t->sock = HTTP_INVALID_SOCKET;
+        }
+    }
+    memset(s_clients, 0, sizeof(s_clients));
+    HTTP_UNLOCK();
 
 #ifdef _WIN32
-    if (s_wsa_initialized) {
+    if (s_wsa_initialized && !any_busy) {
         WSACleanup();
         s_wsa_initialized = 0;
     }
+#else
+    (void)any_busy;
 #endif
 
     return CELL_OK;
@@ -522,13 +653,17 @@ s32 cellHttpCreateTransaction(CellHttpTransId* transId, CellHttpClientId clientI
         return CELL_HTTP_ERROR_BAD_CLIENT;
 
     for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
-        if (!s_transactions[i].in_use) {
-            HttpTransSlot* t = &s_transactions[i];
+        HttpTransSlot* t = &s_transactions[i];
+        HTTP_LOCK();
+        const int free_slot = !t->in_use && !t->busy && !t->close_pending && !t->release_pending;
+        if (free_slot) {
             memset(t, 0, sizeof(*t));
-
-            t->in_use  = 1;
-            t->client  = clientId;
-            t->sock    = HTTP_INVALID_SOCKET;
+            t->in_use = 1;
+            t->sock   = HTTP_INVALID_SOCKET;
+        }
+        HTTP_UNLOCK();
+        if (free_slot) {
+            t->client = clientId;
 
             strncpy(t->method, method, sizeof(t->method) - 1);
             t->method[sizeof(t->method) - 1] = '\0';
@@ -541,7 +676,12 @@ s32 cellHttpCreateTransaction(CellHttpTransId* transId, CellHttpClientId clientI
 
             if (!uri_path) uri_path = "/";
             t->path = http_copy(uri_path, strlen(uri_path));
-            if (!t->path) { t->in_use = 0; return CELL_HTTP_ERROR_NO_MEMORY; }
+            if (!t->path) {
+                HTTP_LOCK();
+                t->in_use = 0;
+                HTTP_UNLOCK();
+                return CELL_HTTP_ERROR_NO_MEMORY;
+            }
 
             t->port = uri_port ? uri_port : 80;
 
@@ -597,10 +737,20 @@ static void http_defaults(HttpTransSlot* t, HttpDefaults* d)
     }
 }
 
-/* Resolve the host and connect. */
+/* Resolve the host and connect (called under http_begin_io). */
 static s32 http_connect(HttpTransSlot* t)
 {
-    http_close_slot_socket(t);
+    /* Close any prior connection (e.g. redirect) owned by this busy call. */
+    HTTP_LOCK();
+    if (t->aborted || t->close_pending || t->release_pending) {
+        HTTP_UNLOCK();
+        return CELL_HTTP_ERROR_NET_EINTR;
+    }
+    http_close_now_locked(t);
+    const u32 send_to = s_clients[t->client].send_timeout;
+    const u32 recv_to = s_clients[t->client].recv_timeout;
+    HTTP_UNLOCK();
+
     char port_str[12];
     snprintf(port_str, sizeof(port_str), "%u", t->port);
 
@@ -624,11 +774,19 @@ static s32 http_connect(HttpTransSlot* t)
         http_socket_t sock = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (sock == HTTP_INVALID_SOCKET) continue;
         /* Apply timeouts from the owning client */
-        http_apply_timeout(sock, 1, s_clients[t->client].send_timeout);
-        http_apply_timeout(sock, 0, s_clients[t->client].recv_timeout);
+        http_apply_timeout(sock, 1, send_to);
+        http_apply_timeout(sock, 0, recv_to);
         if (connect(sock, a->ai_addr, (int)a->ai_addrlen) == 0) {
-            t->sock = sock;
-            err = CELL_OK;
+            HTTP_LOCK();
+            if (t->aborted || t->close_pending || t->release_pending) {
+                HTTP_UNLOCK();
+                http_closesocket(sock);
+                err = CELL_HTTP_ERROR_NET_EINTR;
+            } else {
+                t->sock = sock;
+                HTTP_UNLOCK();
+                err = CELL_OK;
+            }
             break;
         }
 #ifdef _WIN32
@@ -660,7 +818,8 @@ static int http_send_head(HttpTransSlot* t)
     for (u32 i = 0; i < t->headers.count; i++)
         len += (size_t)snprintf(req + len, cap - len, "%s: %s\r\n", t->headers.h[i].name, t->headers.h[i].value);
     len += (size_t)snprintf(req + len, cap - len, "\r\n");
-    const int failed = http_send_all(t->sock, req, (u32)len);
+    http_socket_t s = http_sock_get(t);
+    const int failed = (s == HTTP_INVALID_SOCKET) ? -1 : http_send_all(s, req, (u32)len);
     free(req);
     return failed;
 }
@@ -740,14 +899,27 @@ static s32 http_send(HttpTransSlot* t, const char* buf, u32 body)
             if (err != CELL_OK) break;
             t->request_sent = 1;
         }
-        if (body && http_send_all(t->sock, buf, body) != 0) { err = CELL_HTTP_ERROR_SEND_FAILED; break; }
+        if (body) {
+            http_socket_t s = http_sock_get(t);
+            if (s == HTTP_INVALID_SOCKET || http_send_all(s, buf, body) != 0) {
+                err = CELL_HTTP_ERROR_SEND_FAILED;
+                break;
+            }
+        }
         t->request_body_sent += body;
         if (t->request_content_length_set && t->request_body_sent < t->request_content_length)
             return CELL_OK;
 
         err = http_read_response(t);
         if (err != CELL_OK) {
-            http_close_slot_socket(t);
+            const int interrupted = http_is_interrupted(t);
+            HTTP_LOCK();
+            http_close_now_locked(t);
+            HTTP_UNLOCK();
+            if (interrupted) {
+                t->response_error = CELL_HTTP_ERROR_ABORTED;
+                return CELL_HTTP_ERROR_NET_EINTR;
+            }
             t->response_error = err;
             return err;
         }
@@ -769,10 +941,13 @@ static s32 http_send(HttpTransSlot* t, const char* buf, u32 body)
         t->request_sent = 0;
         t->request_body_sent = 0;
     }
-    http_close_slot_socket(t);
+    const int interrupted = http_is_interrupted(t);
+    HTTP_LOCK();
+    http_close_now_locked(t);
+    HTTP_UNLOCK();
     t->request_sent = 0;
     t->request_body_sent = 0;
-    return t->aborted ? CELL_HTTP_ERROR_ABORTED : err;
+    return interrupted ? CELL_HTTP_ERROR_NET_EINTR : err;
 }
 
 /* With the last of the request's body this also waits for the status line and
@@ -781,12 +956,14 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
                         u32* sent)
 {
     s32 err;
-    HttpTransSlot* t = http_slot(transId, &err);
+    HttpTransSlot* t = http_begin_io(transId, &err);
     if (!t) return err;
 
     if (t->response_error != CELL_OK) {   /* the request is not sent again */
         if (sent) vm_write32((u32)(uintptr_t)sent, 0);
-        return t->response_error;
+        err = t->response_error;
+        http_done(t);
+        return err;
     }
 
     /* The body is what cellHttpRequestSetContentLength announced, in as many
@@ -794,11 +971,14 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
      * and a Content-Length header of the title's own does not count. */
     const u64 body_left = t->request_content_length_set ? t->request_content_length - t->request_body_sent : 0;
     const u32 body = !buf ? 0 : size < body_left ? size : (u32)body_left;
-    if (t->request_sent && !body_left)
+    if (t->request_sent && !body_left) {
+        http_done(t);
         return CELL_HTTP_ERROR_ALREADY_SENT;
+    }
 
-    if (t->aborted) {
+    if (http_is_interrupted(t)) {
         printf("[cellHttp] SendRequest(trans=%u) - transaction aborted\n", transId);
+        http_done(t);
         return CELL_HTTP_ERROR_ABORTED;
     }
 
@@ -808,15 +988,19 @@ s32 cellHttpSendRequest(CellHttpTransId transId, const void* buf, u32 size,
     if (err != CELL_OK) printf("[cellHttp]   SendRequest: 0x%08X\n", (u32)err);
     if (sent && err != CELL_HTTP_ERROR_ALREADY_SENT)
         vm_write32((u32)(uintptr_t)sent, t->request_sent ? body : 0);
+    http_done(t);
     return err;
 }
 
-/* CELL_OK once the response's headers are there. */
+/* CELL_OK once the response's headers are there. Matches Sony's libhttp.sprx:
+ * abort before SendRequest still yields NO_REQUEST_SENT; abort after yields ABORTED. */
 static s32 http_response_ready(const HttpTransSlot* t)
 {
     if (t->response_error != CELL_OK) return t->response_error;
+    if (!t->request_sent && !t->responded) return CELL_HTTP_ERROR_NO_REQUEST_SENT;
+    if (t->aborted) return CELL_HTTP_ERROR_ABORTED;
     if (t->responded) return CELL_OK;
-    return t->aborted ? CELL_HTTP_ERROR_ABORTED : CELL_HTTP_ERROR_NO_REQUEST_SENT;
+    return CELL_HTTP_ERROR_NO_REQUEST_SENT;
 }
 
 /* A plain body comes as it arrives, so a call can return less than `size`; a
@@ -825,10 +1009,13 @@ s32 cellHttpRecvResponse(CellHttpTransId transId, void* buf, u32 size,
                          u32* received)
 {
     s32 err;
-    HttpTransSlot* t = http_slot(transId, &err);
+    HttpTransSlot* t = http_begin_io(transId, &err);
     if (!t) return err;
     err = http_response_ready(t);
-    if (err != CELL_OK) return err;
+    if (err != CELL_OK) {
+        http_done(t);
+        return err;
+    }
 
     u32 filled = 0;
     if (!buf || !size) err = CELL_HTTP_ERROR_NO_BUFFER;
@@ -846,8 +1033,11 @@ s32 cellHttpRecvResponse(CellHttpTransId transId, void* buf, u32 size,
         char* to = GUEST_PTR(buf, char*) + filled;
         vm_note_host_write(to, want);   /* kernel write into guest memory */
         const int n = http_read_some(t, to, want);
-        if (n < 0) err = CELL_HTTP_ERROR_RECV_FAILED;
-        else if (n == 0) {              /* the server closed: only a chunked body shows that it is cut */
+        if (n <= 0 && http_is_interrupted(t)) {
+            err = CELL_HTTP_ERROR_NET_EINTR;
+        } else if (n < 0) {
+            err = CELL_HTTP_ERROR_RECV_FAILED;
+        } else if (n == 0) {              /* the server closed: only a chunked body shows that it is cut */
             if (t->chunked) err = CELL_HTTP_ERROR_BODY_CUT;
             else t->body_done = 1;
         } else {
@@ -857,9 +1047,9 @@ s32 cellHttpRecvResponse(CellHttpTransId transId, void* buf, u32 size,
             else break;
         }
     }
-    if (t->aborted && err != CELL_OK) err = CELL_HTTP_ERROR_ABORTED;
     if (err == CELL_HTTP_ERROR_BODY_CUT) t->body_error = err;
     if (received) vm_write32((u32)(uintptr_t)received, filled);
+    http_done(t);
     return err;
 }
 
@@ -1076,8 +1266,10 @@ s32 cellHttpSetSendTimeOut(CellHttpTransId transId, u32 usec)
     c->send_timeout = usec;
 
     /* Apply immediately if socket is already open */
+    HTTP_LOCK();
     if (t->sock != HTTP_INVALID_SOCKET)
         http_apply_timeout(t->sock, 1, usec);
+    HTTP_UNLOCK();
 
     printf("[cellHttp] SetSendTimeOut(trans=%u, %u us)\n", transId, usec);
     return CELL_OK;
@@ -1096,8 +1288,10 @@ s32 cellHttpSetRecvTimeOut(CellHttpTransId transId, u32 usec)
     c->recv_timeout = usec;
 
     /* Apply immediately if socket is already open */
+    HTTP_LOCK();
     if (t->sock != HTTP_INVALID_SOCKET)
         http_apply_timeout(t->sock, 0, usec);
+    HTTP_UNLOCK();
 
     printf("[cellHttp] SetRecvTimeOut(trans=%u, %u us)\n", transId, usec);
     return CELL_OK;
@@ -1216,19 +1410,62 @@ s32 cellHttpEndCookie(void)
     return CELL_OK;
 }
 
-s32 cellHttpAbortTransaction(CellHttpTransId transId)
+s32 cellHttpTransactionAbortConnection(CellHttpTransId transId)
 {
-    if (!s_http_initialized)
+    HTTP_LOCK();
+    if (!s_http_initialized) {
+        HTTP_UNLOCK();
         return CELL_HTTP_ERROR_NOT_INITIALIZED;
+    }
 
-    if (transId >= CELL_HTTP_MAX_TRANSACTIONS || !s_transactions[transId].in_use)
+    if (transId >= CELL_HTTP_MAX_TRANSACTIONS || !s_transactions[transId].in_use) {
+        HTTP_UNLOCK();
         return CELL_HTTP_ERROR_BAD_TRANS;
+    }
 
     HttpTransSlot* t = &s_transactions[transId];
     t->aborted = 1;
-    /* Another thread may be in recv() on it: that call returns, and the
-     * transaction's end closes the socket. */
-    if (t->sock != HTTP_INVALID_SOCKET) shutdown(t->sock, 2);
-    printf("[cellHttp] AbortTransaction(trans=%u)\n", transId);
+    if (t->busy) {
+        t->close_pending = 1;
+        http_wake_locked(t);
+    } else if (t->sock != HTTP_INVALID_SOCKET) {
+        http_closesocket(t->sock);
+        t->sock = HTTP_INVALID_SOCKET;
+    }
+    HTTP_UNLOCK();
+    printf("[cellHttp] TransactionAbortConnection(trans=%u)\n", transId);
+    return CELL_OK;
+}
+
+s32 cellHttpAbortTransaction(CellHttpTransId transId)
+{
+    return cellHttpTransactionAbortConnection(transId);
+}
+
+s32 cellHttpClientCloseAllConnections(CellHttpClientId clientId)
+{
+    HTTP_LOCK();
+    if (!s_http_initialized) {
+        HTTP_UNLOCK();
+        return CELL_HTTP_ERROR_NOT_INITIALIZED;
+    }
+    if (clientId >= CELL_HTTP_MAX_CLIENTS || !s_clients[clientId].in_use) {
+        HTTP_UNLOCK();
+        return CELL_HTTP_ERROR_BAD_CLIENT;
+    }
+    for (u32 i = 0; i < CELL_HTTP_MAX_TRANSACTIONS; i++) {
+        HttpTransSlot* t = &s_transactions[i];
+        if (!t->in_use || t->client != clientId)
+            continue;
+        if (t->busy) {
+            t->close_pending = 1;
+            http_wake_locked(t);
+        } else if (t->sock != HTTP_INVALID_SOCKET) {
+            http_closesocket(t->sock);
+            t->sock = HTTP_INVALID_SOCKET;
+        }
+    }
+    HTTP_UNLOCK();
+    printf("[cellHttp] ClientCloseAllConnections(client=%u)\n", clientId);
     return CELL_OK;
 }

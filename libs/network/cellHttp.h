@@ -32,11 +32,13 @@ extern "C" {
 #define CELL_HTTP_ERROR_NO_HEADER               (CELL_ERROR_BASE_HTTP | 0x16)
 #define CELL_HTTP_ERROR_NO_CONTENT_LENGTH       (CELL_ERROR_BASE_HTTP | 0x17)
 #define CELL_HTTP_ERROR_TOO_MANY_REDIRECTS      (CELL_ERROR_BASE_HTTP | 0x18)
+#define CELL_HTTP_ERROR_ABORTED                 (CELL_ERROR_BASE_HTTP | 0x24) /* after abort (libhttp.sprx) */
 #define CELL_HTTP_ERROR_NO_HTTPS                (CELL_ERROR_BASE_HTTP | 0x26) /* redirected to https, not set up */
 #define CELL_HTTP_ERROR_LINE_TOO_LONG           (CELL_ERROR_BASE_HTTP | 0x45) /* a line of the response's headers */
 #define CELL_HTTP_ERROR_USE_PROXY               (CELL_ERROR_BASE_HTTP | 0x54) /* a 305 */
 #define CELL_HTTP_ERROR_BODY_CUT                (CELL_ERROR_BASE_HTTP | 0x5A) /* closed within a chunked body */
 #define CELL_HTTP_ERROR_CONNECTION_REFUSED      (CELL_ERROR_BASE_HTTP | 0x53D)
+#define CELL_HTTP_ERROR_NET_EINTR               (CELL_ERROR_BASE_HTTP | 0x704) /* blocked send/recv woken by abort/destroy */
 #define CELL_HTTP_ERROR_POOL_TOO_SMALL          (CELL_ERROR_BASE_HTTP | 0x1001) /* the strings do not fit */
 #define CELL_HTTP_ERROR_NO_POOL                 (CELL_ERROR_BASE_HTTP | 0x1002) /* neither a pool nor `required` */
 #define CELL_HTTP_ERROR_NO_RESPONSE             (CELL_ERROR_BASE_HTTP | 0x1008) /* closed, or no status line */
@@ -46,7 +48,6 @@ extern "C" {
 #define CELL_HTTP_ERROR_CONNECTION_FAILED       (CELL_ERROR_BASE_HTTP | 0x07)
 #define CELL_HTTP_ERROR_SEND_FAILED             (CELL_ERROR_BASE_HTTP | 0x08)
 #define CELL_HTTP_ERROR_RECV_FAILED             (CELL_ERROR_BASE_HTTP | 0x09)
-#define CELL_HTTP_ERROR_ABORTED                 (CELL_ERROR_BASE_HTTP | 0x0C)
 #define CELL_HTTP_ERROR_UNKNOWN                 (CELL_ERROR_BASE_HTTP | 0xFF)
 
 /* ---------------------------------------------------------------------------
@@ -144,6 +145,8 @@ s32 cellHttpRequestGetContentLength(CellHttpTransId transId, u64* length);
 s32 cellHttpInitCookie(void* pool, u32 poolSize);
 s32 cellHttpEndCookie(void);
 s32 cellHttpAbortTransaction(CellHttpTransId transId);
+s32 cellHttpTransactionAbortConnection(CellHttpTransId transId);
+s32 cellHttpClientCloseAllConnections(CellHttpClientId clientId);
 
 #ifdef __cplusplus
 }
