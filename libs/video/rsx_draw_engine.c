@@ -3262,6 +3262,7 @@ typedef struct eng_pipe_job {
     u32 stride; rsx_be_format rt_fmt; u32 rt_count;
     u32 handle; int done;
     u32 frame;
+    int waited_out;          /* an opaque draw waited the longest for it: no draw waits again */
     struct eng_pipe_job* next;
 } eng_pipe_job;
 static pj_mutex_t s_pj_mu = PJ_MUTEX_INIT;
@@ -3403,11 +3404,46 @@ static void eng_pipe_stop(void)
     s_pj_nthreads = 0;
     s_pj_started = 0;
 }
+/* Whether a draw may be skipped while its pipeline builds. A blended draw --
+ * an effect, a decal, a light added over a lit surface -- comes in a few
+ * frames late, the first time, and nothing else shows. An opaque draw on a
+ * depth-prepass scene cannot be skipped without leaving the depth test
+ * rejecting geometry behind it and the clear colour showing through as a black
+ * mesh until the build finishes. Such a draw waits for its build instead (a
+ * hitch, the first time). A draw that writes no colour (the depth pass itself)
+ * is still skipped. RSX_ASYNC_OPAQUE_WAIT=0 skips every draw as before. */
+static int eng_pipe_must_wait(const rsx_be_render_state* rs)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RSX_ASYNC_OPAQUE_WAIT"); on = !(e && e[0] == '0'); }
+    return on && rs && !rs->blend_enable && (rs->color_mask || rs->color_mask_mrt);
+}
+/* Until the job is done, at most 10 s, once (a build that never finishes skips
+ * its draws, as any other's); how long it took, in ms. */
+static double eng_pipe_wait_done(eng_pipe_job* j)
+{
+    if (j->waited_out || __atomic_load_n(&j->done, __ATOMIC_ACQUIRE)) return 0.0;
+    struct timespec t0, dl, t1;
+    timespec_get(&t0, TIME_UTC);
+    dl = t0; dl.tv_sec += 10;
+    pj_lock(&s_pj_mu);
+    while (!j->done) if (pj_timedwait(&s_pj_done, &s_pj_mu, &dl) != 0) break;
+    pj_unlock(&s_pj_mu);
+    timespec_get(&t1, TIME_UTC);
+    const double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    const int done = __atomic_load_n(&j->done, __ATOMIC_ACQUIRE);
+    if (!done) j->waited_out = 1;
+    if (ms >= 20.0)
+        fprintf(stderr, "[pipe-wait] frame %u: an opaque draw waited %.1f ms for its pipeline%s\n", g.frames, ms,
+                done ? "" : " -- still not built, skipped until it is");
+    return ms;
+}
 /* An entry whose build is in flight: its handle once done (and the job
- * freed), else 0. */
-static u32 eng_pipe_poll(eng_pipeline* p)
+ * freed), else 0. `wait`: an opaque draw's (eng_pipe_must_wait), done first. */
+static u32 eng_pipe_poll(eng_pipeline* p, int wait)
 {
     if (!p->pending) return p->handle;
+    if (wait) eng_pipe_wait_done(p->job);
     if (!__atomic_load_n(&p->job->done, __ATOMIC_ACQUIRE)) return 0;
     p->handle = p->job->handle;
     p->pending = 0;
@@ -3417,7 +3453,8 @@ static u32 eng_pipe_poll(eng_pipeline* p)
 #else
 static int eng_async_on(void) { return 0; }
 static void eng_pipe_stop(void) {}
-static u32 eng_pipe_poll(eng_pipeline* p) { return p->handle; }
+static int eng_pipe_must_wait(const rsx_be_render_state* rs) { (void)rs; return 0; }
+static u32 eng_pipe_poll(eng_pipeline* p, int wait) { (void)wait; return p->handle; }
 #endif
 
 /* ---- the guest pipeline list ------------------------------------------------
@@ -3809,6 +3846,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     const u32 ucp = fixed ? 0u : eng_user_clip_key();
     const int unnorm_vol = (unnorm_mask & vol_mask) != 0;
     const int slow = eng_slow();
+    const int must_wait = !fixed && eng_pipe_must_wait(rs);
 
     eng_pipe_fast want, *fast = NULL;
     { static int on = -1;
@@ -3825,7 +3863,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
               fast->misc == want.misc && fast->ucp == want.ucp && fast->point_key == want.point_key) {
               eng_pipeline* p = &g.pipelines[fast->pipe];
               *out_fixed = p->fixed;
-              return eng_pipe_poll(p);
+              return eng_pipe_poll(p, must_wait);
           }
       } }
 
@@ -3904,7 +3942,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
             if (g.pipelines[i].key == key) {
                 *out_fixed = g.pipelines[i].fixed;
                 s_cur_pipe = &g.pipelines[i];
-                return eng_pipe_poll(&g.pipelines[i]);
+                return eng_pipe_poll(&g.pipelines[i], must_wait);
             }
     } else {
         eng_pipeline* p = eng_pipe_find(key);
@@ -3912,7 +3950,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
             if (fast) { *fast = want; fast->pipe = (u32)(p - g.pipelines); }
             *out_fixed = p->fixed;
             s_cur_pipe = p;
-            return eng_pipe_poll(p);
+            return eng_pipe_poll(p, must_wait);
         }
     }
     if (g.n_pipelines >= ENG_MAX_PIPELINES) return 0;
@@ -3994,6 +4032,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
 #if defined(__APPLE__) || defined(_WIN32)
     if (vi > 0 && fi > 0 && !fixed && eng_async_on()) {
         job = eng_pipe_submit(s_vs_hlsl, s_ps_hlsl, &pipe_rs, layout, layout->stride, rt_fmt, rt_count);
+        if (job && must_wait) eng_pipe_wait_done(job);
         if (job && __atomic_load_n(&job->done, __ATOMIC_ACQUIRE)) {
             handle = job->handle; free(job); job = NULL;
         } else if (job) {
@@ -7008,7 +7047,7 @@ void rsx_draw_engine_shutdown(void)
     if (!g.be) return;
     eng_pipe_stop();
     for (u32 i = 0; i < g.n_pipelines; i++)
-        if (g.pipelines[i].pending) eng_pipe_poll(&g.pipelines[i]);
+        if (g.pipelines[i].pending) eng_pipe_poll(&g.pipelines[i], 0);
     eng_churn_report(1);
     s_churn_on = 0;
     if (g.ready && g.be->submit_and_wait)
