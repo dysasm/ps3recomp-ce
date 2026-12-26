@@ -76,7 +76,9 @@ int main(void) {
         TI(spu_ahi); TI(spu_sfhi); TI(spu_mpyi); TI(spu_mpyui);
         TI(spu_rothi); TI(spu_roti); TI(spu_rotmahi); TI(spu_rotmai);
         T3(spu_mpya); T3(spu_mpyhha); T3(spu_mpyhhau); T3(spu_addx); T3(spu_sfx);
-        T1(spu_cntb); T1(spu_xsbh); T1(spu_xshw);
+        T2(spu_sumb); T3(spu_cgx); T3(spu_bgx);
+        T1(spu_cntb); T1(spu_xsbh); T1(spu_xshw); T1(spu_clz); T1(spu_xswd);
+        T1(spu_gb); T1(spu_gbh); T1(spu_gbb); T1(spu_fsm); T1(spu_fsmh); T1(spu_fsmb);
         const int pos = (int)rnd();
         cmp("cbd_pos", spu_cbd_pos(pos), ref_cbd_pos(pos), z, z, z, pos);
         cmp("chd_pos", spu_chd_pos(pos), ref_chd_pos(pos), z, z, z, pos);
