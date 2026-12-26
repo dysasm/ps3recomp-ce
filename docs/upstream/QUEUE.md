@@ -6,10 +6,11 @@ Open upstream work for this trunk: what is worth porting next, what needs a clos
 
 None.
 
-## To evaluate (17)
+## To evaluate (19)
 
 | Item | Tier | Note |
 |---|---|---|
+| [JonathanDC64 e9cb56150ea7..8d1](https://github.com/JonathanDC64/ps3recomp/compare/e9cb56150ea784df560295c6f2aa432b9ad23adb~1...8d18af8bae0957ed3b6512c08f87330c97e68a61) Opt-in SPU lock-line sleep, event-queue spin, usleep stats, D3D12 3-image swap chain, and cellSail playing hook (6 commits) | 4 | reusable host/SPU timing knobs (`SPU_LL_SLEEP`, `EQ_SPIN_US`, `USLEEP_STATS`, `SPU_POOL_STATS`), 3-image D3D12 swap chain, and `cellSail_host_playing`; needs live title A/B |
 | [soyjxck 336e47cf0300..424](https://github.com/soyjxck/ps3recomp/compare/336e47cf030011a1224bb691d2103d08f56320b4~1...42484cf7572c22053d4ed7be475db26c2a128a03) sys_lwmutex lock-word spin and 1 ms queue wait on Linux and macOS (2 commits) | 4 | tier 4 lv2 sync timing change; needs live title A/B and stress verification before merging |
 | [sp00nznet #630](https://github.com/sp00nznet/ps3recomp/pull/630) SPURS: a worker picks its next workload itself; profiling for policy modules | 4 | `cellGamePatchCheck`, `cellSpursCreateTask2`, `SPURS_MAXCONT`, and atomic task-slot claim are already on trunk; remaining worker self-scheduling (`df835d63`) and 32-workload SPURS2 kernel context (`c88becc1`, `e55cfbe2`) are Tier 4 and need a port plus live title A/B |
 | [sp00nznet #632](https://github.com/sp00nznet/ps3recomp/pull/632) SPU: round-toward-zero single precision on x86, SSE4.1 quadword bit shifts, a parked poller, a PUT's head last | 4 | SSE4.1 quadword shifts (`828b40e7`) ported in `3b19bbe7`, PUT head-last in `25ae324a`, swap-free `spu_shufb` already on trunk, and x86-64 `SPU_FLOAT_RZ` + `SPU_COH_STATS` (`640d3302`, `5f11e44d`) ported in `c060119c` (446.8M lanes bit-identical across AVX2+FMA/AVX2/SSE4.1); only default-on 50 us parked `GETLLAR` poller (`65fca641`) remains, which is Tier 4 timing needing a live title A/B |
@@ -26,6 +27,7 @@ None.
 | [soyjxck c3faee6fe6c9..8ee](https://github.com/soyjxck/ps3recomp/compare/c3faee6fe6c930601ae2ab929d042606ac6c0880~1...8eef217b58a64c792e54329c492c50a83c79453c) Vulkan 1.1/1.2 VkRenderPass fallback, depth-clear passes, and lost-surface recovery (4 commits) | 1 | Vulkan compatibility series; depends on fork Vulkan encoder and swapchain refactor |
 | [soyjxck caafba285174..21f](https://github.com/soyjxck/ps3recomp/compare/caafba2851743bd8f690de1bb48af05c1025bc19~1...21fd32edace9d214b4ea47782f377dee80e4bc07) Draw engine, Vulkan: background pipeline builds, encoder thread, kept sets and buffers in device memory, snapshots without copies (17 commits) | 1 | Vulkan draw-engine perf series (17 commits across `rsx_draw_engine.c` and 4 `rsx_vulkan_*` files); trunk `rsx_vulkan_engine.c` has diverged (~230 lines including `#885` point sprites) and `caafba28` uses `PS3RECOMP_HOST_CONSOLE`; needs a port and a live Linux Vulkan title check |
 | [sp00nznet #941](https://github.com/sp00nznet/ps3recomp/pull/941) video/metal: pump AppKit events on main thread instead of dispatch_sync | 1 | merges clean; worker threads stop pumping, so a port with an older main.cpp would get no window events; needs a macOS 27 run |
+| [tekulvw e585eb89](https://github.com/tekulvw/ps3recomp/commit/e585eb89a2eb1b79795a315fe60a91414bc2de29) fix(vulkan): keep the game running while its Wayland window is covered | 1 | Wayland covered-window Vulkan guard (`PS3RECOMP_VK_WAYLAND_GUARD`); depends on fork swapchain-recovery and frontend refactor in `rsx_vulkan_backend.c` |
 | [Ariq139 0a31bb7138de..9a4](https://github.com/Ariq139/ps3recomp/compare/0a31bb7138de299dbe32c203c8ab75b114f5bdd6~1...9a4c3db0af322e4c336c7d2816a2d081d47669e9) Opt-in x86 SPU float/estimate SIMD helpers and workload fingerprint index (6 commits) | 0 | opt-in AVX2/AVX-512/SSE2 SPU float helpers (`spu_avx2_float_mul.h`, `spu_avx2_float_add.h`, `spu_sse_float_compare.h`, `spu_pair_fma.h`, `spu_sse_estimates.h`) and fingerprint index; scrub fork profile naming before porting |
 
 ## Watching (4)
@@ -37,4 +39,4 @@ None.
 
 ## Decided
 
-180 merged, 53 already covered, 47 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
+181 merged, 55 already covered, 50 rejected; one line each in [`triage.jsonl`](triage.jsonl), with reasons by month in [`log/2026-12.md`](log/2026-12.md), [`log/2026-11.md`](log/2026-11.md).
