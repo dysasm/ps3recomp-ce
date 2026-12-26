@@ -17,6 +17,7 @@
 #include "rsx_fp_decompiler.h"
 #include "rsx_primitives.h"
 #include "rsx_restart_cuts.h"
+#include "rsx_point_sprite.h"
 #include "rsx_tiling.h"
 #include "rsx_vertex_formats.h"
 #include <math.h>
@@ -3764,7 +3765,7 @@ static void eng_guest_rebuild(void)
  * (rsx_fp_program.id), the render state, the unit masks. Equal numbers are
  * equal content, so a hit is the pipeline the full key would name, without
  * hashing any of it. Direct mapped. RSX_PIPE_FAST=0 hashes every draw's. */
-typedef struct { u32 vp, vp_start, fp, rs, um, misc, ucp, pipe; } eng_pipe_fast;
+typedef struct { u32 vp, vp_start, fp, rs, um, misc, ucp, point_key, pipe; } eng_pipe_fast;
 #define ENG_PIPE_FAST 8192u
 static eng_pipe_fast s_pipe_fast[ENG_PIPE_FAST];
 
@@ -3774,13 +3775,13 @@ static eng_pipe_fast* eng_pipe_fast_slot(const eng_pipe_fast* k)
     h ^= (((u64)k->rs << 32) | k->um) * 0xC2B2AE3D27D4EB4Full;
     h ^= (u64)k->misc * 0xD6E8FEB86659FD93ull;
     h ^= h >> 32;
-    h = (h ^ k->ucp ^ ((u64)k->vp_start << 32)) * 0x9E3779B97F4A7C15ull;
+    h = (h ^ k->ucp ^ ((u64)k->vp_start << 32) ^ ((u64)k->point_key << 17)) * 0x9E3779B97F4A7C15ull;
     return &s_pipe_fast[(u32)(h >> 48) & (ENG_PIPE_FAST - 1u)];
 }
 
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs, u32 rs_id,
-                            rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
+                            rsx_be_format rt_fmt, u32 rt_count, u32 primitive, int* out_fixed)
 {
     *out_fixed = 1;
     const u8* vp_uc = NULL;
@@ -3788,6 +3789,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     u32 vp_instrs = 0, fp_size = 0;
     /* No resident program pair means the built-in one; see kEngFixedVS. */
     const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
+    const u32 point_key = fixed ? 0u : rsx_point_sprite_key(primitive, rsx_dsp_reg(&g.rsx, 0x1EE8u));
     /* The slot the vertex program starts at: eng_guest_programs hands its
      * bytes from there, and its branch targets are absolute slots. */
     const u32 vp_start = fixed ? 0u : rsx_dsp_vp_start(&g.rsx);
@@ -3817,9 +3819,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
           want.misc = layout->mask | (vtex_mask << 16) | (rt_count << 20) | ((u32)rt_fmt << 23) |
                       ((fp_ctrl & 0x40u) << 24);   /* bit 30 */
           want.ucp = ucp;
+          want.point_key = point_key;
           fast = eng_pipe_fast_slot(&want);
           if (fast->vp == want.vp && fast->vp_start == want.vp_start && fast->fp == want.fp && fast->rs == want.rs && fast->um == want.um &&
-              fast->misc == want.misc && fast->ucp == want.ucp) {
+              fast->misc == want.misc && fast->ucp == want.ucp && fast->point_key == want.point_key) {
               eng_pipeline* p = &g.pipelines[fast->pipe];
               *out_fixed = p->fixed;
               return eng_pipe_poll(p);
@@ -3888,6 +3891,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         /* Each only when it applies, so every other pipeline keeps its key. */
         if (ucp) key = eng_fnv1a(&ucp, sizeof ucp, key);
     }
+    if (point_key) key = eng_fnv1a(&point_key, sizeof point_key, key);
     key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
     key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
     key = eng_fnv1a(&rt_fmt, sizeof rt_fmt, key);
@@ -3973,6 +3977,9 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         if (fi > 0 && rs->alpha_test_enable &&
             rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
                                              rs->alpha_func) < 0)
+            fi = -1;
+        if (fi > 0 && point_key &&
+            rsx_point_sprite_patch(s_ps_hlsl, sizeof s_ps_hlsl, point_key) < 0)
             fi = -1;
         if (vi > 0 && fi > 0)
             eng_guest_record(key, vp_uc, vp_instrs, fp_uc, fp_size, fp_ctrl, cube_mask, vol_mask, vtex_mask,
@@ -5597,7 +5604,7 @@ static void eng_point_row(float row[RSX_VP_POINT_SIZE_ROW_FLOATS])
     row[0] = size;
     row[1] = (rsx_dsp_reg(&g.rsx, M_VERTEX_OUTPUT_MASK) & RSX_VP_OUTPUT_MASK_POINT_SIZE) ? 1.0f : 0.0f;
     row[2] = RSX_VP_POINT_SIZE_MAX;
-    row[3] = 0.0f;
+    row[3] = 1.0f;
 }
 
 static void sink_end_impl(void* user, const rsx_dispatch* r);
@@ -5832,7 +5839,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
         rt_fmt = g.surfaces[target].fmt;
     }
     const u32 pipeline = eng_pipeline_get(&layout, rs, rs_id, rt_fmt,
-                                          n_targets, &pipeline_is_fixed);
+                                          n_targets, prim, &pipeline_is_fixed);
     if (!pipeline) { s_dstat.drop_pipeline++; eng_draw_trace("DROP-pipeline", prim, indexed, n_draw, 0, tex_mask); return; }
     /* RSX_SURF_DUMP_AT_FP=<hash>: the first time (from RSX_SURF_DUMP_FROM) a
      * draw with that fragment program is about to run, finish the GPU work
@@ -6042,12 +6049,14 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
         g.vp_cb_bound = 0;
     }
 
-    /* The buffered fragment constants, then fp_alpha: the layout
-     * rsx_fp_decompile_buffered_ex compiled the shader against. */
+    /* The buffered fragment constants, then fp_alpha (and fp_pointgrid for
+     * point sprites): the layout rsx_fp_decompile_buffered_ex compiled against. */
     const u32 nslots = g.fp_constants.count ? g.fp_constants.count : 1u;
-    const u32 fp_bytes = (nslots + 1u) * 16u;
+    const u32 point_key = pipeline_is_fixed ? 0u : rsx_point_sprite_key(prim, rsx_dsp_reg(&g.rsx, 0x1EE8u));
+    const u32 fp_base_rows = nslots + 1u;
+    const u32 fp_bytes = (fp_base_rows + (point_key ? 1u : 0u)) * 16u;
     u8* fp_block;
-    if (nslots < RSX_FP_MAX_INLINE_CONSTANTS) {   /* room behind them: the block where they lie */
+    if (nslots + (point_key ? 1u : 0u) < RSX_FP_MAX_INLINE_CONSTANTS) {   /* room behind them: the block where they lie */
         fp_block = (u8*)g.fp_constants.values;
         if (!g.fp_constants.count) memset(fp_block, 0, 16);
     } else {
@@ -6125,6 +6134,11 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
       alpha[1] = ((win >> 12) & 0xFu) ? (float)(win & 0xFFFu) : 0.0f;
       alpha[2] = ((win >> 16) & 0xFu) ? -0.5f : 0.0f;
       alpha[3] = 0.0f; }
+    if (point_key) {
+        float* grid = (float*)(fp_block + fp_base_rows * 16u);
+        rsx_point_sprite_grid(1u, 1u, grid);
+        grid[2] = grid[3] = 0.0f;
+    }
 
     /* The depth attachment is cleared the first time it is bound, so a title
      * that never clears its shadow zeta still tests against something. */
