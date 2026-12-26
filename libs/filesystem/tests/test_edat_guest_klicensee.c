@@ -18,6 +18,7 @@
 s32 sceNpDrmIsAvailable(const u8* k_licensee, const char* drm_path);
 s32 sceNpDrmIsAvailable2(const u8* k_licensee, const char* drm_path);
 extern uint8_t* vm_base;
+extern const char* g_test_hdd0_root;
 
 #define BLOCK  0x400u
 #define FSIZE  2500u          /* 3 blocks, the last 452 bytes */
@@ -113,16 +114,58 @@ int main(int argc, char** argv)
     vm_base = calloc(1, 0x10000);
     if (!vm_base) { puts("FAIL: calloc"); return 1; }
     const uint32_t klic_ea = 0x1000, other_ea = 0x1010, path_ea = 0x1100;
+    const uint32_t missing_ea = 0x1200, empty_ea = 0x1300, dir_ea = 0x1400, dir_slash_ea = 0x1500;
     memcpy(vm_base + klic_ea, KLIC, 16);
     memcpy(vm_base + other_ea, OTHER, 16);
-    strcpy((char*)vm_base + path_ea, "/dev_hdd0/game/TEST00000/USRDIR/data.edat");
+    g_test_hdd0_root = dir;
+    strcpy((char*)vm_base + path_ea, "/dev_hdd0/data.edat");
+    strcpy((char*)vm_base + missing_ea, "/dev_hdd0/not_installed.edat");
+    vm_base[empty_ea] = '\0';
+    strcpy((char*)vm_base + dir_ea, "/dev_hdd0");
+    strcpy((char*)vm_base + dir_slash_ea, "/dev_hdd0/");
 
     int rc = edat_decrypt_file(in, out);
     snprintf(what, sizeof what, "no klicensee from the guest: -6 (got %d)", rc);
     check(rc == -6, what);
 
-    s32 r = sceNpDrmIsAvailable2((const u8*)(uintptr_t)other_ea,
-                                 (const char*)(uintptr_t)path_ea);
+    /* RPCS3-measured error codes before recording any klicensee:
+     * NULL path -> SCE_NP_DRM_ERROR_INVALID_PARAM (0x80029502)
+     * empty string or missing file -> CELL_ENOENT (0x80010006)
+     * directory (with or without trailing slash) -> CELL_EISDIR (0x80010012) */
+    s32 r = sceNpDrmIsAvailable((const u8*)(uintptr_t)klic_ea, NULL);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable(NULL path) = 0x80029502 (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80029502u, what);
+    r = sceNpDrmIsAvailable2(NULL, NULL);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable2(NULL, NULL) = 0x80029502 (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80029502u, what);
+
+    r = sceNpDrmIsAvailable((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)empty_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable(empty path) = CELL_ENOENT (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010006u, what);
+    r = sceNpDrmIsAvailable2((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)empty_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable2(empty path) = CELL_ENOENT (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010006u, what);
+
+    r = sceNpDrmIsAvailable((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)missing_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable(missing file) = CELL_ENOENT (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010006u, what);
+    r = sceNpDrmIsAvailable2((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)missing_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable2(missing file) = CELL_ENOENT (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010006u, what);
+
+    r = sceNpDrmIsAvailable((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)dir_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable(dir) = CELL_EISDIR (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010012u, what);
+    r = sceNpDrmIsAvailable2((const u8*)(uintptr_t)klic_ea, (const char*)(uintptr_t)dir_slash_ea);
+    snprintf(what, sizeof what, "sceNpDrmIsAvailable2(dir/) = CELL_EISDIR (got 0x%08x)", (unsigned)r);
+    check((u32)r == 0x80010012u, what);
+
+    rc = edat_decrypt_file(in, out);
+    snprintf(what, sizeof what, "failed checks leave no klicensee behind: -6 (got %d)", rc);
+    check(rc == -6, what);
+
+    r = sceNpDrmIsAvailable2((const u8*)(uintptr_t)other_ea,
+                             (const char*)(uintptr_t)path_ea);
     snprintf(what, sizeof what, "sceNpDrmIsAvailable2(other key) = %d", r);
     check(r == 0, what);
     rc = edat_decrypt_file(in, out);

@@ -34,6 +34,7 @@ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8])
     return 0;
 }
 void edat_add_klicensee(const uint8_t klic[16]) { (void)klic; }
+void sys_fs_translate_path(const char* p, char* h, int n) { (void)p; if (n > 0) h[0] = '\0'; }
 
 #define NPID   0x1000u
 #define SVC    0x1100u

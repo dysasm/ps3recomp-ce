@@ -30,6 +30,7 @@ extern "C" {
 #define SCE_NP_ERROR_OFFLINE                    0x8002aa0c
 #define SCE_NP_ERROR_INTERNAL                   0x8002aaff
 #define SCE_NP_AUTH_EINVALID_ARGUMENT           0x8002a015
+#define SCE_NP_DRM_ERROR_INVALID_PARAM          0x80029502
 
 /* ---------------------------------------------------------------------------
  * Constants
@@ -148,8 +149,10 @@ s32 sceNpManagerGetAccountRegion(u32 countryCode, u32 language);
 s32 sceNpManagerGetNetworkTime(u32 pTick);
 
 /* NPDRM availability checks. The guest passes its klicensee (16 bytes) and the
- * path of an EDAT/SELF; the klicensee is handed to the EDAT reader, which then
- * decrypts that title's files on open. Always CELL_OK (licence present). */
+ * path of an EDAT/SELF; the path is resolved through sys_fs_translate_path and
+ * checked on disk (NULL -> SCE_NP_DRM_ERROR_INVALID_PARAM, empty/missing ->
+ * CELL_ENOENT, directory -> CELL_EISDIR, regular file -> CELL_OK and records
+ * the klicensee for the EDAT reader). */
 s32 sceNpDrmIsAvailable(const u8* k_licensee, const char* drm_path);
 s32 sceNpDrmIsAvailable2(const u8* k_licensee, const char* drm_path);
 

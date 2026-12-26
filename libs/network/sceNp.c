@@ -6,14 +6,31 @@
  */
 
 #include "sceNp.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#define NP_DRM_STAT _stat64
+#define NP_DRM_STAT_T struct __stat64
+#define NP_DRM_IS_DIR(m) (((m) & _S_IFDIR) != 0)
+#define NP_DRM_IS_REG(m) (((m) & _S_IFREG) != 0)
+#else
+#define NP_DRM_STAT stat
+#define NP_DRM_STAT_T struct stat
+#define NP_DRM_IS_DIR(m) S_ISDIR(m)
+#define NP_DRM_IS_REG(m) S_ISREG(m)
+#endif
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write*: guest EA -> host, byte-swapped */
 #include "np_psnr.h"
 #include "../system/cellSysutil.h"
 #include "../filesystem/edat.h"
+
+/* runtime/syscalls/sys_fs.c: guest-path translation shared with sys_fs opens. */
+void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size);
 
 
 /* ---------------------------------------------------------------------------
@@ -407,17 +424,82 @@ s32 sceNpScoreTerm(void)
  * on EDATs return plaintext. Free (license type 3) and disc-bound game data use a
  * title-specific klicensee that only the game knows; record it for the EDAT
  * reader (libs/filesystem/edat.c), which verifies it against each file's
- * dev_hash before using it. The two calls differ only in licence-check details
- * that do not apply here.
+ * dev_hash before using it.
+ *
+ * Measured in RPCS3 (probe ELF against both functions):
+ *   - NULL path (with or without klicensee) -> SCE_NP_DRM_ERROR_INVALID_PARAM (0x80029502)
+ *   - empty string "" or missing path       -> CELL_ENOENT (0x80010006), no klicensee recorded
+ *   - directory (with or without trailing /)-> CELL_EISDIR (0x80010012), no klicensee recorded
+ *   - existing ordinary file                -> CELL_OK (0), klicensee recorded when non-NULL
+ *   - works before sceNpInit (does not require NP init).
+ *
+ * For a present file, console RIF/RAP licence verification is intentionally not
+ * enforced so installed content works without console licences.
  * -----------------------------------------------------------------------*/
+
+static s32 np_drm_check_path(const char* path, char* host_path, size_t host_size)
+{
+    if (!*path) {
+        host_path[0] = '\0';
+        return (s32)CELL_ENOENT;
+    }
+    sys_fs_translate_path(path, host_path, (int)host_size);
+    if (!host_path[0])
+        return (s32)CELL_ENOENT;
+
+    /* Windows _stat64 rejects trailing slashes on directories (except drive root
+     * like "C:\"), returning ENOENT instead of reporting _S_IFDIR. */
+    size_t len = strlen(host_path);
+    while (len > 1 && (host_path[len - 1] == '/' || host_path[len - 1] == '\\')) {
+#ifdef _WIN32
+        if (len == 3 && host_path[1] == ':')
+            break;
+#endif
+        host_path[--len] = '\0';
+    }
+
+#ifdef _WIN32
+    const int attempts = 3;
+#else
+    const int attempts = 1;
+#endif
+    for (int attempt = 0; attempt < attempts; attempt++) {
+        NP_DRM_STAT_T st;
+        if (NP_DRM_STAT(host_path, &st) == 0) {
+            if (NP_DRM_IS_DIR(st.st_mode))
+                return (s32)CELL_EISDIR;
+            if (NP_DRM_IS_REG(st.st_mode))
+                return CELL_OK;
+            return (s32)CELL_ENOENT;
+        }
+        if (errno != ENOENT && errno != ENOTDIR)
+            break;
+#ifdef _WIN32
+        if (attempt + 1 < attempts)
+            Sleep(5);
+#endif
+    }
+    return (s32)CELL_ENOENT;
+}
 
 static s32 np_drm_is_available(const u8* k_licensee, const char* drm_path)
 {
     const u8* k = GUEST_PTR(k_licensee, const u8*);
     const char* path = GUEST_PTR(drm_path, const char*);
+    if (!path) {
+        fprintf(stderr, "[sceNp] DRM availability check: (null) -> INVALID_PARAM\n");
+        return (s32)SCE_NP_DRM_ERROR_INVALID_PARAM;
+    }
+    char host_path[1024];
+    s32 rc = np_drm_check_path(path, host_path, sizeof host_path);
+    if (rc != CELL_OK) {
+        fprintf(stderr, "[sceNp] DRM availability check: %s -> 0x%08x (%s)\n",
+                path, (unsigned)rc, host_path);
+        return rc;
+    }
     /* A NULL klicensee is legal for content that needs none; nothing to record. */
     if (k) edat_add_klicensee(k);
-    fprintf(stderr, "[sceNp] DRM availability check: %s\n", path ? path : "(null)");
+    fprintf(stderr, "[sceNp] DRM availability check: %s -> available\n", path);
     return CELL_OK;
 }
 
