@@ -171,6 +171,12 @@ int main(int argc, char** argv)
      * access error is fatal; this mode is expected to abort. */
     if (argc > 1 && !strcmp(argv[1], "strict")) {
         set_env("PS3RECOMP_VM_WRITE_WATCH_STRICT", "1");
+#ifdef _WIN32
+        /* Suppress the Windows Debug CRT abort dialog and WER box so abort()
+         * reaches our SIGABRT handler cleanly under headless CTest. */
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
         /* The abort becomes an ordinary failing exit for the test runner. */
         signal(SIGABRT, aborted);
         assert(vm_watch_enable());
