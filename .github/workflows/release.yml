@@ -27,6 +27,7 @@ jobs:
   package:
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
     # A tag can point at any commit, and this job configures CMake, compiles the
     # tree and runs every tools/test_*.py under `python`. None of that writes to
     # the repository, so it must not hold a token that can push commits or move
@@ -51,6 +52,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up MSVC environment
         if: runner.os == 'Windows'
@@ -121,10 +124,8 @@ jobs:
           CI: "1"
         run: |
           set -e
-          for t in tools/test_*.py; do
-            echo "--- $t"
-            python "$t"
-          done
+          python tools/title_hacks.py --check
+          python tools/run_tool_tests.py --tier all --manifest build/tool_tests_manifest.json
 
       - name: Stage the bundle
         shell: bash

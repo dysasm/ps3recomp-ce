@@ -23,10 +23,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Linux x64 (${{ matrix.compiler }}, ${{ matrix.build_type }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +43,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # SDL2 is not optional off Windows: cellPad and cellAudio select their
       # SDL2 backends unconditionally there, and CMakeLists.txt hard-fails
@@ -55,14 +65,19 @@ jobs:
         run: |
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             CC=clang CXX=clang++ cmake -S . -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+              -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+              -DPS3RECOMP_BUILD_TESTS=ON
           else
             CC=gcc CXX=g++ cmake -S . -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+              -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+              -DPS3RECOMP_BUILD_TESTS=ON
           fi
 
       - name: Build
         run: cmake --build build
+
+      - name: Run root CTest suite
+        run: ctest --test-dir build --output-on-failure
 
       - name: Verify the archive exists and is x86-64
         run: |
@@ -106,10 +121,8 @@ jobs:
           CI: "1"          # makes a skipped conformance run fail instead of passing
         run: |
           set -e
-          for t in tools/test_*.py; do
-            echo "--- $t"
-            python "$t"
-          done
+          python tools/title_hacks.py --check
+          python tools/run_tool_tests.py --tier all --manifest build/tool_tests_manifest.json
 
       # ps3_env_once: one getenv per name, compiled as C and as C++ (ppu_fs.cpp
       # includes it too).

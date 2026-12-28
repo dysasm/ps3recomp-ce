@@ -12,10 +12,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: macOS arm64 (${{ matrix.build_type }})
     runs-on: macos-15          # Apple Silicon runner
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +31,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # glslang and spirv-cross turn the decompilers' HLSL into MSL for the
       # Metal backend's guest-shader path; without them CMake builds the
@@ -31,10 +41,13 @@ jobs:
         run: brew install ninja sdl2 glslang spirv-cross
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DPS3RECOMP_BUILD_TESTS=ON
 
       - name: Build
         run: cmake --build build
+
+      - name: Run root CTest suite
+        run: ctest --test-dir build --output-on-failure
 
       - name: Verify architecture
         run: |
@@ -56,10 +69,8 @@ jobs:
           CI: "1"          # makes a skipped conformance run fail instead of passing
         run: |
           set -e
-          for t in tools/test_*.py; do
-            echo "--- $t"
-            python "$t"
-          done
+          python tools/title_hacks.py --check
+          python tools/run_tool_tests.py --tier all --manifest build/tool_tests_manifest.json
 
       # libs/system/tests/ existed and NOTHING ran it -- two suites checked in,
       # both documenting a macOS clang line in their own header comment, neither

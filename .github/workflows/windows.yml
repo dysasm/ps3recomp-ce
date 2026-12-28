@@ -17,10 +17,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Windows x64 (${{ matrix.build_type }})
     runs-on: windows-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +36,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Puts cl, the Windows SDK and the MSVC headers on PATH. clang-cl needs
       # the MSVC headers even though it is doing the compiling, and the
@@ -73,9 +83,13 @@ jobs:
           -DCMAKE_C_COMPILER=clang-cl
           -DCMAKE_CXX_COMPILER=clang-cl
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DPS3RECOMP_BUILD_TESTS=ON
 
       - name: Build
         run: cmake --build build
+
+      - name: Run root CTest suite
+        run: ctest --test-dir build --output-on-failure
 
       - name: Verify the library exists
         shell: bash
@@ -97,10 +111,8 @@ jobs:
           CI: "1"
         run: |
           set -e
-          for t in tools/test_*.py; do
-            echo "--- $t"
-            python "$t"
-          done
+          python tools/title_hacks.py --check
+          python tools/run_tool_tests.py --tier all --manifest build/tool_tests_manifest.json
 
       # runtime/ppu/ is the one part of the runtime no CMake target builds --
       # it needs the lifter's per-game ppu_recomp.h -- so it was only ever
@@ -238,9 +250,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\test_rsx_primitives.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Run condition semantics regressions
-        run: |
-          cmake -S tests/sync_stress -B build-sync -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          cmake --build build-sync --target test_cond_semantics test_cond_signal_to
-          ctest --test-dir build-sync -R "^cond_" --output-on-failure
