@@ -118,3 +118,5 @@ fw_spu/
 
 # SPU differential test build products (runtime/spu/tests/build_diff_test.sh)
 runtime/spu/tests/build_diff/
+# SPU integration test build products (runtime/spu/tests/run_tests.sh)
+runtime/spu/tests/build_run/

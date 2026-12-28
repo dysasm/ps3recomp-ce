@@ -61,6 +61,7 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Configure
+        shell: bash
         run: |
           if [ "${{ matrix.compiler }}" = "clang" ]; then export CC=clang CXX=clang++; else export CC=gcc CXX=g++; fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \

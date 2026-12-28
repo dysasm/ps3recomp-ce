@@ -17,6 +17,8 @@ RUNTIME_SPU="$REPO/runtime/spu"
 
 GCC="${1:-${GCC:-gcc}}"
 PY="${PYTHON:-$(command -v python3 || command -v python)}"
+BUILD_DIR="${BUILD_DIR:-$HERE/build_run}"
+mkdir -p "$BUILD_DIR"
 
 # Runtime units every test links. The generated spu_recomp.h and spu_dma.h
 # call into coherency, page-map and drain helpers; test_runtime_stubs.c covers
@@ -35,14 +37,15 @@ for gen in "$HERE"/gen_test_*.py; do
     main="$HERE/test_${name}_main.c"
     [ -f "$main" ] || { echo "[skip] $name: no test_${name}_main.c"; continue; }
 
-    elf="$HERE/test_${name}.elf"
-    # Use an `out_` prefix for generated dirs so `gen_test_*.py` and
-    # `out_*` never collide under a `rm -rf gen_*` glob.
-    gen_out="$HERE/out_${name}"
-    exe="$HERE/test_${name}.exe"
+    elf_src="$HERE/test_${name}.elf"
+    elf="$BUILD_DIR/test_${name}.elf"
+    gen_out="$BUILD_DIR/out_${name}"
+    exe="$BUILD_DIR/test_${name}.exe"
+    build_log="$BUILD_DIR/build_${name}.log"
 
     rm -rf "$gen_out"
     "$PY" "$gen" > /dev/null
+    mv -f "$elf_src" "$elf"
     "$PY" "$TOOLS/spu_lifter.py" --auto-functions "$elf" \
         --output "$gen_out" > /dev/null
 
@@ -52,10 +55,10 @@ for gen in "$HERE"/gen_test_*.py; do
     EXTRA=""
     [ -f "$HERE/test_${name}.deps" ] && . "$HERE/test_${name}.deps"
 
-    if "$GCC" -std=gnu17 -O2 -I "$gen_out" -I "$RUNTIME_SPU" \
+    if "$GCC" -std=gnu17 -O2 -I "$gen_out" -I "$HERE" -I "$RUNTIME_SPU" \
         -I "$REPO/include" -I "$REPO/runtime/platform" \
         "$gen_out/spu_recomp.c" "$main" $SUPPORT $EXTRA -pthread -lm -o "$exe" \
-        2> "$HERE/build_${name}.log"; then
+        2> "$build_log"; then
         out=$("$exe" 2>&1) && rc=$? || rc=$?
         if [ "$rc" -eq 0 ]; then
             echo "[PASS] $name -- $out"
@@ -67,7 +70,7 @@ for gen in "$HERE"/gen_test_*.py; do
             fail=$((fail+1))
         fi
     else
-        echo "[FAIL] $name (build error -- see build_${name}.log)"
+        echo "[FAIL] $name (build error -- see $build_log)"
         failed_tests+=("$name")
         fail=$((fail+1))
     fi
