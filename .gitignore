@@ -11,7 +11,10 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
-!cmake/PS3RecompSPU.cmake
+!cmake/*.cmake
+
+# Local-only regression port overrides (see tools/regress.py)
+tools/regress_ports.local.toml
 
 # Compiled objects and libraries
 *.o

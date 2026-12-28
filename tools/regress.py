@@ -54,6 +54,7 @@ except ModuleNotFoundError:                      # Python < 3.11
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGISTRY = os.path.join(ROOT, "tools", "regress_ports.toml")
+LOCAL_REGISTRY = os.path.join(ROOT, "tools", "regress_ports.local.toml")
 GOLDEN_DIR = os.path.join(ROOT, "tools", "regress")
 
 # Boot is serial for its first stretch, so ordering is meaningful there and pure
@@ -133,22 +134,37 @@ def gate_env():
     return env
 
 
-def load_registry():
-    if tomllib is None:
-        sys.exit("regress.py needs Python 3.11+ (tomllib) or `pip install tomli`")
-    if not os.path.exists(REGISTRY):
-        sys.exit("no port registry at %s" % REGISTRY)
-    with open(REGISTRY, "rb") as f:
+def _load_one_registry(path):
+    with open(path, "rb") as f:
         data = tomllib.load(f)
-    toolkit = data.get("toolkit", {})
+    base_dir = os.path.dirname(os.path.abspath(path))
+    toolkit = dict(data.get("toolkit", {}))
     ports = {}
     for p in data.get("port", []):
-        # Every port so far takes the same two CMake cache variables and keeps
-        # its generated NID table in the same place, so the recipe lives once
-        # in [toolkit].port_build. A port sets its own `build` only if it
-        # genuinely differs.
+        entry = dict(p)
+        entry.setdefault("_base_dir", ROOT if os.path.abspath(path) == os.path.abspath(REGISTRY) else base_dir)
+        ports[entry["name"]] = entry
+    return ports, toolkit
+
+
+def load_registry(registry_path=None):
+    if tomllib is None:
+        sys.exit("regress.py needs Python 3.11+ (tomllib) or `pip install tomli`")
+    explicit = registry_path or os.environ.get("PS3RECOMP_REGRESS_REGISTRY")
+    if explicit:
+        if not os.path.exists(explicit):
+            sys.exit("no port registry at %s" % explicit)
+        ports, toolkit = _load_one_registry(explicit)
+    else:
+        if not os.path.exists(REGISTRY):
+            sys.exit("no port registry at %s" % REGISTRY)
+        ports, toolkit = _load_one_registry(REGISTRY)
+        if os.path.exists(LOCAL_REGISTRY):
+            lports, ltoolkit = _load_one_registry(LOCAL_REGISTRY)
+            toolkit.update(ltoolkit)
+            ports.update(lports)
+    for p in ports.values():
         p.setdefault("build", toolkit.get("port_build"))
-        ports[p["name"]] = p
     return ports, toolkit
 
 
@@ -276,7 +292,8 @@ def run_port(port, build=True, shots=False):
     port is not present on this machine, or 'error' otherwise.
     """
     name = port["name"]
-    pdir = os.path.normpath(os.path.join(ROOT, port["dir"]))
+    base = port.get("_base_dir", ROOT)
+    pdir = os.path.normpath(port["dir"] if os.path.isabs(port["dir"]) else os.path.join(base, port["dir"]))
     if not os.path.isdir(pdir):
         return "skip", None, "no directory at %s" % pdir
 
@@ -468,8 +485,11 @@ def cmd_list(ports, args):
     for name in sorted(ports):
         p = ports[name]
         g = "golden" if os.path.exists(golden_path(name)) else "NO GOLDEN"
-        here = "" if os.path.isdir(os.path.normpath(os.path.join(ROOT, p["dir"]))) else "  (not on this machine)"
-        print("  %-16s %-10s %s%s" % (name, g, p["dir"], here))
+        req = "required" if p.get("required") else "optional"
+        base = p.get("_base_dir", ROOT)
+        pdir = os.path.normpath(p["dir"] if os.path.isabs(p["dir"]) else os.path.join(base, p["dir"]))
+        here = "" if os.path.isdir(pdir) else "  (not on this machine)"
+        print("  %-16s %-9s %-10s %s%s" % (name, req, g, p["dir"], here))
     return 0
 
 
@@ -538,7 +558,11 @@ def cmd_check(ports, args):
             status, log, note = run_port(port, build=False, shots=False)
 
         if status == "skip":
-            print("[%s] SKIPPED  (%s)" % (name, note))
+            if port.get("required") or getattr(args, "require_all", False):
+                print("[%s] MISSING REQUIRED (%s)" % (name, note))
+                worst = 2
+            else:
+                print("[%s] SKIPPED  (optional: %s)" % (name, note))
             continue
         if status == "error":
             # An ERROR needs confirming for the same reason a diff does, and more
@@ -608,6 +632,7 @@ def cmd_check(ports, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--registry", help="override port registry TOML (else PS3RECOMP_REGRESS_REGISTRY or tools/regress_ports.toml + optional tools/regress_ports.local.toml)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list", help="show registered ports and golden status")
@@ -620,6 +645,8 @@ def main():
     c.add_argument("names", nargs="*")
     c.add_argument("--all", action="store_true")
     c.add_argument("--no-build", action="store_true")
+    c.add_argument("--require-all", action="store_true",
+                   help="fail if any selected port is missing instead of skipping optional ports")
     c.add_argument("-v", "--verbose", action="store_true",
                    help="also show NEW / RAISED / ORDER on a passing port")
     c.add_argument("--no-confirm", action="store_true",
@@ -632,7 +659,7 @@ def main():
                             "GPU, so it is opt-in and not what CI runs.")
 
     args = ap.parse_args()
-    ports, toolkit = load_registry()
+    ports, toolkit = load_registry(args.registry)
 
     if args.cmd in ("record", "check"):
         unknown = [n for n in getattr(args, "names", []) if n not in ports]

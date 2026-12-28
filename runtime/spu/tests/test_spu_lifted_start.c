@@ -1142,11 +1142,11 @@ int main(void)
     vm_base = g_guest_mem;
     test_short_dma_lists();
 
-    /* Ask for the group-start diagnostic that reads one title's SPURS instance
-     * at a fixed 0x40009D00, a thousand times past the end of this arena, so
-     * the start path below runs with it armed. Its bounds check against
-     * ppu_vm_size is then the only thing between it and the guard region. */
-    setenv("YDKJ_INSTDUMP", "1", 1);
+    /* Ask for the group-start diagnostic on a guest address far past the end
+     * of this arena, so the start path below runs with it armed. Its bounds
+     * check against ppu_vm_size is then the only thing between it and the
+     * guard region. */
+    setenv("PS3_SPU_GROUP_DUMP_EA", "0x40009D00", 1);
 
     build_guest_image();
 
