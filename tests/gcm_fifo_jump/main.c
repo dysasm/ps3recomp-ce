@@ -58,11 +58,12 @@ static int g_fail;
 #define CHECK(c, ...) do { if (c) printf("[PASS] " __VA_ARGS__); \
                            else { g_fail++; printf("[FAIL] " __VA_ARGS__); } printf("\n"); } while (0)
 
-/* Local report slots (the default report context). */
+/* Local report slots (the default report context).
+ * cellGcmGetReportDataAddress returns a 32-bit guest EA (as libgcm does), not a host pointer. */
 static int written(uint32_t slot)
 {
-    CellGcmReportData* r = cellGcmGetReportDataAddress(slot);
-    return r && r->timestamp != 0;
+    uint32_t ea = (uint32_t)(uintptr_t)cellGcmGetReportDataAddress(slot);
+    return ea != 0 && (vm_read32(ea) != 0 || vm_read32(ea + 4u) != 0);
 }
 
 int main(void)
